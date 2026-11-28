@@ -1016,6 +1016,22 @@
   margin-bottom: var(--space-2);
 }
 
+.session-settings-file {
+  padding: 0 var(--space-6) var(--space-2);
+}
+
+.session-settings-file-input {
+  width: 100%;
+  min-height: 28px;
+  padding: 0 var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-5);
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--font-size-sm);
+}
+
 .session-top-action {
   display: flex;
   align-items: center;
