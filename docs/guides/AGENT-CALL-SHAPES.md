@@ -53,7 +53,7 @@ clagentic-console list-sessions --project my-project --verbose
 
 A value flag is given once on any session command; a repeat is refused with `Option given twice: <flag>`.
 
-Compact row fields: `consoleSessionId`, `sessionId`, `project`, `label`, `name`, `state`, `lastActivity`, `pendingPrompts`. `--verbose` adds `agent`, `vendor`, `title`, `openedAt`, `opener`, `lastInjectedSender`, `turnCount`, `midTurn` and `memory`, and the result gains `host`.
+Compact row fields: `consoleSessionId`, `sessionId`, `project`, `label`, `name`, `state`, `lastActivity`, `pendingPrompts`. `--verbose` adds `agent`, `vendor`, `title`, `openedAt`, `opener`, `lastInjectedSender`, `turnCount`, `midTurn` and `memory`, and the result gains `host`. With `--verbose` each `pendingPrompts` element also carries `toolInput`: a permission prompt's full tool input as the harness received it (for `Bash`, the full command), `null` for plan, ask_user and elicitation prompts. It can hold secrets that were in a command; see [AGENT-GUIDE.md](./AGENT-GUIDE.md#list-sessions).
 
 ## Open a session
 
