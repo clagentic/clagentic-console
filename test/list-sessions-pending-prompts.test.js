@@ -5,6 +5,7 @@ var { createSessionInput } = require("../lib/session-input");
 var promptRegistry = require("../lib/prompt-registry");
 var { summarize, SUMMARY_MAX } = require("../lib/permission-summary");
 var { pendingPrompts } = require("../lib/pending-prompts");
+var compact = require("../lib/cli/compact-output");
 
 var NOW = 1700000100000;
 
@@ -26,7 +27,13 @@ function makeSession(localId) {
 function world(sessions) {
   var sm = { sessions: new Map(), defaultVendor: "claude" };
   sessions.forEach(function (s) { sm.sessions.set(s.localId, s); });
-  var project = { sm: sm };
+  var project = {
+    cwd: "/unused",
+    sm: sm,
+    sdk: {},
+    onProcessingChanged: function () {},
+    getLinuxUserForSession: function () { return null; },
+  };
   var input = createSessionInput({
     getProject: function (slug) { return slug === "lore" ? project : null; },
     listProjects: function () { return [{ slug: "lore", project: project }]; },
@@ -139,6 +146,64 @@ test("leading environment assignments are shortened so the command they prefix s
   var long = summarize("Bash", { command: "export A=" + "v".repeat(300) + "; " + "y".repeat(300) });
   assert.ok(long.startsWith("(sets A) yyy"), "the command shows within the bound");
   assert.equal(long.length, SUMMARY_MAX);
+});
+
+var LONG_COMMAND = "FOO=bar BAZ=qux " + "echo " + "x".repeat(200) + "\nsecond line";
+
+// [name, open(registry, session) -> opened, expected verbose toolInput]
+var TOOL_INPUT_ROWS = [
+  ["bash: long command, leading assignments, newline, byte for byte", function (r, s) {
+    return r.open(s, "permission", { toolName: "Bash", toolInput: { command: LONG_COMMAND }, vendor: "claude" });
+  }, { command: LONG_COMMAND }],
+  ["non-bash tool: the input object unchanged", function (r, s) {
+    return r.open(s, "permission", { toolName: "Edit", toolInput: { file_path: "/x/a.txt", old_string: "a", new_string: "b" }, vendor: "claude" });
+  }, { file_path: "/x/a.txt", old_string: "a", new_string: "b" }],
+];
+
+test("list-sessions --verbose carries a pending permission prompt's full tool input; the plain list never does", async function () {
+  await promptRegistry.ready();
+  for (var i = 0; i < TOOL_INPUT_ROWS.length; i++) {
+    var row = TOOL_INPUT_ROWS[i];
+    var s = makeSession(1);
+    var w = world([s]);
+    var opened = row[1](w.registry, s);
+    var verbose = byId(w.input.listSessions({ verbose: true }), 1).pendingPrompts;
+    assert.equal(verbose.length, 1, row[0]);
+    assert.equal(verbose[0].requestId, opened.requestId, row[0]);
+    assert.deepEqual(verbose[0].toolInput, row[2], row[0]);
+    var plain = byId(w.input.listSessions({}), 1).pendingPrompts[0];
+    assert.ok(!("toolInput" in plain), row[0]);
+    assert.ok(plain.summary.length <= SUMMARY_MAX && plain.summary.indexOf("\n") === -1, row[0]);
+    var compactRow = compact.compactSessions(w.input.listSessions({})).sessions[0];
+    assert.ok(!("toolInput" in compactRow.pendingPrompts[0]), row[0]);
+  }
+});
+
+test("list-sessions --verbose: toolInput is null for plan, ask_user and elicitation prompts", function () {
+  var s = makeSession(1);
+  s.pendingAskUser = { q1: { kind: "ask_user", toolName: "AskUserQuestion", input: { questions: [{ question: "private?" }] }, toolInput: { secret: 1 }, createdAt: NOW - 3000 } };
+  s.pendingPlan = { p1: { kind: "plan", toolName: "ExitPlanMode", toolInput: { plan: "do it" }, createdAt: NOW - 2000 } };
+  s.pendingElicitations = { e1: { kind: "elicitation", toolInput: { secret: 2 }, createdAt: NOW - 1000 } };
+  var views = pendingPrompts(s, NOW, { full: true });
+  assert.ok(views.length >= 1);
+  views.forEach(function (v) { assert.equal(v.toolInput, null, v.kind); });
+  assert.ok(pendingPrompts(s, NOW).every(function (v) { return !("toolInput" in v); }));
+});
+
+test("the candidates of an ambiguous refusal carry no toolInput", async function () {
+  await promptRegistry.ready();
+  var a = makeSession(1);
+  var b = makeSession(2);
+  var w = world([a, b]);
+  w.registry.open(a, "permission", { toolName: "Bash", toolInput: { command: LONG_COMMAND }, vendor: "claude" });
+  w.registry.open(b, "permission", { toolName: "Bash", toolInput: { command: "ls" }, vendor: "claude" });
+  // Both sessions are prompt-blocked, so they tie in one tier.
+  var r = w.input.sendInput({ to: "@lore", prompt: "x" });
+  assert.equal(r.result, "ambiguous", r.reason);
+  r.candidates.forEach(function (c) {
+    assert.equal(c.pendingPrompts.length, 1);
+    c.pendingPrompts.forEach(function (p) { assert.ok(!("toolInput" in p)); });
+  });
 });
 
 test("an empty record or a session with no stores lists nothing", function () {
