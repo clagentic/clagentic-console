@@ -1,20 +1,22 @@
 "use strict";
 
 // Vendor CLI updates: the auto-update decision, the single-flight runner, turn
-// safety, the record, and the status surface. A fake `claude` executable (a
-// small shell script in a temp dir) stands in for the vendor; nothing here runs
-// a real Claude Code.
+// safety, the record, the per-account service and the status surface. A fake
+// `claude` executable (a small shell script in a temp dir) stands in for the
+// vendor; nothing here runs a real Claude Code.
 
 var test = require("node:test");
 var assert = require("node:assert");
 var fs = require("fs");
 var os = require("os");
 var path = require("path");
+var childProcess = require("child_process");
 
 var updates = require("../lib/yoke/vendor-cli-update");
 var offer = require("../lib/build-update-offer");
 var registryMessage = require("../lib/vendor-registry-message");
 var claudeBinary = require("../lib/yoke/claude-binary");
+var serviceMod = require("../lib/vendor-update-service");
 
 function tmp(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -67,35 +69,62 @@ function makeUpdater(fake, extra) {
 
 function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
-// The decision matrix: each row is a home with the given files and env.
+function writeJson(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(value));
+}
+
+// The decision matrix. Each row is a fresh home (and a fresh config dir when it
+// names one) with the given files and environment.
 var DECISIONS = [
   { name: "no setting anywhere: on", enabled: true },
   { name: "DISABLE_UPDATES in env", env: { DISABLE_UPDATES: "1" }, enabled: false, reasonName: "DISABLE_UPDATES", source: "env" },
+  { name: "DISABLE_UPDATES word form", env: { DISABLE_UPDATES: "True" }, enabled: false, reasonName: "DISABLE_UPDATES", source: "env" },
+  { name: "DISABLE_UPDATES 0 is not set", env: { DISABLE_UPDATES: "0" }, enabled: true },
+  { name: "DISABLE_AUTOUPDATER false is not set", env: { DISABLE_AUTOUPDATER: "false" }, enabled: true },
   { name: "DISABLE_AUTOUPDATER in env", env: { DISABLE_AUTOUPDATER: "1" }, enabled: false, reasonName: "DISABLE_AUTOUPDATER", source: "env" },
+  { name: "nonessential-traffic switch in env: any value", env: { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" }, enabled: false, reasonName: "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", source: "env" },
   { name: "DISABLE_AUTOUPDATER in settings env block", settings: { env: { DISABLE_AUTOUPDATER: "1" } }, enabled: false, reasonName: "DISABLE_AUTOUPDATER", source: "settings" },
+  { name: "DISABLE_UPDATES in settings env block", settings: { env: { DISABLE_UPDATES: "1" } }, enabled: false, reasonName: "DISABLE_UPDATES", source: "settings" },
   { name: "autoUpdates false", config: { autoUpdates: false }, enabled: false, reasonName: "autoUpdates", source: "config" },
   { name: "autoUpdates false, native but not protected", config: { autoUpdates: false, installMethod: "native" }, enabled: false, reasonName: "autoUpdates", source: "config" },
   { name: "autoUpdates false, native and protected: vendor still updates", config: { autoUpdates: false, installMethod: "native", autoUpdatesProtectedForNative: true }, enabled: true },
   { name: "autoUpdates true: on", config: { autoUpdates: true }, enabled: true },
   { name: "unrelated settings env block: on", settings: { env: { FOO: "1" } }, enabled: true },
+  { name: "CLAUDE_CONFIG_DIR: settings and .claude.json are read from it", configDir: true,
+    settings: { env: { DISABLE_AUTOUPDATER: "1" } }, enabled: false, reasonName: "DISABLE_AUTOUPDATER", source: "settings" },
+  { name: "CLAUDE_CONFIG_DIR: .claude.json is read from it", configDir: true, config: { autoUpdates: false }, enabled: false, reasonName: "autoUpdates", source: "config" },
+  { name: "CLAUDE_CONFIG_DIR set: the home's files do not apply", configDir: true, homeSettings: { env: { DISABLE_AUTOUPDATER: "1" } }, homeConfig: { autoUpdates: false }, enabled: true },
+  { name: "relative CLAUDE_CONFIG_DIR is refused, as the vendor does: the home's files apply", relativeDir: true, homeConfig: { autoUpdates: false }, enabled: false, reasonName: "autoUpdates", source: "config", problems: 1 },
 ];
 
-DECISIONS.forEach(function (row) {
-  test("auto-update decision: " + row.name, function () {
+test("auto-update decision: one table over the precedence matrix", function () {
+  DECISIONS.forEach(function (row) {
     var home = tmp("vcu-dec-");
-    if (row.settings) {
-      fs.mkdirSync(path.join(home, ".claude"));
-      fs.writeFileSync(path.join(home, ".claude", "settings.json"), JSON.stringify(row.settings));
+    var env = Object.assign({}, row.env);
+    var settingsDir = path.join(home, ".claude");
+    var configFile = path.join(home, ".claude.json");
+    if (row.configDir) {
+      var dir = tmp("vcu-cfg-");
+      env.CLAUDE_CONFIG_DIR = dir;
+      settingsDir = dir;
+      configFile = path.join(dir, ".claude.json");
     }
-    if (row.config) fs.writeFileSync(path.join(home, ".claude.json"), JSON.stringify(row.config));
-    var d = updates.readAutoUpdateDecision({ env: row.env || {}, home: home });
-    assert.strictEqual(d.enabled, row.enabled);
-    if (!row.enabled) {
-      assert.strictEqual(d.reason.name, row.reasonName);
-      assert.strictEqual(d.reason.source, row.source);
+    if (row.relativeDir) env.CLAUDE_CONFIG_DIR = "relative/dir";
+    if (row.settings) writeJson(path.join(settingsDir, "settings.json"), row.settings);
+    if (row.config) writeJson(configFile, row.config);
+    if (row.homeSettings) writeJson(path.join(home, ".claude", "settings.json"), row.homeSettings);
+    if (row.homeConfig) writeJson(path.join(home, ".claude.json"), row.homeConfig);
+
+    var d = updates.readAutoUpdateDecision({ env: env, home: home });
+    assert.strictEqual(d.enabled, row.enabled, row.name);
+    if (row.enabled) {
+      assert.strictEqual(d.reason, null, row.name);
     } else {
-      assert.strictEqual(d.reason, null);
+      assert.strictEqual(d.reason.name, row.reasonName, row.name);
+      assert.strictEqual(d.reason.source, row.source, row.name);
     }
+    if (row.problems) assert.strictEqual(d.problems.length, row.problems, row.name);
   });
 });
 
@@ -153,7 +182,7 @@ test("AC2/AC3: off sources run nothing and report why; native-protected runs", a
 
   var on = makeFake({});
   var h2 = makeUpdater(on);
-  fs.writeFileSync(path.join(h2.home, ".claude.json"), JSON.stringify({ autoUpdates: false, installMethod: "native", autoUpdatesProtectedForNative: true }));
+  writeJson(path.join(h2.home, ".claude.json"), { autoUpdates: false, installMethod: "native", autoUpdatesProtectedForNative: true });
   assert.strictEqual((await h2.updater.run("schedule")).outcome, "updated");
   assert.strictEqual(updateCalls(on), 1);
 });
@@ -175,18 +204,28 @@ test("AC4: no update runs while a session is running a turn; it runs once at the
   // The wait is recorded once, not once per retry.
   assert.strictEqual(updates.readRecords(h.recordFile, 0).length, 1);
 
+  // Idle now. The run is awaited, not waited for: it is the idle retry's own
+  // in-flight run when that has started, or a fresh run that cancels the retry,
+  // so the outcome never depends on how long the update takes.
   session.isProcessing = false;
-  await sleep(700);
+  var rec = await h.updater.run("manual");
+  assert.strictEqual(rec.outcome, "updated");
   assert.strictEqual(updateCalls(fake), 1);
   assert.strictEqual(h.updater.status().pending.deferred, false);
   assert.strictEqual(h.updater.status().lastRecord.outcome, "updated");
 });
 
-test("AC6: the registry message carries Claude's version, on/off reason and pending state, and Codex's version", async function () {
+test("AC6: the registry message carries Claude's version, on/off reason and pending state, and Codex's version, and no host path", async function () {
   var fake = makeFake({});
   var h = makeUpdater(fake, { env: { DISABLE_AUTOUPDATER: "1", PATH: process.env.PATH } });
   await h.updater.run("start");
-  updates.setCurrent(h.updater, function () { return { version: "0.150.0", path: "/x/codex" }; });
+  updates.setCurrent({
+    statusFor: function (vendorId, account) {
+      if (vendorId === "claude" && !account) return h.updater.status();
+      if (vendorId === "codex" && !account) return updates.codexStatus(function () { return { version: "0.150.0", path: "/x/codex" }; });
+      return null;
+    },
+  });
   try {
     var msg = registryMessage.buildVendorRegistryMessage({ installedVendors: ["claude", "codex"], availableVendors: [] }, null);
     var claude = msg.vendors.find(function (v) { return v.id === "claude"; });
@@ -194,10 +233,14 @@ test("AC6: the registry message carries Claude's version, on/off reason and pend
     assert.strictEqual(claude.update.version, "2.0.0");
     assert.strictEqual(claude.update.updates.enabled, false);
     assert.match(claude.update.updates.reason, /DISABLE_AUTOUPDATER/);
-    assert.strictEqual(claude.update.pending.deferred, false);
+    assert.deepStrictEqual(claude.update.pending, { deferred: false });
     assert.strictEqual(codex.update.version, "0.150.0");
     assert.strictEqual(codex.update.pending, null);
-    // Another OS identity is shown no update state: it was not what was read.
+    // Only the AC6 fields reach the browser: no record file, no record, no account.
+    assert.deepStrictEqual(Object.keys(claude.update).sort(), ["pending", "updates", "vendor", "version"]);
+    assert.deepStrictEqual(Object.keys(claude.update.updates).sort(), ["enabled", "reason"]);
+    assert.ok(!JSON.stringify(msg).includes(h.recordFile));
+    // Another OS identity is shown its own account's state, never the daemon's.
     var other = registryMessage.buildVendorRegistryMessage({ installedVendors: [] }, "someone");
     assert.ok(other.vendors.every(function (v) { return v.update === undefined; }));
   } finally {
@@ -214,4 +257,79 @@ test("AC7: the Claude adapter and the updater resolve the same binary", function
   } finally {
     if (prior === undefined) delete process.env.CLAUDE_CODE_PATH; else process.env.CLAUDE_CODE_PATH = prior;
   }
+});
+
+// Per-user OS isolation: two mapped accounts, each with its own home, install
+// and sessions. asUser is the seam: the fake records which account each child
+// was started as and hands back the command unchanged, so the fake claude runs.
+test("mapped accounts: each account's decision, run, idle gate, record and status are its own", async function () {
+  var fakeA = makeFake({ version: "2.0.0", next: "2.0.1" });
+  var fakeB = makeFake({ version: "2.0.0", next: "2.0.1" });
+  var infos = {
+    alice: { uid: 1001, gid: 1001, home: tmp("vcu-alice-"), user: "alice", groups: [] },
+    bob: { uid: 1002, gid: 1002, home: tmp("vcu-bob-"), user: "bob", groups: [] },
+  };
+  var bins = { alice: fakeA.bin, bob: fakeB.bin };
+  writeJson(path.join(infos.bob.home, ".claude.json"), { autoUpdates: false });
+  var startedAs = [];
+  var recordFile = path.join(tmp("vcu-svc-"), "vendor-updates.jsonl");
+  var sessions = new Map([
+    [1, { localId: 1, ownerId: "u-alice", queryInstance: {}, isProcessing: true }],
+    [2, { localId: 2, ownerId: "u-bob", queryInstance: {}, isProcessing: false }],
+  ]);
+  var service = serviceMod.createVendorUpdateService({
+    osUsers: function () { return true; },
+    linuxUsers: function () { return ["alice", "bob"]; },
+    ownerLinuxUser: function (id) { return id === "u-alice" ? "alice" : id === "u-bob" ? "bob" : null; },
+    projects: function () { return [{ slug: "p", sm: { sessions: sessions } }]; },
+    resolveCodex: function () { return { version: "0.150.0" }; },
+    recordFile: recordFile,
+    deps: {
+      // The daemon's own account must not find the host's real claude.
+      resolveClaudeBinaryPath: function () { return null; },
+      resolveOsUserInfo: function (name) { return infos[name]; },
+      buildUserEnv: function (info) { return { HOME: info.home, PATH: process.env.PATH }; },
+      asUser: function (info, command, args, options) {
+        startedAs.push(info.user);
+        return { command: command, args: args || [], options: options };
+      },
+      execFileSync: function (command, args) {
+        // The lookup runs the claude-binary module as the account; here it
+        // answers with that account's install.
+        var who = startedAs[startedAs.length - 1];
+        assert.strictEqual(args[0], "-e");
+        return bins[who];
+      },
+      execFile: childProcess.execFile,
+    },
+  });
+
+  // alice has a turn running, bob is idle but has updates off: nothing runs.
+  var first = await service.tick("schedule");
+  assert.strictEqual(updateCalls(fakeA), 0, "alice's turn gates alice's update");
+  assert.strictEqual(updateCalls(fakeB), 0, "bob's own setting is off");
+  var byAccount = {};
+  first.forEach(function (r) { if (r) byAccount[r.account] = r; });
+  assert.match(byAccount.alice.reason, /turn is running/);
+  assert.match(byAccount.bob.reason, /updates off/);
+  assert.strictEqual(byAccount["null"].outcome, "skipped", "the daemon account has no binary here, so nothing real is run");
+
+  // alice goes idle: only alice's install is updated, as alice.
+  sessions.get(1).isProcessing = false;
+  var again = await service.tick("schedule");
+  var alice = again.filter(function (r) { return r && r.account === "alice"; })[0];
+  assert.strictEqual(alice.outcome, "updated");
+  assert.strictEqual(updateCalls(fakeA), 1);
+  assert.strictEqual(updateCalls(fakeB), 0);
+  assert.ok(startedAs.indexOf("alice") !== -1);
+
+  // Records carry the account; each identity is shown its own state only.
+  var records = updates.readRecords(recordFile, 0);
+  assert.ok(records.every(function (r) { return r.account === "alice" || r.account === "bob" || r.account === null; }));
+  assert.strictEqual(service.statusFor("claude", "alice").version, "2.0.1");
+  assert.strictEqual(service.statusFor("claude", "bob").updates.enabled, false);
+  assert.strictEqual(service.statusFor("codex", "alice"), null, "Codex is not run per account");
+  assert.strictEqual(service.statusFor("claude", "mallory"), null);
+  assert.strictEqual(service.report().claude.length, 3, "the daemon account and both mapped accounts");
+  service.stop();
 });
