@@ -1004,6 +1004,27 @@ test("output is shown as text, never as markup", async function () {
   assert.equal(out.children.length, 0);
 });
 
+// The hand-built DOM keeps innerHTML as a string, so "no element is created"
+// is shown by removing the menu's own tags and finding no markup left.
+var SLASH_MARKUP_ROWS = [
+  { what: "description", name: "deploy", desc: "<img src=x onerror=alert(1)>", shown: "/deploy", text: "&lt;img src=x onerror=alert(1)&gt;" },
+  { what: "name", name: "x<b>y</b>", desc: "plain", shown: "/x&lt;b&gt;y&lt;/b&gt;", text: "plain" },
+];
+
+SLASH_MARKUP_ROWS.forEach(function (row) {
+  test("the slash menu shows a skill " + row.what + " with markup as text, creating no element", async function () {
+    var env = await setup();
+    env.ctx.slashCommands = function () { return [{ name: row.name, desc: row.desc }]; };
+    dom.typeInto(env.ctx.inputEl, "/" + row.name);
+    var html = env.ctx.slashMenu.innerHTML;
+    // The open list is page-wide state; close it so the next row starts clean.
+    env.input.hideSlashMenu();
+    assert.ok(html.indexOf(row.shown) !== -1 && html.indexOf(row.text) !== -1, html);
+    var own = html.replace(/<div class="slash-item( active)?" data-idx="\d+">|<span class="slash-(cmd|desc)">|<\/span>|<\/div>/g, "");
+    assert.ok(own.indexOf("<") === -1 && own.indexOf(">") === -1, "markup left in: " + own);
+  });
+});
+
 test("a replayed result renders its card without touching the queue or the send button", async function () {
   var env = await setup();
   env.store.set({ replayingHistory: true });
