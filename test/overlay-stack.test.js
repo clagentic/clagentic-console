@@ -755,7 +755,8 @@ function pageListeners() {
   global.document.addEventListener = function (type, fn) { (heard[type] = heard[type] || []).push(fn); };
   return {
     click: function (target) { (heard.click || []).forEach(function (fn) { fn({ target: target }); }); },
-    escape: function () { (heard.keydown || []).forEach(function (fn) { fn({ key: "Escape", preventDefault: function () {} }); }); },
+    // `target` is where the key landed (the focused element in a browser).
+    escape: function (target) { (heard.keydown || []).forEach(function (fn) { fn({ key: "Escape", target: target, preventDefault: function () {} }); }); },
   };
 }
 
@@ -875,7 +876,7 @@ test("B3 a list keeps its own Escape; the registry's Escape and a click in the t
       if (list.ownClickHides) m.list.open();
       m.page.click(plain(m.list.el));
       assert.equal(m.list.visible(), true, at + ": nor is a click in the list");
-      m.page.escape();
+      m.page.escape(m.list.input);
       assert.equal(m.list.visible(), true, at + ": the registry's Escape does not close it from under the text box");
 
       m.list.own("Escape");
@@ -887,6 +888,48 @@ test("B3 a list keeps its own Escape; the registry's Escape and a click in the t
       m.page.click(plain(m.doc.body));
       assert.equal(m.list.visible(), false, at + ": an outside click closes it, clearing its own state");
       assert.equal(m.registry.getOpenMenu(), null, at + ": and the registry lets it go");
+    }
+  }
+});
+
+// Focus is the one variable: where the key landed, and what the document says is
+// focused. Escape on a list whose text box has no focus closes the list alone;
+// the next one reaches the modal under it.
+var LIST_FOCUS = [
+  { name: "key lands elsewhere, nothing focused", target: function () { return plain(new dom.FakeElement("div")); }, active: function () { return null; }, closes: true },
+  { name: "key lands on the text box", target: function (m) { return m.list.input; }, active: function () { return null; }, closes: false },
+  { name: "text box is the active element", target: function () { return plain(new dom.FakeElement("div")); }, active: function (m) { return m.list.input; }, closes: false },
+];
+
+test("B3 Escape closes a list whose text box lacks focus and nothing else, then the surface under it; with focus it is left to the text box", async function (t) {
+  for (var l = 0; l < INPUT_LISTS.length; l++) {
+    for (var f = 0; f < LIST_FOCUS.length; f++) {
+      var list = INPUT_LISTS[l];
+      var row = LIST_FOCUS[f];
+      var at = list.name + ", " + row.name;
+      t.mock.timers.reset();
+      var m = await listBrowser(t, DESKTOP, list);
+      var dismissed = 0;
+      var modalEl = new dom.FakeElement("div");
+      m.registry.openModal(modalEl, { onDismiss: function () { dismissed++; } });
+      m.list.open(); // the modal closed the list; the user types again
+      assert.equal(m.list.visible(), true, at + ": the list is open over the modal");
+
+      global.document.activeElement = row.active(m);
+      m.page.escape(row.target(m));
+      assert.equal(m.list.visible(), !row.closes, at + (row.closes ? ": the list closed" : ": the list is left to its text box"));
+      assert.equal(dismissed, 0, at + ": the modal under it did not close on that key");
+      if (row.closes) {
+        assert.equal(m.registry.getOpenMenu(), null, at + ": the registry let the list go");
+        m.page.escape(row.target(m));
+        assert.equal(dismissed, 1, at + ": the next Escape closes the modal");
+      } else {
+        assert.equal(m.registry.getOpenMenu(), m.list.el, at + ": the list stays registered");
+      }
+      // The registry's stacks are module state shared with later tests.
+      global.document.activeElement = null;
+      m.registry.closeOpenMenu();
+      m.registry.closeModal(modalEl, { immediate: true });
     }
   }
 });
