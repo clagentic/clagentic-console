@@ -31,17 +31,24 @@ function linkDependencies(nodeModules) {
 
 function writeFiles(root, sha, marker) {
   copyTree(path.join(REPO_ROOT, "lib"), path.join(root, "lib"));
+  copyTree(path.join(REPO_ROOT, "bin"), path.join(root, "bin"));
   fs.copyFileSync(path.join(REPO_ROOT, "package.json"), path.join(root, "package.json"));
   fs.writeFileSync(path.join(root, "lib", "build-sha.json"), JSON.stringify({ sha: sha }));
   // A different build differs in code, not only in its recorded sha: the
   // daemon of this build prints the marker, so a journal shows which code ran.
+  // The page's stylesheet carries it too, so a served asset shows which build it came from.
   if (marker) {
     fs.appendFileSync(path.join(root, "lib", "daemon.js"), "\nconsole.log(\"[daemon] BUILD-MARKER \" + " + JSON.stringify(marker) + ");\n");
+    fs.appendFileSync(path.join(root, "lib", "public", "style.css"), "\n/* BUILD-MARKER " + marker + " */\n");
+    // settings-ipc.js is required only when a settings command arrives, so this
+    // marker shows which build a module loaded long after startup came from.
+    fs.appendFileSync(path.join(root, "lib", "settings-ipc.js"), "\nconsole.log(\"[lazy] BUILD-MARKER-LAZY \" + " + JSON.stringify(marker) + ");\n");
   }
 }
 
 function removeFiles(root) {
   fs.rmSync(path.join(root, "lib"), { recursive: true, force: true });
+  fs.rmSync(path.join(root, "bin"), { recursive: true, force: true });
   fs.rmSync(path.join(root, "package.json"), { force: true });
   fs.rmSync(path.join(root, "node_modules", NATIVE_SCOPE), { recursive: true, force: true });
 }
@@ -53,6 +60,8 @@ function makeInstall(sha) {
   var install = {
     root: root,
     daemonScript: path.join(root, "lib", "daemon.js"),
+    // What the service unit runs: `node <cliScript> daemon`.
+    cliScript: path.join(root, "bin", "cli.js"),
     sha: sha,
     reinstallIdentical: function () {
       // npm unpacks into a fresh directory and swaps it in: the old inodes are unlinked.
@@ -62,6 +71,7 @@ function makeInstall(sha) {
       copyTree(path.join(REPO_ROOT, "node_modules", NATIVE_SCOPE), path.join(staging, "node_modules", NATIVE_SCOPE));
       removeFiles(root);
       fs.renameSync(path.join(staging, "lib"), path.join(root, "lib"));
+      fs.renameSync(path.join(staging, "bin"), path.join(root, "bin"));
       fs.renameSync(path.join(staging, "package.json"), path.join(root, "package.json"));
       fs.renameSync(path.join(staging, "node_modules", NATIVE_SCOPE), path.join(root, "node_modules", NATIVE_SCOPE));
       fs.rmSync(staging, { recursive: true, force: true });

@@ -50,7 +50,7 @@ test("cli.js `daemon` is wired in-process (no fork) and lists itself in --help",
   var src = fs.readFileSync(CLI, "utf8");
   var block = src.slice(src.indexOf('args[0] === "daemon"'), src.indexOf('args[0] === "release"'));
   assert.match(block, /process\.exit\(78\)/);
-  assert.match(block, /require\("\.\.\/lib\/daemon"\)/);
+  assert.match(block, /require\(daemonLaunch\.script\)/);
   assert.doesNotMatch(block, /spawn|fork|detached/);
 
   var help = spawnSync(process.execPath, [CLI, "--help"], { encoding: "utf8" });
