@@ -67,6 +67,18 @@ if (args[0] === "daemon") {
   // runs from a per-build copy under the product runtime root, so an install
   // that lands while it runs changes nothing it loads or serves; it picks up the
   // installed build when it next starts (lib/release-dir.js).
+  // A fatal-config refusal comes before the release directory is prepared, so it
+  // never waits on a copy of the package (the daemon repeats the check for direct starts).
+  var consoleConfig = require("../lib/config");
+  var daemonConfigFile = require("../lib/env-compat").readConsoleEnv("CLAGENTIC_CONSOLE_CONFIG") || consoleConfig.configPath();
+  if (!fs.existsSync(daemonConfigFile)) {
+    var homeGuard = require("../lib/home-guard");
+    var misplacedHome = homeGuard.findMisplacedHome(consoleConfig.CLAGENTIC_HOME);
+    if (misplacedHome) {
+      homeGuard.misplacedHomeLines(misplacedHome, "daemon").forEach(function (line) { console.error(line); });
+      process.exit(78);
+    }
+  }
   var releaseDir = require("../lib/release-dir");
   var daemonLaunch = releaseDir.resolveDaemonLaunch({
     packageRoot: path.resolve(__dirname, ".."),

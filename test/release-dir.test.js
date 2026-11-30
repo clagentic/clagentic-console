@@ -95,7 +95,7 @@ var TABLE = [
         cpSync: function (src, dest, opts) {
           // An install landing while node_modules is copied: the copy takes the new file.
           if (path.basename(src) === "node_modules") {
-            fs.writeFileSync(path.join(src, "dep", "index.js"), "module.exports = " + (++changes + 1) + ";\n"); // never the original "1"
+            fs.writeFileSync(path.join(src, "dep", "index.js"), "module.exports = 1;" + " ".repeat(++changes) + "\n");
           }
           return fs.cpSync(src, dest, opts);
         },
@@ -127,6 +127,32 @@ var TABLE = [
       var result = releaseDir.prune({ releasesRoot: root, keepDir: running, now: now });
       assert.deepEqual(fs.readdirSync(root).sort(), [".tmp-fresh", "previous", "running"]);
       assert.deepEqual(result.failed, []);
+    } },
+  { name: "a release a live process runs from survives a prune with two newer releases; a reused pid or a gone owner does not hold one",
+    run: function (pkg, root) {
+      fs.mkdirSync(root, { recursive: true });
+      var now = Date.now();
+      function release(name, ageMs) {
+        var dir = path.join(root, name);
+        fs.mkdirSync(dir);
+        var marker = path.join(dir, releaseDir.COMPLETE_MARKER);
+        fs.writeFileSync(marker, name);
+        fs.utimesSync(marker, new Date(now - ageMs), new Date(now - ageMs));
+        return dir;
+      }
+      var held = release("held", 5000);
+      releaseDir.recordOwner(held); // this test process is the live owner
+      var reused = release("reused-pid", 4000);
+      fs.writeFileSync(path.join(reused, ".owner-" + process.pid), JSON.stringify({ pid: process.pid, startTime: "1" }));
+      var gone = release("gone-owner", 3000);
+      fs.writeFileSync(path.join(gone, ".owner-999999999"), JSON.stringify({ pid: 999999999, startTime: "1" }));
+      release("previous", 2000);
+      var running = release("running", 1000);
+      releaseDir.prune({ releasesRoot: root, keepDir: running, now: now });
+      var left = fs.readdirSync(root).sort();
+      // The start-time check needs /proc; elsewhere a live pid holds its release (the safe error).
+      var expected = fs.existsSync("/proc/self/stat") ? ["held", "previous", "running"] : ["held", "previous", "reused-pid", "running"];
+      assert.deepEqual(left, expected);
     } },
   { name: "an unwritable release root degrades to the installed package and logs one line saying so",
     run: function (pkg, root, home) {
