@@ -94,6 +94,7 @@ async function stopChild(child) {
  * @param {object} [o.config] merged over the daemon.json the daemon starts with
  * @param {object} [o.env] extra environment for the daemon; a null value removes the variable
  * @param {string} [o.script] daemon entry to run (default: this checkout's lib/daemon.js)
+ * @param {string[]} [o.args] arguments after the entry (`["daemon"]` for bin/cli.js)
  * @param {number} [o.readyMs] bound on the wait for the daemon's listen line (default 20000)
  * @param {function} [o.findPort] picks the port to try; a collision retries on a fresh findFreePort() port
  */
@@ -127,7 +128,7 @@ async function bootDaemon(o) {
   var log = [];
   var selfSpawnExpected = false;
   function start() {
-    var child = spawn(process.execPath, [opts.script || DAEMON_SCRIPT], { env: env, stdio: ["ignore", "pipe", "pipe"] });
+    var child = spawn(process.execPath, [opts.script || DAEMON_SCRIPT].concat(opts.args || []), { env: env, stdio: ["ignore", "pipe", "pipe"] });
     // Bound to this attempt's array: a collided daemon's late output must not
     // leak into the retry's journal.
     var mine = log;
