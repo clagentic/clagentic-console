@@ -88,6 +88,21 @@ var TABLE = [
       assert.throws(function () { releaseDir.materialise({ packageRoot: pkg, releasesRoot: root, fs: failing }); }, /disk full/);
       assert.deepEqual(fs.readdirSync(root), []);
     } },
+  { name: "a change outside lib/ and bin/ during the copy never yields a complete release",
+    run: function (pkg, root) {
+      var changes = 0;
+      var racing = Object.assign({}, fs, {
+        cpSync: function (src, dest, opts) {
+          // An install landing while node_modules is copied: the copy takes the new file.
+          if (path.basename(src) === "node_modules") {
+            fs.writeFileSync(path.join(src, "dep", "index.js"), "module.exports = " + (++changes + 1) + ";\n"); // never the original "1"
+          }
+          return fs.cpSync(src, dest, opts);
+        },
+      });
+      assert.throws(function () { releaseDir.materialise({ packageRoot: pkg, releasesRoot: root, fs: racing }); }, /changed while they were being copied/);
+      assert.deepEqual(fs.readdirSync(root), [], "no release directory, complete or not, is left");
+    } },
   { name: "prune keeps the running directory and the one before it, drops older, partial and stale temporary ones",
     run: function (pkg, root) {
       fs.mkdirSync(root, { recursive: true });
