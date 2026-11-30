@@ -154,6 +154,34 @@ var TABLE = [
       var expected = fs.existsSync("/proc/self/stat") ? ["held", "previous", "running"] : ["held", "previous", "reused-pid", "running"];
       assert.deepEqual(left, expected);
     } },
+  { name: "a garbage owner record past the grace period does not keep its release; a young one does; stale temporary owner files are removed",
+    run: function (pkg, root) {
+      fs.mkdirSync(root, { recursive: true });
+      var now = Date.now();
+      function release(name, ageMs) {
+        var dir = path.join(root, name);
+        fs.mkdirSync(dir);
+        var marker = path.join(dir, releaseDir.COMPLETE_MARKER);
+        fs.writeFileSync(marker, name);
+        fs.utimesSync(marker, new Date(now - ageMs), new Date(now - ageMs));
+        return dir;
+      }
+      function writeAged(file, content, ageMs) {
+        fs.writeFileSync(file, content);
+        fs.utimesSync(file, new Date(now - ageMs), new Date(now - ageMs));
+      }
+      writeAged(path.join(release("garbled-old", 5000), ".owner-1"), "{\"pid\":", 10 * 60 * 1000);
+      writeAged(path.join(release("garbled-young", 4000), ".owner-2"), "not json", 1000);
+      release("previous", 2000);
+      var running = release("running", 1000);
+      writeAged(path.join(running, ".ownertmp-1-aa"), "{", 10 * 60 * 1000);
+      releaseDir.prune({ releasesRoot: root, keepDir: running, now: now });
+      assert.deepEqual(fs.readdirSync(root).sort(), ["garbled-young", "previous", "running"]);
+      assert.deepEqual(fs.readdirSync(running).filter(function (n) { return n.indexOf(".ownertmp-") === 0; }), []);
+      // The record a process writes is renamed into place: no temporary name is left behind.
+      releaseDir.recordOwner(running);
+      assert.deepEqual(fs.readdirSync(running).filter(function (n) { return n.indexOf(".owner") === 0; }), [".owner-" + process.pid]);
+    } },
   { name: "an unwritable release root degrades to the installed package and logs one line saying so",
     run: function (pkg, root, home) {
       var blocker = path.join(home, "console-is-a-file");
