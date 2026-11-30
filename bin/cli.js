@@ -63,7 +63,17 @@ if (args[0] === "daemon") {
     console.error(linkTrapMessage(linkTrap));
     process.exit(78);
   }
-  require("../lib/daemon");
+  // The trap check above runs against the installed package. The daemon itself
+  // runs from a per-build copy under the product runtime root, so an install
+  // that lands while it runs changes nothing it loads or serves; it picks up the
+  // installed build when it next starts (lib/release-dir.js).
+  var releaseDir = require("../lib/release-dir");
+  var daemonLaunch = releaseDir.resolveDaemonLaunch({
+    packageRoot: path.resolve(__dirname, ".."),
+    consoleDir: require("../lib/config").CONFIG_DIR,
+  });
+  releaseDir.applyLaunchEnv(process.env, daemonLaunch);
+  require(daemonLaunch.script);
   return;
 }
 
