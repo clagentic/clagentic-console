@@ -369,8 +369,8 @@ function makeEngine(cwd, sessionsByProject, unreadBySessKey) {
 test("project-loop.js hub_recent_sessions_list: only the notifying session carries unread > 0, sibling session in same project stays 0", async function () {
   var cwd = makeTempHomeLoop();
   var sessionsByProject = [
-    { localId: 1, title: "Notifying session", lastActivity: 200, _projectSlug: "project-a", _projectTitle: "Project A", isProcessing: false },
-    { localId: 2, title: "Idle sibling session", lastActivity: 100, _projectSlug: "project-a", _projectTitle: "Project A", isProcessing: false },
+    { localId: 1, cliSessionId: "cli-a1", title: "Notifying session", lastActivity: 200, _projectSlug: "project-a", _projectTitle: "Project A", isProcessing: false },
+    { localId: 2, cliSessionId: "cli-a2", title: "Idle sibling session", lastActivity: 100, _projectSlug: "project-a", _projectTitle: "Project A", isProcessing: false },
   ];
   var unreadBySessKey = { "project-a::1": 1 }; // only localId 1 is notifying
   var { engine, ctx, cleanup } = makeEngine(cwd, sessionsByProject, unreadBySessKey);
@@ -396,8 +396,8 @@ test("project-loop.js hub_recent_sessions_list: only the notifying session carri
 test("project-loop.js hub_recent_sessions_list: same-localId sessions in different projects resolve independent unread counts", async function () {
   var cwd = makeTempHomeLoop();
   var sessionsByProject = [
-    { localId: 1, title: "Project A session 1", lastActivity: 200, _projectSlug: "project-a", _projectTitle: "Project A", isProcessing: false },
-    { localId: 1, title: "Project B session 1", lastActivity: 150, _projectSlug: "project-b", _projectTitle: "Project B", isProcessing: false },
+    { localId: 1, cliSessionId: "cli-a1", title: "Project A session 1", lastActivity: 200, _projectSlug: "project-a", _projectTitle: "Project A", isProcessing: false },
+    { localId: 1, cliSessionId: "cli-b1", title: "Project B session 1", lastActivity: 150, _projectSlug: "project-b", _projectTitle: "Project B", isProcessing: false },
   ];
   var unreadBySessKey = { "project-a::1": 3 }; // only project-a's localId 1 is notifying
   var { engine, ctx, cleanup } = makeEngine(cwd, sessionsByProject, unreadBySessKey);
