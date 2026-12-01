@@ -9,4 +9,5 @@ paths:
 test:
   prepare: [npm, ci]
   full: [node, --require, ./test/helpers/per-process-tmpdir.js, --test, --test-timeout=300000, --test-reporter=junit, "--test-reporter-destination={junit}", "test/*.test.js"]
+  impacted: [node, scripts/test-impacted.js, "{base}", "{junit}"]
   files: [node, --require, ./test/helpers/per-process-tmpdir.js, --test, --test-timeout=300000, --test-reporter=junit, "--test-reporter-destination={junit}"]
