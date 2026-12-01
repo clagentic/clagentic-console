@@ -61,6 +61,19 @@ To skip the postinstall script:
 npm install -g @clagentic/console --ignore-scripts
 ```
 
+### Optional: install the restart skill for Claude Code
+
+The package ships a Claude Code skill, `restart-clagentic-console`, that drives `clagentic-console --restart --json`, reads its exit code and checks `clagentic-console --process-build-status`. Installing it is off by default and writes nothing into your Claude config until you turn it on.
+
+When on, a global install or update (the in-app update included) links `~/.claude/skills/restart-clagentic-console/SKILL.md` to the file in the installed package, like `ln -sf`: a regular file or stale link at that path is replaced, and a rerun changes nothing. Your home is resolved when the install runs.
+
+Turn it on with either setting:
+
+- `"installClaudeSkill": true` in `~/.clagentic/console/daemon.json` (persists across updates), or
+- `CLAGENTIC_CONSOLE_INSTALL_SKILL=1` in the environment of the install.
+
+Turn it off by removing the setting. The link stays until you delete it (`rm ~/.claude/skills/restart-clagentic-console/SKILL.md`); a later install no longer touches it.
+
 ### Updating while commands are running
 
 The in-app update and the startup update install the new build beside the current one and swap it in, so `clagentic-console` stays on `PATH` the whole time and a command run during the update keeps working. A plain `npm install -g @clagentic/console` run by hand is npm's own install: npm removes the old command before it links the new one, so a `clagentic-console` call made in those few seconds can exit 127 (command not found). If a script or hook calls `clagentic-console`, retry on exit 127, or update from inside the app.

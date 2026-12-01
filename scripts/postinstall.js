@@ -2,7 +2,9 @@
 'use strict';
 
 // postinstall.js — installs/updates the systemd service unit on Linux global npm installs.
-// It never reads or writes Claude Code settings.
+// It never reads or writes Claude Code settings. Only when the user opts in
+// (lib/skill-install.js) does it link the packaged restart skill under
+// <home>/.claude/skills; with the setting off it writes nothing there.
 // Runs automatically after `npm install -g @clagentic/console`.
 // Does nothing on non-Linux platforms, on non-global installs (a local `npm ci` /
 // `npm install` in a dev checkout or worktree must never touch /etc/systemd or
@@ -13,6 +15,7 @@
 
 const { execFileSync } = require('child_process');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const {
@@ -46,6 +49,7 @@ function realDeps() {
     systemdDir: SYSTEMD_DIR,
     legacyWrapperPath: LEGACY_WRAPPER_PATH,
     pkgDir: PKG_DIR,
+    home: os.homedir(),
     unitSrc: UNIT_SRC,
     log: (msg) => console.log(`${PREFIX} ${msg}`),
     // Returns stdout string on success, throws on failure.
@@ -126,6 +130,26 @@ function applyMemoryDropIn(deps) {
   }
 }
 
+// Opt-in only: with the setting off this writes nothing under the user's home.
+// A failure is logged and never fails the install.
+function installClaudeSkill(deps) {
+  const { log } = deps;
+  const skills = require('../lib/skill-install');
+  if (!skills.isEnabled(deps.env, deps.loadConfig())) return 'off';
+  try {
+    const result = skills.installSkill({ fs: deps.fs, home: deps.home, pkgDir: deps.pkgDir });
+    if (result === 'missing-source') {
+      log(`WARNING: the ${skills.SKILL_NAME} skill is not in this package; nothing linked`);
+    } else {
+      log(`${skills.SKILL_NAME} skill ${result} under ${deps.home}/.claude/skills`);
+    }
+    return result;
+  } catch (err) {
+    log(`WARNING: could not install the ${skills.SKILL_NAME} skill: ${errMsg(err)}`);
+    return 'failed';
+  }
+}
+
 function run(deps) {
   const { fs: fsx, env, log, runCmd } = deps;
 
@@ -139,6 +163,9 @@ function run(deps) {
     log('skipping (not a global install: npm_config_global/npm_config_location not set)');
     return 'skipped-not-global';
   }
+
+  // Runs for any user (it writes only under the user's home), before the root gate.
+  installClaudeSkill(deps);
 
   // Skip when not running as root — cannot write to /etc/systemd/system/.
   if (deps.getuid() !== 0) {
