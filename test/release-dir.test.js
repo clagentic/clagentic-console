@@ -289,3 +289,54 @@ test("daemon from `bin/cli.js daemon`: an install under it changes nothing it se
     inst.cleanup();
   }
 });
+
+// The installed-root handoff, from both sides: the test process itself carries
+// the variable (as every process under a console daemon does), and a daemon
+// handed it must keep it to itself.
+var HANDOFF_ROWS = [
+  { name: "a variable inherited from the test process does not point the fixture daemon at another install",
+    run: async function (inst, other) {
+      var saved = process.env[releaseDir.INSTALLED_ROOT_ENV];
+      process.env[releaseDir.INSTALLED_ROOT_ENV] = other.root;
+      try {
+        var d = await bootDaemon({ script: inst.daemonScript });
+      } finally {
+        if (saved === undefined) delete process.env[releaseDir.INSTALLED_ROOT_ENV]; else process.env[releaseDir.INSTALLED_ROOT_ENV] = saved;
+      }
+      try {
+        var s = await status(d);
+        assert.equal(s.installedBuildSha, SHA_A, JSON.stringify(s));
+      } finally {
+        await d.cleanup();
+      }
+    } },
+  { name: "a daemon handed the installed root compares against it and a process it spawns does not inherit it",
+    run: async function (inst, other) {
+      // Run by the real daemon after it has started: what any child it spawns from process.env would carry.
+      fs.appendFileSync(inst.daemonScript, "\nrequire('child_process').execFile(process.execPath, ['-p', \"'" +
+        releaseDir.INSTALLED_ROOT_ENV + "' in process.env\"], function (e, out) { console.log('[probe] child-has-installed-root ' + (e ? 'error' : out.trim())); });\n");
+      var d = await bootDaemon({ script: inst.daemonScript, env: { [releaseDir.INSTALLED_ROOT_ENV]: other.root } });
+      try {
+        var s = await status(d);
+        assert.equal(s.installedBuildSha, SHA_B, "the daemon itself still compares against the root it was handed: " + JSON.stringify(s));
+        var end = Date.now() + 10000;
+        while (!/\[probe\] child-has-installed-root/.test(d.journal()) && Date.now() < end) await sleep(100);
+        assert.match(d.journal(), /\[probe\] child-has-installed-root false/);
+      } finally {
+        await d.cleanup();
+      }
+    } },
+];
+
+HANDOFF_ROWS.forEach(function (row) {
+  test("installed-root handoff: " + row.name, { timeout: 60000 }, async function () {
+    var inst = makeInstall(SHA_A);
+    var other = makeInstall(SHA_B);
+    try {
+      await row.run(inst, other);
+    } finally {
+      inst.cleanup();
+      other.cleanup();
+    }
+  });
+});

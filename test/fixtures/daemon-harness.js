@@ -117,7 +117,11 @@ async function bootDaemon(o) {
   }, null, 2), { mode: 0o600 });
 
   var token = newHarnessToken();
-  var env = Object.assign({}, process.env, { CLAGENTIC_CONSOLE_HOME: home, HOME: home, USERPROFILE: home });
+  var env = Object.assign({}, process.env);
+  // Hermetic: a variable a console session carries for its own daemon (the
+  // installed root, the home, a config path) must not steer the daemon under test.
+  Object.keys(env).forEach(function (k) { if (k.indexOf("CLAGENTIC_CONSOLE_") === 0) delete env[k]; });
+  Object.assign(env, { CLAGENTIC_CONSOLE_HOME: home, HOME: home, USERPROFILE: home });
   SUPERVISOR_ENV.forEach(function (k) { delete env[k]; });
   Object.keys(opts.env || {}).forEach(function (k) {
     if (opts.env[k] === null) delete env[k]; else env[k] = opts.env[k];
