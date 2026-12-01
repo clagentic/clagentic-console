@@ -142,11 +142,11 @@ function makeFixture() {
 
   var sessionsBySlug = {
     "project-shared": [
-      { localId: 1, ownerId: owner.id, sessionVisibility: "shared", hidden: false, history: [] },
-      { localId: 2, ownerId: owner.id, sessionVisibility: "private", hidden: false, history: [] },
+      { localId: 1, cliSessionId: "cli-s1", ownerId: owner.id, sessionVisibility: "shared", hidden: false, history: [] },
+      { localId: 2, cliSessionId: "cli-s2", ownerId: owner.id, sessionVisibility: "private", hidden: false, history: [] },
     ],
     "project-private-x": [
-      { localId: 1, ownerId: owner.id, sessionVisibility: "shared", hidden: false, history: [] },
+      { localId: 1, cliSessionId: "cli-p1", ownerId: owner.id, sessionVisibility: "shared", hidden: false, history: [] },
     ],
   };
 
@@ -414,6 +414,36 @@ async function singleUserHubReply(f, ws) {
     await removeTempHome(cwd);
   }
 }
+
+// Never-started placeholder sessions (no cliSessionId, no history) stay off the
+// hub list; any cliSessionId keeps a session on it even with empty (lazy) history.
+var NEVER_STARTED_ROWS = [
+  { name: "placeholder, newest activity: excluded", session: { cliSessionId: null, history: [], lastActivity: 900 }, listed: false },
+  { name: "placeholder with absent cliSessionId and history: excluded", session: { lastActivity: 900 }, listed: false },
+  { name: "first message set cliSessionId: listed", session: { cliSessionId: "cli-new", history: [], lastActivity: 900 }, listed: true },
+  { name: "lazy-loaded history (empty) with cliSessionId: listed", session: { cliSessionId: "cli-lazy", history: [], lastActivity: 900 }, listed: true },
+  { name: "history without cliSessionId: listed", session: { cliSessionId: null, history: [{ type: "user_message" }], lastActivity: 900 }, listed: true },
+];
+
+NEVER_STARTED_ROWS.forEach(function (row) {
+  test("hub_recent_sessions_list never-started filter: " + row.name, async function () {
+    var cwd = makeTempHomeLoop();
+    var real = { localId: 7, cliSessionId: "cli-real", history: [], lastActivity: 100, _projectSlug: "other" };
+    var probe = Object.assign({ localId: 1, _projectSlug: "p" }, row.session);
+    var { engine, ctx, cleanup } = makeEngine(cwd, function () { return [probe, real]; });
+    try {
+      engine.handleLoopMessage({ _clagenticUser: { id: "u" } }, { type: "hub_recent_sessions_list" });
+      var reply = ctx._sentTo.find(function (c) { return c[1].type === "hub_recent_sessions"; })[1].sessions;
+      var ids = reply.map(function (s) { return s.projectSlug + ":" + s.id; });
+      assert.strictEqual(ids.indexOf("p:1") !== -1, row.listed);
+      assert.ok(ids.indexOf("other:7") !== -1, "real sessions always fill the list");
+      if (row.listed) assert.strictEqual(ids[0], "p:1", "sorted by lastActivity like any session");
+    } finally {
+      await cleanup();
+      await removeTempHome(cwd);
+    }
+  });
+});
 
 test("single-user mode: a socket without proof of login gets no cross-project sessions", async function () {
   var f = makeFixture();
