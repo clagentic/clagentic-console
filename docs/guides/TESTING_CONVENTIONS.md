@@ -23,17 +23,18 @@ the files changed between the base and the working tree (untracked included)
 and runs the selected `test/*.test.js` files with the same node flags and JUnit
 reporter as `test.full`. Its exit code is the node test runner's.
 
-Selection:
+Selection: only a documentation-only change set selects nothing; anything
+uncertain runs the full set.
 
 - A changed `test/*.test.js` runs itself.
 - A changed `.js` file runs every test that requires or imports it, directly or
   through other files (relative specifiers only).
-- A change that cannot be mapped runs the full set: anything that is neither
-  documentation nor `.js` (`package.json`, the lockfile, the profile,
-  fixtures), `test/helpers/**`, the script itself, a deleted file, and a `.js`
-  file under `lib/` or `bin/` that no test reaches.
-- A documentation-only change selects nothing: an empty JUnit report is written
-  and the run exits 0.
+- Everything else runs the full set: a deleted path (a deleted test included),
+  anything that is neither documentation nor `.js` (`package.json`, the
+  lockfile, the profile, fixtures), `test/helpers/**`, the script itself, and a
+  `.js` file no test reaches, wherever it lives (a test may spawn it by path).
+- A documentation-only change set selects nothing: an empty JUnit report is
+  written and the run exits 0.
 
 ## Regression tests must be demonstrated failing pre-fix (lr-4e1242)
 

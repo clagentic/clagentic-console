@@ -75,7 +75,8 @@ var SELECTION_ROWS = [
   { name: "package.json selects the full set", changed: ["package.json"], tests: ["test/other.test.js", "test/uses-b.test.js"], full: true },
   { name: "test helper selects the full set", changed: ["test/helpers/h.js"], tests: ["test/other.test.js", "test/uses-b.test.js"], full: true },
   { name: "lib file no test reaches selects the full set", changed: ["lib/lonely.js"], tests: ["test/other.test.js", "test/uses-b.test.js"], full: true },
-  { name: "script no test reaches selects nothing", changed: ["scripts/tool.js"], tests: [], full: false },
+  { name: "script no test reaches selects the full set", changed: ["scripts/tool.js"], tests: ["test/other.test.js", "test/uses-b.test.js"], full: true },
+  { name: "deleted test selects the full set", changed: ["test/gone.test.js"], tests: ["test/other.test.js", "test/uses-b.test.js"], full: true },
   { name: "deleted lib file selects the full set", changed: ["lib/gone.js"], tests: ["test/other.test.js", "test/uses-b.test.js"], full: true },
 ];
 

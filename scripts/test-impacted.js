@@ -11,16 +11,18 @@
 // them with the node flags and JUnit reporter `test.full` uses, and exits with
 // the node test runner's exit code.
 //
-// Selection rule:
+// Selection rule: only a documentation-only change set selects nothing; any
+// other change that cannot be tied to specific tests runs the full set.
 //   - a changed test/*.test.js runs itself
 //   - a changed .js file runs every test/*.test.js that requires or imports it,
 //     directly or through other files (relative specifiers only)
-//   - a change that cannot be mapped to tests runs the full test/*.test.js set:
-//     anything that is not documentation and not .js (package.json, lockfile,
-//     the profile, fixtures, assets), test/helpers/**, this script, a deleted
-//     file, and a .js file under lib/ or bin/ that no test reaches
-//   - documentation-only changes select nothing: an empty JUnit report is
-//     written and the exit code is 0
+//   - everything else runs the full test/*.test.js set: a deleted or missing
+//     path (checked first, so a deleted test counts), anything that is not
+//     documentation and not .js (package.json, lockfile, the profile,
+//     fixtures, assets), test/helpers/**, this script, and a .js file that no
+//     test reaches, wherever it lives (a test may spawn it by path)
+//   - a documentation-only change set selects nothing: an empty JUnit report
+//     is written and the exit code is 0
 
 var fs = require("fs");
 var path = require("path");
@@ -101,12 +103,9 @@ function selectTests(root, changed) {
 
   changed.forEach(function (rel) {
     if (full || isDocFile(rel)) return;
-    var exists = fs.existsSync(path.join(root, rel));
-    if (isTestFile(rel)) {
-      if (exists) selected.add(rel);
-      return;
-    }
-    var mappable = exists && JS_EXT.test(rel) && !/^test\/helpers\//.test(rel) && rel !== "scripts/test-impacted.js";
+    if (!fs.existsSync(path.join(root, rel))) { full = true; return; }
+    if (isTestFile(rel)) { selected.add(rel); return; }
+    var mappable = JS_EXT.test(rel) && !/^test\/helpers\//.test(rel) && rel !== "scripts/test-impacted.js";
     if (!mappable) { full = true; return; }
 
     if (!importers) importers = buildReverseGraph(root);
@@ -122,7 +121,7 @@ function selectTests(root, changed) {
         if (isTestFile(importer)) { selected.add(importer); reached = true; }
       });
     }
-    if (!reached && /^(lib|bin)\//.test(rel)) full = true;
+    if (!reached) full = true;
   });
 
   return { tests: full ? allTests(root) : Array.from(selected).sort(), full: full };
