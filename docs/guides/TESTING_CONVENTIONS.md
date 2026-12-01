@@ -12,7 +12,29 @@ executing against a drifted dependency copy (for example an older
 If `npm ci` fails, the run is `unrunnable` (exit 73) and
 `clagentic-loadout test report <run> --summary` shows the prepare log tail.
 `npm test` run directly does not go through prepare; run `npm ci` first.
-No separate drift-guard test exists because prepare syncs on every run.
+`test/test-impacted.test.js` fails when `test.prepare` stops being
+`[npm, ci]`, so removing it is caught.
+
+## `test.impacted` runs only the tests a change touches
+
+`clagentic-loadout test run impacted --base origin/main` runs
+`scripts/test-impacted.js <base-sha> <junit-path>` from the repo root. It lists
+the files changed between the base and the working tree (untracked included)
+and runs the selected `test/*.test.js` files with the same node flags and JUnit
+reporter as `test.full`. Its exit code is the node test runner's.
+
+Selection: only a documentation-only change set selects nothing; anything
+uncertain runs the full set.
+
+- A changed `test/*.test.js` runs itself.
+- A changed `.js` file runs every test that requires or imports it, directly or
+  through other files (relative specifiers only).
+- Everything else runs the full set: a deleted path (a deleted test included),
+  anything that is neither documentation nor `.js` (`package.json`, the
+  lockfile, the profile, fixtures), `test/helpers/**`, the script itself, and a
+  `.js` file no test reaches, wherever it lives (a test may spawn it by path).
+- A documentation-only change set selects nothing: an empty JUnit report is
+  written and the run exits 0.
 
 ## Regression tests must be demonstrated failing pre-fix (lr-4e1242)
 
