@@ -160,11 +160,11 @@ function readPid() {
 // socket: "live" answers; "absent" has no file (ENOENT); "refused" is a socket
 // file nothing listens on (ECONNREFUSED).
 var LIVENESS_ROWS = [
-  { name: "unseen pid + answering socket: alive, config and socket untouched", pid: DEAD_PID, socket: "live", alive: true, cleared: false },
-  { name: "visible pid + answering socket: alive", pid: process.pid, socket: "live", alive: true, cleared: false },
-  { name: "unseen pid + absent socket: not alive, stale config cleared", pid: DEAD_PID, socket: "absent", alive: false, cleared: true },
-  { name: "unseen pid + refusing socket: not alive, stale config cleared", pid: DEAD_PID, socket: "refused", alive: false, cleared: true },
-  { name: "visible pid + absent socket: not alive, config kept", pid: process.pid, socket: "absent", alive: false, cleared: false },
+  { name: "unseen pid + answering socket: alive, config and socket untouched", pid: DEAD_PID, socket: "live", state: "alive", alive: true, cleared: false },
+  { name: "visible pid + answering socket: alive", pid: process.pid, socket: "live", state: "alive", alive: true, cleared: false },
+  { name: "unseen pid + absent socket: not alive, stale config cleared", pid: DEAD_PID, socket: "absent", state: "stale", alive: false, cleared: true },
+  { name: "unseen pid + refusing socket: not alive, stale config cleared", pid: DEAD_PID, socket: "refused", state: "stale", alive: false, cleared: true },
+  { name: "visible pid + absent socket: not alive, config kept", pid: process.pid, socket: "absent", state: "down", alive: false, cleared: false },
 ];
 
 LIVENESS_ROWS.forEach(function (row) {
@@ -184,6 +184,9 @@ LIVENESS_ROWS.forEach(function (row) {
       assert.ok(fs.existsSync(config.socketPath()), "setup: stale socket file expected");
     }
     try {
+      // The state the bin/cli.js entry points branch on (clear only on "stale").
+      var state = await config.daemonStateAsync(config.loadConfig());
+      assert.equal(state, row.state);
       var alive = await config.isDaemonAliveAsync(config.loadConfig());
       assert.equal(alive, row.alive);
       if (row.cleared) {
@@ -214,6 +217,24 @@ LIVENESS_ROWS.forEach(function (row) {
 ].forEach(function (row) {
   test("isStaleDaemonState: " + row.state + (row.pidVisible ? " with a visible pid" : " with an unseen pid"), function () {
     assert.equal(config.isStaleDaemonState(row.pidVisible, row.state), row.stale);
+  });
+});
+
+// AC6: bin/cli.js (main and --dev) clears only on "stale" and exits non-zero
+// without forking on "unresponsive". A real connect timeout is not producible
+// portably in a test, so the decision is shown through the shared function
+// daemonStateAsync is built on.
+[
+  { pidVisible: false, socket: "timeout", state: "unresponsive" },
+  { pidVisible: false, socket: "error", state: "unresponsive" },
+  { pidVisible: true, socket: "timeout", state: "unresponsive" },
+  { pidVisible: false, socket: "refused", state: "stale" },
+  { pidVisible: false, socket: "absent", state: "stale" },
+  { pidVisible: true, socket: "refused", state: "down" },
+  { pidVisible: false, socket: "alive", state: "alive" },
+].forEach(function (row) {
+  test("classifyDaemonState: " + row.socket + (row.pidVisible ? " with a visible pid" : " with an unseen pid") + " is " + row.state, function () {
+    assert.equal(config.classifyDaemonState(row.pidVisible, row.socket), row.state);
   });
 });
 

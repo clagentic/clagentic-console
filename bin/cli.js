@@ -26,7 +26,7 @@ if (_isDev || process.argv.includes("--debug")) {
   console.clear = function() {};
 }
 
-var { loadConfig, socketPath, isDaemonAliveAsync, checkOldDaemon, clearStaleConfig, loadClayrc } = require("../lib/config");
+var { loadConfig, socketPath, daemonStateAsync, checkOldDaemon, clearStaleConfig, loadClayrc } = require("../lib/config");
 var { sendIPCCommand } = require("../lib/ipc");
 
 var { forkDaemon, devMode, setDaemonWatcherOpts } = require("../lib/cli/daemon-launch");
@@ -361,6 +361,13 @@ setDaemonWatcherOpts(currentCliOpts());
 var { checkAndUpdate } = require("../lib/updater");
 var currentVersion = require("../package.json").version;
 
+// A socket that times out or errors is unknown, not dead: do not clear the
+// config and do not fork a second daemon over it.
+function exitDaemonNotAnswering() {
+  console.error("Clagentic: Console daemon is not answering on its socket. Config left unchanged; not starting a new daemon. Check the process or run clagentic-console --shutdown.");
+  process.exit(1);
+}
+
 (async function () {
   // Read update channel from saved config (best-effort — may not exist yet on first run)
   var _startupConfig = null;
@@ -372,7 +379,9 @@ var currentVersion = require("../package.json").version;
   // Dev mode — foreground daemon with file watching
   if (_isDev) {
     var devConfig = loadConfig();
-    var devAlive = devConfig ? await isDaemonAliveAsync(devConfig) : false;
+    var devState = await daemonStateAsync(devConfig);
+    var devAlive = devState === "alive";
+    if (devState === "unresponsive") exitDaemonNotAnswering();
     if (devAlive) {
       console.log("\x1b[38;2;0;183;133m[dev]\x1b[0m Shutting down existing daemon...");
       await sendIPCCommand(socketPath(), { cmd: "shutdown" });
@@ -381,7 +390,7 @@ var currentVersion = require("../package.json").version;
     }
     // No running daemon — clear config so setup runs fresh
     if (!devAlive && devConfig) {
-      if (devConfig.pid) clearStaleConfig();
+      if (devState === "stale") clearStaleConfig();
       devConfig = null;
     }
     // No config — go through setup (disclaimer, port, mode, etc.)
@@ -398,11 +407,14 @@ var currentVersion = require("../package.json").version;
   }
 
   var config = loadConfig();
-  var alive = config ? await isDaemonAliveAsync(config) : false;
+  var daemonState = await daemonStateAsync(config);
+  var alive = daemonState === "alive";
+  if (daemonState === "unresponsive") exitDaemonNotAnswering();
 
   if (!alive && config && config.pid) {
-    // Stale config
-    clearStaleConfig();
+    // Clear only what is proven stale; a daemon that is merely not visible
+    // from here keeps its config.
+    if (daemonState === "stale") clearStaleConfig();
     config = null;
   }
 
