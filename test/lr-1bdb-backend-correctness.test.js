@@ -129,6 +129,34 @@ test("A: createIPCServer binds normally (and removes a genuinely stale socket) w
   }
 });
 
+// The startup stale-config clear rides on this probe: onStale must fire only
+// for a socket that does not answer, with the reason, and never for a live one.
+test("A: createIPCServer reports a refused socket to onStale and never reports a live one", async function () {
+  if (process.platform === "win32") return;
+  var tmp = makeTempHome();
+  try {
+    var staleSock = path.join(tmp, "stale.sock");
+    fs.writeFileSync(staleSock, "");
+    var seen = [];
+    var ipc = createIPCServer(staleSock, function () { return { ok: true }; }, null, function (state) { seen.push(state); });
+    await new Promise(function (r) { setTimeout(r, 300); });
+    ipc.close();
+    assert.deepEqual(seen, ["refused"]);
+
+    var liveSock = path.join(tmp, "live.sock");
+    var liveServer = await startLiveIPCServer(liveSock);
+    var staleCalls = 0;
+    var refused = false;
+    createIPCServer(liveSock, function () { return { ok: true }; }, function () { refused = true; }, function () { staleCalls++; });
+    await new Promise(function (r) { setTimeout(r, 300); });
+    liveServer.close();
+    assert.equal(refused, true);
+    assert.equal(staleCalls, 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 // ---------------------------------------------------------------------------
 // B — lib/sdk-message-processor.js: a changed cliSessionId must be persisted
 // via saveSessionFile every time it changes, not only on the first

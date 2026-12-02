@@ -111,3 +111,133 @@ test("console migration sentinel is a marker file, not sessions/ directory", fun
   // Cleanup
   fs.rmSync(fakeHome, { recursive: true, force: true });
 });
+
+// --- daemon liveness: the socket answering is the proof, not a visible pid ---
+
+var net = require("net");
+var fs = require("fs");
+var spawnSync = require("child_process").spawnSync;
+var { requestDaemon } = require("../lib/cli/session-subcommands");
+
+// A pid that provably does not exist: a child that already exited.
+var DEAD_PID = spawnSync(process.execPath, ["-e", "0"]).pid;
+
+function seedConfig(pid) {
+  fs.mkdirSync(config.CONFIG_DIR, { recursive: true });
+  fs.writeFileSync(config.configPath(), JSON.stringify({ pid: pid, projects: [] }));
+  return fs.readFileSync(config.configPath(), "utf8");
+}
+
+function startAnsweringServer() {
+  return new Promise(function (resolve, reject) {
+    try { fs.unlinkSync(config.socketPath()); } catch (e) {}
+    var server = net.createServer(function (conn) {
+      conn.setEncoding("utf8");
+      conn.on("data", function () {
+        conn.write(JSON.stringify({ ok: true, result: "listed", sessions: [] }) + "\n");
+      });
+      conn.on("error", function () {});
+    });
+    server.on("error", reject);
+    server.listen(config.socketPath(), function () { resolve(server); });
+  });
+}
+
+function waitFor(cond) {
+  return new Promise(function (resolve) {
+    var deadline = Date.now() + 2000;
+    (function tick() {
+      if (cond() || Date.now() > deadline) return resolve();
+      setTimeout(tick, 20);
+    })();
+  });
+}
+
+function readPid() {
+  return JSON.parse(fs.readFileSync(config.configPath(), "utf8")).pid;
+}
+
+// socket: "live" answers; "absent" has no file (ENOENT); "refused" is a socket
+// file nothing listens on (ECONNREFUSED).
+var LIVENESS_ROWS = [
+  { name: "unseen pid + answering socket: alive, config and socket untouched", pid: DEAD_PID, socket: "live", alive: true, cleared: false },
+  { name: "visible pid + answering socket: alive", pid: process.pid, socket: "live", alive: true, cleared: false },
+  { name: "unseen pid + absent socket: not alive, stale config cleared", pid: DEAD_PID, socket: "absent", alive: false, cleared: true },
+  { name: "unseen pid + refusing socket: not alive, stale config cleared", pid: DEAD_PID, socket: "refused", alive: false, cleared: true },
+  { name: "visible pid + absent socket: not alive, config kept", pid: process.pid, socket: "absent", alive: false, cleared: false },
+];
+
+LIVENESS_ROWS.forEach(function (row) {
+  test("isDaemonAliveAsync: " + row.name, async function () {
+    if (process.platform === "win32") return;
+    var server = null;
+    var before = seedConfig(row.pid);
+    try { fs.unlinkSync(config.socketPath()); } catch (e) {}
+    if (row.socket === "live") {
+      server = await startAnsweringServer();
+    } else if (row.socket === "refused") {
+      // A listener killed uncleanly leaves its socket file behind.
+      fs.mkdirSync(config.CONFIG_DIR, { recursive: true });
+      spawnSync(process.execPath, ["-e",
+        "require('net').createServer().listen(process.argv[1], function () { process.kill(process.pid, 'SIGKILL'); });",
+        config.socketPath()]);
+      assert.ok(fs.existsSync(config.socketPath()), "setup: stale socket file expected");
+    }
+    try {
+      var alive = await config.isDaemonAliveAsync(config.loadConfig());
+      assert.equal(alive, row.alive);
+      if (row.cleared) {
+        await waitFor(function () { return readPid() === null; });
+        assert.equal(readPid(), null);
+      } else {
+        await new Promise(function (r) { setTimeout(r, 100); });
+        assert.equal(fs.readFileSync(config.configPath(), "utf8"), before);
+        if (row.socket === "live") assert.ok(fs.existsSync(config.socketPath()), "socket file must survive");
+      }
+    } finally {
+      if (server) server.close();
+      try { fs.unlinkSync(config.socketPath()); } catch (e) {}
+    }
+  });
+});
+
+// A timeout or any other connect error says nothing about the daemon: with an
+// unseen pid it is not-alive and must not clear.
+[
+  { state: "alive", pidVisible: false, stale: false },
+  { state: "timeout", pidVisible: false, stale: false },
+  { state: "error", pidVisible: false, stale: false },
+  { state: "refused", pidVisible: true, stale: false },
+  { state: "absent", pidVisible: true, stale: false },
+  { state: "refused", pidVisible: false, stale: true },
+  { state: "absent", pidVisible: false, stale: true },
+].forEach(function (row) {
+  test("isStaleDaemonState: " + row.state + (row.pidVisible ? " with a visible pid" : " with an unseen pid"), function () {
+    assert.equal(config.isStaleDaemonState(row.pidVisible, row.state), row.stale);
+  });
+});
+
+test("requestDaemon: reaches an answering daemon whose pid this process cannot see", async function () {
+  if (process.platform === "win32") return;
+  var before = seedConfig(DEAD_PID);
+  var server = await startAnsweringServer();
+  try {
+    var res = await requestDaemon({ cmd: "list_sessions" });
+    assert.equal(res.ok, true);
+    assert.equal(res.result, "listed");
+    assert.equal(fs.readFileSync(config.configPath(), "utf8"), before);
+    assert.ok(fs.existsSync(config.socketPath()));
+  } finally {
+    server.close();
+    try { fs.unlinkSync(config.socketPath()); } catch (e) {}
+  }
+});
+
+test("requestDaemon: no daemon at all is still 'no running daemon'", async function () {
+  if (process.platform === "win32") return;
+  seedConfig(DEAD_PID);
+  try { fs.unlinkSync(config.socketPath()); } catch (e) {}
+  var res = await requestDaemon({ cmd: "list_sessions" });
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, "no running daemon");
+});
