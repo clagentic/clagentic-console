@@ -26,7 +26,7 @@ if (_isDev || process.argv.includes("--debug")) {
   console.clear = function() {};
 }
 
-var { loadConfig, socketPath, daemonStateAsync, checkOldDaemon, clearStaleConfig, loadClayrc } = require("../lib/config");
+var { loadConfig, socketPath, daemonStateAsync, shouldClearConfigForState, checkOldDaemon, clearStaleConfig, loadClayrc } = require("../lib/config");
 var { sendIPCCommand } = require("../lib/ipc");
 
 var { forkDaemon, devMode, setDaemonWatcherOpts } = require("../lib/cli/daemon-launch");
@@ -390,7 +390,7 @@ function exitDaemonNotAnswering() {
     }
     // No running daemon — clear config so setup runs fresh
     if (!devAlive && devConfig) {
-      if (devState === "stale") clearStaleConfig();
+      if (shouldClearConfigForState(devState)) clearStaleConfig();
       devConfig = null;
     }
     // No config — go through setup (disclaimer, port, mode, etc.)
@@ -412,9 +412,9 @@ function exitDaemonNotAnswering() {
   if (daemonState === "unresponsive") exitDaemonNotAnswering();
 
   if (!alive && config && config.pid) {
-    // Clear only what is proven stale; a daemon that is merely not visible
-    // from here keeps its config.
-    if (daemonState === "stale") clearStaleConfig();
+    // Clear only when the socket refused or was absent; a daemon that is merely
+    // not visible from here, or that timed out, keeps its config.
+    if (shouldClearConfigForState(daemonState)) clearStaleConfig();
     config = null;
   }
 

@@ -184,7 +184,7 @@ LIVENESS_ROWS.forEach(function (row) {
       assert.ok(fs.existsSync(config.socketPath()), "setup: stale socket file expected");
     }
     try {
-      // The state the bin/cli.js entry points branch on (clear only on "stale").
+      // The state the bin/cli.js entry points branch on (clear on "stale" or "down").
       var state = await config.daemonStateAsync(config.loadConfig());
       assert.equal(state, row.state);
       var alive = await config.isDaemonAliveAsync(config.loadConfig());
@@ -235,6 +235,20 @@ LIVENESS_ROWS.forEach(function (row) {
 ].forEach(function (row) {
   test("classifyDaemonState: " + row.socket + (row.pidVisible ? " with a visible pid" : " with an unseen pid") + " is " + row.state, function () {
     assert.equal(config.classifyDaemonState(row.pidVisible, row.socket), row.state);
+  });
+});
+
+// bin/cli.js clears the config for "stale" and "down" (socket refused/absent),
+// never for "alive", "unresponsive" or "none".
+[
+  { state: "stale", clears: true },
+  { state: "down", clears: true },
+  { state: "unresponsive", clears: false },
+  { state: "alive", clears: false },
+  { state: "none", clears: false },
+].forEach(function (row) {
+  test("shouldClearConfigForState: " + row.state + (row.clears ? " clears" : " keeps the config"), function () {
+    assert.equal(config.shouldClearConfigForState(row.state), row.clears);
   });
 });
 

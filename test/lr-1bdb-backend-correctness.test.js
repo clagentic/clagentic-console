@@ -157,6 +157,29 @@ test("A: createIPCServer reports a refused socket to onStale and never reports a
   }
 });
 
+// A socket that errors for a reason other than refused/absent (here ENOTDIR,
+// the same path as timeout in createIPCServer) is not proof the daemon is gone:
+// startup is refused and nothing is unlinked or bound over.
+test("A: createIPCServer treats a non-answering, non-refused socket as live: refuses, no onStale", async function () {
+  if (process.platform === "win32") return;
+  var tmp = makeTempHome();
+  try {
+    var blocker = path.join(tmp, "not-a-dir");
+    fs.writeFileSync(blocker, "");
+    var odd = path.join(blocker, "daemon.sock");
+    var refused = false;
+    var staleCalls = 0;
+    var ipc = createIPCServer(odd, function () { return { ok: true }; }, function () { refused = true; }, function () { staleCalls++; });
+    await new Promise(function (r) { setTimeout(r, 300); });
+    ipc.close();
+    assert.equal(refused, true);
+    assert.equal(staleCalls, 0);
+    assert.equal(fs.readFileSync(blocker, "utf8"), "", "the existing path must not be touched");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 // ---------------------------------------------------------------------------
 // B — lib/sdk-message-processor.js: a changed cliSessionId must be persisted
 // via saveSessionFile every time it changes, not only on the first
