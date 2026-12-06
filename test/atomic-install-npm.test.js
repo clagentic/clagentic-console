@@ -44,10 +44,10 @@ function copyPackage(dest) {
   fs.writeFileSync(path.join(dest, "package.json"), JSON.stringify(pkg, null, 2));
 }
 
-async function pack(srcDir, sha, outDir) {
+async function pack(srcDir, sha, outDir, env) {
   fs.writeFileSync(path.join(srcDir, "lib", "build-sha.json"), JSON.stringify({ sha: sha, writtenAt: new Date().toISOString() }));
   fs.mkdirSync(outDir, { recursive: true });
-  await runProcess("npm", ["pack", "--silent", "--ignore-scripts", "--pack-destination", outDir], { cwd: srcDir });
+  await runProcess("npm", ["pack", "--silent", "--ignore-scripts", "--pack-destination", outDir], { cwd: srcDir, env: env });
   var tarballs = fs.readdirSync(outDir).filter(function (f) { return f.endsWith(".tgz"); });
   assert.equal(tarballs.length, 1);
   return path.join(outDir, tarballs[0]);
@@ -84,17 +84,22 @@ test("installing a second build over the first never leaves clagentic-console un
     fs.mkdirSync(src);
     fs.mkdirSync(home);
     fs.mkdirSync(prefix);
+    fs.mkdirSync(path.join(root, "npm-home"));
     copyPackage(src);
-    var tarballOne = await pack(src, SHA_ONE, path.join(root, "pack-one"));
-    var tarballTwo = await pack(src, SHA_TWO, path.join(root, "pack-two"));
 
+    // npm's own HOME and cache live in the test root, never the live ones; the
+    // packs and both installs run under it.
     var npmEnv = Object.assign({}, process.env, {
+      HOME: path.join(root, "npm-home"),
+      npm_config_cache: path.join(root, "npm-cache"),
       npm_config_audit: "false",
       npm_config_fund: "false",
       npm_config_update_notifier: "false",
     });
     delete npmEnv.npm_config_global;
     delete npmEnv.npm_config_location;
+    var tarballOne = await pack(src, SHA_ONE, path.join(root, "pack-one"), npmEnv);
+    var tarballTwo = await pack(src, SHA_TWO, path.join(root, "pack-two"), npmEnv);
     var probeEnv = Object.assign({}, process.env, {
       PATH: path.join(prefix, "bin") + path.delimiter + process.env.PATH,
       HOME: home,

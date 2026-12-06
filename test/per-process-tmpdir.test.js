@@ -47,7 +47,8 @@ test("the preload removes its per-process temp root, and what a child left in it
 
 // One child shows the three properties the full suite depends on: a synthetic
 // process.emit("exit") leaves the root alone, the root is traversable by other
-// users, and an inherited root too long for socket paths is not nested under.
+// users, and an inherited root too long for socket paths is still the one the
+// process roots itself under (never the platform /tmp).
 var PROPERTIES_PROCESS = [
   "var fs = require('fs');",
   "var root = process.env.TMPDIR;",
@@ -55,7 +56,7 @@ var PROPERTIES_PROCESS = [
   "process.stdout.write(JSON.stringify({ root: root, survived: fs.existsSync(root), mode: fs.statSync(root).mode & 0o777 }));",
 ].join("\n");
 
-test("the preload keeps its root across a synthetic exit emit, opens it to traversal, and skips an inherited root too long for socket paths", function () {
+test("the preload keeps its root across a synthetic exit emit, opens it to traversal, and stays under an inherited root too long for socket paths", function () {
   var base = fs.mkdtempSync(path.join(os.tmpdir(), "ppt-long-"));
   try {
     var longRoot = path.join(base, "a".repeat(60));
@@ -66,8 +67,9 @@ test("the preload keeps its root across a synthetic exit emit, opens it to trave
     var seen = JSON.parse(run.stdout);
     assert.equal(seen.survived, true, "process.emit('exit') is not the real exit");
     assert.equal(seen.mode, 0o755);
-    assert.ok(seen.root.indexOf(longRoot) !== 0, "the long inherited root is not nested under: " + seen.root);
-    assert.deepEqual(fs.readdirSync(longRoot), []);
+    assert.ok(seen.root.indexOf(longRoot + path.sep) === 0, "the root is created under the long inherited root: " + seen.root);
+    assert.equal(path.dirname(seen.root), longRoot, "one level under it, not under the platform temp dir");
+    assert.deepEqual(fs.readdirSync(longRoot), [], "and removed from it on exit");
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }

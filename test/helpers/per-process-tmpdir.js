@@ -16,19 +16,18 @@ var path = require("path");
 
 // A Unix socket path holds about 107 bytes, and tests bind sockets at
 // <tmp root>/<test dir ~30>/<name ~20>.sock. The per-process dir adds one level,
-// so an inherited root longer than this would push those paths over the limit.
-// Such a root is replaced by the platform default temp dir for this process.
+// so an inherited root longer than this leaves less room for those paths. The
+// inherited root is never discarded (the runner's sandbox may allow writes only
+// there, and falling back to the platform temp dir fails with EROFS); instead
+// the per-process dir drops its "n-" prefix to keep the path as short as it can.
 var MAX_INHERITED_ROOT = 40;
 
 var base = os.tmpdir();
-if (base.length > MAX_INHERITED_ROOT) {
-  delete process.env.TMPDIR;
-  delete process.env.TMP;
-  delete process.env.TEMP;
-  base = os.tmpdir();
-}
+var prefix = base.length > MAX_INHERITED_ROOT ? "" : "n-";
 
-var root = fs.mkdtempSync(path.join(base, "n-"));
+// mkdtemp appends its suffix to the string it is given, so the separator must be
+// part of the prefix for the dir to be created inside base, not beside it.
+var root = fs.mkdtempSync(base + path.sep + prefix);
 // mkdtemp makes the dir 0700. Tests that run a child as another OS user chmod
 // their own sandbox open and need to traverse into it, as they could under the
 // shared tmp root. The dir holds only throwaway test fixtures and is removed on
