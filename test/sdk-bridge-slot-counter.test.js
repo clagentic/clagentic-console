@@ -694,3 +694,105 @@ test("lr-2d91 (4): getMemoryStats returns activeLiveCount and maxConcurrentSessi
   var statsFinal = bridge.getMemoryStats();
   assert.equal(statsFinal.activeLiveCount, 0, "activeLiveCount should be 0 after streams end");
 });
+
+// ---------------------------------------------------------------------------
+// Rewind detach releases the slot; a session claims one slot, not one per start
+// ---------------------------------------------------------------------------
+
+// Each row drives the real rewind_execute handler (the prompt harness wires the
+// real session manager, bridge and WS handlers). The old query's stream is a
+// held handle, so whether a new query starts before the old stream's finally
+// runs is the row's choice.
+var REWIND_ROWS = [
+  { name: "case A: the old stream's finally runs before any new query", newQueryBeforeOldFinally: false },
+  { name: "case B: a new query starts before the old stream's finally", newQueryBeforeOldFinally: true },
+];
+
+REWIND_ROWS.forEach(function (row) {
+  test("rewind slot release, " + row.name + ": the live count returns to its baseline", async function (t) {
+    var world = require("./prompt-harness-world");
+    t.mock.method(console, "log", function () {});
+    var server = await world.createServer();
+    try {
+      var baseline = server.bridge.getMemoryStats().activeLiveCount;
+      await server.startQuery();
+      var oldHandle = server.session.queryInstance;
+      var oldStream = server.session.streamPromise;
+      assert.equal(server.bridge.getMemoryStats().activeLiveCount, baseline + 1, "the live query holds one slot");
+
+      var c = world.client();
+      server.connect(c.ws);
+      server.session.messageUUIDs = [];
+      server.handlers.handleSessionsMessage(c.ws, { type: "rewind_execute", uuid: "u-1", mode: "chat" });
+      for (var i = 0; i < 50 && !c.inbox.some(function (m) { return m.type === "rewind_complete"; }); i++) await world.flush();
+      assert.ok(c.inbox.some(function (m) { return m.type === "rewind_complete"; }), "the rewind completed");
+      assert.equal(server.session.queryInstance, null, "the rewind detached the query");
+      assert.equal(server.bridge.getMemoryStats().activeLiveCount, baseline, "the detach gave the slot back");
+
+      var newStream = null;
+      if (row.newQueryBeforeOldFinally) {
+        await server.bridge.startQuery(server.session, "after rewind", null, null);
+        newStream = server.session.streamPromise;
+        assert.notEqual(server.session.queryInstance, oldHandle, "a new query owns the session");
+        assert.equal(server.bridge.getMemoryStats().activeLiveCount, baseline + 1, "the new query holds one slot");
+      }
+
+      oldHandle.close();
+      await oldStream;
+      await world.flush();
+      assert.equal(
+        server.bridge.getMemoryStats().activeLiveCount,
+        row.newQueryBeforeOldFinally ? baseline + 1 : baseline,
+        "the old stream's finally releases nothing a second time"
+      );
+
+      if (row.newQueryBeforeOldFinally) {
+        server.session.queryInstance.close();
+        await newStream;
+        await world.flush();
+      }
+      assert.equal(server.bridge.getMemoryStats().activeLiveCount, baseline, "both streams finished: back to baseline");
+    } finally {
+      server.shutdown();
+      world.removeHome(server.home);
+    }
+  });
+});
+
+test("startQuery does not count a session twice when it still holds its claim", async function () {
+  var handles = [];
+  var { bridge, sm } = makeBridge(3, async function () {
+    var resolveNext;
+    var h = {
+      _adapterState: null,
+      [Symbol.asyncIterator]: function () {
+        return { next: function () { return new Promise(function (resolve) { resolveNext = function () { resolve({ value: undefined, done: true }); }; }); } };
+      },
+      pushMessage: function () {},
+      close: function () { if (resolveNext) resolveNext(); },
+      endInput: function () {},
+      abort: function () {},
+    };
+    handles.push(h);
+    return h;
+  });
+  var session = makeSession();
+  sm.sessions.set(session.localId, session);
+
+  await bridge.startQuery(session, "first", null, null);
+  var firstStream = session.streamPromise;
+  assert.equal(bridge.getMemoryStats().activeLiveCount, 1);
+
+  // A detach that kept the claim: no query on the session, flag still set.
+  session.queryInstance = null;
+  await bridge.startQuery(session, "second", null, null);
+  var secondStream = session.streamPromise;
+  assert.equal(bridge.getMemoryStats().activeLiveCount, 1, "the second start did not claim again");
+
+  handles[0].close();
+  await firstStream;
+  handles[1].close();
+  await secondStream;
+  await new Promise(function (r) { setImmediate(r); });
+  assert.equal(bridge.getMemoryStats().activeLiveCount, 0, "one release brings the count back to baseline");
+});
