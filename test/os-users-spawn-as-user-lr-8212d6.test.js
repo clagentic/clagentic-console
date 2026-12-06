@@ -1533,3 +1533,181 @@ WARMUP_ROWS.forEach(function (row, index) {
     try { r = await runWarmupRow(row, index); row.check(r); } finally { W = null; }
   });
 });
+
+// --- Worker access: what the OS account is granted, and when -------------------
+//
+// The install path and the worker's module files are opened to the mapped
+// account when the first worker is launched (spawnWorker), never when the
+// adapter loads, and only for the worker's resolved module closure. Each layout
+// row builds a package on disk (every file 0600, every directory 0700), launches
+// a worker through spawnWorker, and reads the modes back.
+
+var workerAccess = require("../lib/yoke/adapters/worker-access");
+
+var ACCESS_LAYOUTS = [
+  { id: "git checkout", root: "checkout", depsDir: "checkout/node_modules" },
+  { id: "global install", root: "prefix/lib/node_modules/@scope/console", depsDir: "prefix/lib/node_modules" },
+];
+
+function buildAccessFixture(layout) {
+  var base = fs.mkdtempSync(path.join(SANDBOX, "access-"));
+  function put(rel, text) {
+    var full = path.join(base, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, text || "");
+  }
+  var root = layout.root;
+  var deps = layout.depsDir;
+  put(root + "/package.json", "{}");
+  put(root + "/.env", "SECRET=1");
+  put(root + "/lib/worker.js", 'require("./helper"); require("dep"); require("fs"); import("esm-only");');
+  put(root + "/lib/helper.js", "");
+  put(root + "/lib/unused.js", "");
+  put(deps + "/dep/package.json", '{"dependencies":{"sub":"1"},"peerDependencies":{"peer-pkg":"1","absent-peer":"1"}}');
+  put(deps + "/peer-pkg/package.json", "{}");
+  put(deps + "/peer-pkg/index.js", "");
+  put(deps + "/dep/index.js", "");
+  put(deps + "/sub/package.json", "{}");
+  put(deps + "/sub/index.js", "");
+  put(deps + "/esm-only/package.json", "{}");
+  put(deps + "/esm-only/index.mjs", "");
+  put(deps + "/other/package.json", "{}");
+  put(deps + "/other/index.js", "");
+  (function lock(dir) {
+    fs.chmodSync(dir, 0o700);
+    fs.readdirSync(dir, { withFileTypes: true }).forEach(function (e) {
+      var full = path.join(dir, e.name);
+      if (e.isDirectory()) lock(full); else fs.chmodSync(full, 0o600);
+    });
+  })(base);
+  return {
+    base: base,
+    root: path.join(base, root),
+    script: path.join(base, root, "lib", "worker.js"),
+    at: function (rel) { return path.join(base, rel); },
+    mode: function (rel) { return fs.statSync(path.join(base, rel)).mode & 0o777; },
+    deps: deps,
+    rootRel: root,
+  };
+}
+
+async function launchWorker(script) {
+  W = newWorld({ accounts: [PLAIN] });
+  try {
+    await withPath(true, async function () {
+      var worker = require("../lib/yoke/adapters/claude")._test_spawnWorker(PLAIN.name, script, PROJ);
+      await until(function () { return W.calls.length > 0; }, "the worker spawn");
+      worker.server.close();
+    });
+    return W.calls.slice();
+  } finally {
+    W = null;
+  }
+}
+
+function spyChmod(opts) {
+  var original = fs.chmodSync;
+  var seen = [];
+  fs.chmodSync = function (p, mode) {
+    seen.push(String(p));
+    if (opts && opts.failOn && String(p) === opts.failOn) throw new Error("EPERM: operation not permitted");
+    if (opts && opts.suppress) return undefined;
+    return original.apply(fs, arguments);
+  };
+  return { seen: seen, restore: function () { fs.chmodSync = original; } };
+}
+
+test("worker access: requiring the Claude adapter changes no mode and starts no chmod", function () {
+  var claudePath = require.resolve("../lib/yoke/adapters/claude");
+  var accessPath = require.resolve("../lib/yoke/adapters/worker-access");
+  var saved = [require.cache[claudePath], require.cache[accessPath]];
+  var spy = spyChmod({ suppress: true });
+  var originalExecSync = childProcess.execSync;
+  var execs = [];
+  childProcess.execSync = function (cmd) { execs.push(cmd); return ""; };
+  try {
+    delete require.cache[claudePath];
+    delete require.cache[accessPath];
+    require("../lib/yoke/adapters/claude");
+    assert.deepEqual(spy.seen, []);
+    assert.deepEqual(execs, []);
+  } finally {
+    spy.restore();
+    childProcess.execSync = originalExecSync;
+    require.cache[claudePath] = saved[0];
+    require.cache[accessPath] = saved[1];
+  }
+});
+
+ACCESS_LAYOUTS.forEach(function (layout) {
+  test("worker access, " + layout.id + ": the first launch opens the install path and the worker's module closure, nothing else", async function () {
+    var fx = buildAccessFixture(layout);
+    workerAccess._resetForTest();
+    var calls = await launchWorker(fx.script);
+    assert.ok(calls.length > 0, "the worker was started");
+
+    var opened = [
+      fx.rootRel + "/package.json", fx.rootRel + "/lib/worker.js", fx.rootRel + "/lib/helper.js",
+      fx.deps + "/dep/index.js", fx.deps + "/sub/index.js", fx.deps + "/esm-only/index.mjs", fx.deps + "/peer-pkg/index.js",
+    ];
+    opened.forEach(function (rel) { assert.equal(fx.mode(rel) & 0o004, 0o004, rel + " is readable"); });
+    [fx.rootRel, fx.rootRel + "/lib", fx.deps + "/dep", fx.deps + "/sub", fx.deps + "/esm-only", fx.deps + "/peer-pkg"].forEach(function (rel) {
+      assert.equal(fx.mode(rel) & 0o005, 0o005, rel + " can be traversed and read");
+    });
+    for (var up = path.dirname(fx.root); up.length >= fx.base.length; up = path.dirname(up)) {
+      assert.equal(fs.statSync(up).mode & 0o001, 0o001, up + " can be traversed");
+    }
+
+    [fx.rootRel + "/.env", fx.rootRel + "/lib/unused.js", fx.deps + "/other", fx.deps + "/other/index.js", fx.deps + "/other/package.json"].forEach(function (rel) {
+      assert.equal(fx.mode(rel) & 0o007, 0, rel + " is outside the closure and keeps its mode");
+    });
+  });
+});
+
+test("worker access: the second launch in a process does not prepare again", async function () {
+  var fx = buildAccessFixture(ACCESS_LAYOUTS[0]);
+  workerAccess._resetForTest();
+  await launchWorker(fx.script);
+  fs.chmodSync(fx.script, 0o600);
+  await launchWorker(fx.script);
+  assert.equal(fx.mode(fx.rootRel + "/lib/worker.js"), 0o600);
+});
+
+test("worker access: a path that cannot be prepared is logged with its path and the worker is still started", async function () {
+  var fx = buildAccessFixture(ACCESS_LAYOUTS[0]);
+  workerAccess._resetForTest();
+  var spy = spyChmod({ failOn: fx.at(fx.rootRel + "/lib/helper.js") });
+  var originalError = console.error;
+  var logged = [];
+  console.error = function (m) { logged.push(String(m)); };
+  var calls;
+  try { calls = await launchWorker(fx.script); } finally { spy.restore(); console.error = originalError; }
+  assert.ok(calls.length > 0, "the worker was started");
+  assert.ok(logged.some(function (m) { return m.indexOf(fx.at(fx.rootRel + "/lib/helper.js")) !== -1 && /EPERM/.test(m); }), "the failure names the path and the error");
+  assert.equal(fx.mode(fx.rootRel + "/lib/worker.js") & 0o004, 0o004, "the other paths were still prepared");
+});
+
+test("worker access: the shipped worker launches with a grant limited to its closure, inside the package root and its ancestors", async function () {
+  var root = path.join(__dirname, "..");
+  var script = path.join(root, "lib", "yoke", "adapters", "claude-worker.js");
+  workerAccess._resetForTest();
+  var spy = spyChmod({ suppress: true });
+  var calls;
+  try { calls = await launchWorker(script); } finally { spy.restore(); }
+  assert.ok(calls.length > 0, "the worker was started");
+  [script, path.join(root, "lib", "ipv4-only.js"), path.join(root, "package.json")].forEach(function (needed) {
+    var plan = workerAccess.accessPlan(script);
+    assert.ok(plan.has(needed), needed + " is in the grant");
+  });
+  var rootsAncestors = [];
+  for (var a = path.dirname(root); a !== path.dirname(a); a = path.dirname(a)) rootsAncestors.push(a);
+  workerAccess.accessPlan(script).forEach(function (bits, p) {
+    var inLib = p.indexOf(path.join(root, "lib") + path.sep) === 0;
+    var inModules = p.indexOf(path.join(root, "node_modules") + path.sep) === 0;
+    var allowed = p === root || p === path.join(root, "package.json") || p === path.join(root, "lib") || p === path.join(root, "node_modules") || inLib || inModules || rootsAncestors.indexOf(p) !== -1;
+    assert.ok(allowed, p + " is outside the package root's worker closure");
+  });
+  [".env", "test", "bin", "docs", ".git"].forEach(function (outside) {
+    assert.equal(workerAccess.accessPlan(script).has(path.join(root, outside)), false, outside + " is not granted");
+  });
+});
