@@ -14,6 +14,15 @@ var path = require("path");
 var os = require("os");
 var EventEmitter = require("events");
 
+// lib/config fixes the console data dir (and so FAVORITES_PATH) when it first
+// loads. Point it at a temp home before any lib module is required, so the
+// favorites tests below never open the live ~/.clagentic/console/ for write.
+var TEST_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "yoke-robustness-"));
+process.env.CLAGENTIC_CONSOLE_HOME = TEST_HOME;
+process.on("exit", function () {
+  fs.rmSync(TEST_HOME, { recursive: true, force: true });
+});
+
 // ---------------------------------------------------------------------------
 // Test 7a — worker readyPromise rejects on early exit
 //
@@ -106,11 +115,9 @@ test("7a: readyPromise resolves normally when 'ready' is received before exit", 
 // ---------------------------------------------------------------------------
 // Test 7b — removeFavorite works for v2 entries (no kind field)
 //
-// agents-favorites.js uses FAVORITES_PATH under ~/.clagentic/agents/chattable.json.
-// We redirect this by writing a custom JSON file to a temp dir and monkeypatching
-// FAVORITES_PATH before require — but since the module caches the path at load
-// time we exercise the public API against real temp files written to the real
-// FAVORITES_PATH location.
+// agents-favorites.js keeps its store at FAVORITES_PATH, under the console data
+// dir. CLAGENTIC_CONSOLE_HOME (set at the top of this file) puts that dir in a
+// temp home, so the tests drive the public API against a real file there.
 //
 // Since the module exports its path constant we can read it and manipulate disk
 // state directly to set up each test scenario.
