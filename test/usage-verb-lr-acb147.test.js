@@ -217,6 +217,56 @@ test("stale threshold is overridable by CLAGENTIC_CONSOLE_USAGE_STALE_SECONDS", 
   assert.equal(out.staleAfterSeconds, 60);
 });
 
+// Pace rows: record `ev` on `bucket` one second before NOW, read through
+// snapshot (the get_usage reply). `pace` is the expected object or null.
+var HALF_WEEK = 3.5 * 86400;
+var EPS = 1e-9;
+[
+  { name: "seven_day at 0.40 halfway through the window is under pace",
+    bucket: "seven_day", ev: { utilization: 0.4, resetsAt: NOW / 1000 + HALF_WEEK },
+    pace: { windowSeconds: 604800, elapsedFraction: 0.5, expectedUtilization: 0.5, paceDelta: -0.1, projectedAtReset: 0.8, onPace: true } },
+  { name: "seven_day at 0.90 halfway through is over pace",
+    bucket: "seven_day", ev: { utilization: 0.9, resetsAt: NOW / 1000 + HALF_WEEK },
+    pace: { windowSeconds: 604800, elapsedFraction: 0.5, expectedUtilization: 0.5, paceDelta: 0.4, projectedAtReset: 1.8, onPace: false } },
+  { name: "five_hour uses an 18000 second window",
+    bucket: "five_hour", ev: { utilization: 0.25, resetsAt: NOW / 1000 + 2.5 * 3600 },
+    pace: { windowSeconds: 18000, elapsedFraction: 0.5, expectedUtilization: 0.5, paceDelta: -0.25, projectedAtReset: 0.5, onPace: true } },
+  { name: "a window that just reset has no projection but keeps the other fields",
+    bucket: "seven_day", ev: { utilization: 0.01, resetsAt: NOW / 1000 + 604800 - 60 },
+    pace: { windowSeconds: 604800, elapsedFraction: 60 / 604800, expectedUtilization: 60 / 604800, paceDelta: 0.01 - 60 / 604800, projectedAtReset: null, onPace: false } },
+  { name: "null utilization before the reset is no_utilization, last known never feeds pace",
+    bucket: "seven_day", ev: { resetsAt: NOW / 1000 + HALF_WEEK }, prior: { utilization: 0.9, resetsAt: NOW / 1000 + 100, status: "allowed_warning" },
+    pace: null, paceReason: "no_utilization" },
+  { name: "a bucket not in the window table is window_unknown",
+    bucket: "seven_day_opus", ev: { utilization: 0.3, resetsAt: NOW / 1000 + HALF_WEEK },
+    pace: null, paceReason: "window_unknown" },
+  { name: "a resetsAt in the past is expired",
+    bucket: "seven_day", ev: { utilization: 0.9, resetsAt: PAST },
+    pace: null, paceReason: "expired" },
+  { name: "no resetsAt is no_reset",
+    bucket: "seven_day", ev: { utilization: 0.4 },
+    pace: null, paceReason: "no_reset" },
+  { name: "a never-seen window bucket has no utilization",
+    bucket: "seven_day", ev: null,
+    pace: null, paceReason: "no_utilization" },
+].forEach(function (row) {
+  test("pace: " + row.name, function () {
+    var s = createUsageStore();
+    if (row.prior) s.record("claude", Object.assign({ rateLimitType: row.bucket }, row.prior), { now: NOW - 120000 });
+    if (row.ev) s.record("claude", Object.assign({ rateLimitType: row.bucket, status: "allowed" }, row.ev), { now: NOW - 1000 });
+    var b = snap(s).vendors.claude.buckets[row.bucket];
+    if (row.pace === null) {
+      assert.equal(b.pace, null);
+    } else {
+      Object.keys(row.pace).forEach(function (k) {
+        if (row.pace[k] === null || typeof row.pace[k] === "boolean") assert.equal(b.pace[k], row.pace[k], k);
+        else assert.ok(Math.abs(b.pace[k] - row.pace[k]) < EPS, k + " " + b.pace[k]);
+      });
+    }
+    assert.equal(b.paceReason, row.paceReason);
+  });
+});
+
 test("codex adapter: missing usedPercent gives null utilization, present gives a fraction", async function () {
   var codexAdapter = require("../lib/yoke/adapters/codex");
   var handlers = [];
@@ -257,6 +307,7 @@ test("daemon get_usage case and --usage help are wired", function () {
   assert.ok(/case "get_usage":[\s\S]{0,200}usage-store/.test(daemon));
   var help = execFileSync(process.execPath, [path.join(__dirname, "..", "bin/cli.js"), "--help"], { encoding: "utf8" });
   assert.ok(/--usage\s+Print account usage per vendor and rate-limit bucket as JSON/.test(help));
+  assert.ok(/--usage[^\n]*pace\.paceDelta/.test(help));
 });
 
 test("the unknown-argument guard accepts --usage", function () {
