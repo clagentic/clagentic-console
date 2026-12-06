@@ -1563,7 +1563,9 @@ function buildAccessFixture(layout) {
   put(root + "/lib/worker.js", 'require("./helper"); require("dep"); require("fs"); import("esm-only");');
   put(root + "/lib/helper.js", "");
   put(root + "/lib/unused.js", "");
-  put(deps + "/dep/package.json", '{"dependencies":{"sub":"1"}}');
+  put(deps + "/dep/package.json", '{"dependencies":{"sub":"1"},"peerDependencies":{"peer-pkg":"1","absent-peer":"1"}}');
+  put(deps + "/peer-pkg/package.json", "{}");
+  put(deps + "/peer-pkg/index.js", "");
   put(deps + "/dep/index.js", "");
   put(deps + "/sub/package.json", "{}");
   put(deps + "/sub/index.js", "");
@@ -1646,10 +1648,10 @@ ACCESS_LAYOUTS.forEach(function (layout) {
 
     var opened = [
       fx.rootRel + "/package.json", fx.rootRel + "/lib/worker.js", fx.rootRel + "/lib/helper.js",
-      fx.deps + "/dep/index.js", fx.deps + "/sub/index.js", fx.deps + "/esm-only/index.mjs",
+      fx.deps + "/dep/index.js", fx.deps + "/sub/index.js", fx.deps + "/esm-only/index.mjs", fx.deps + "/peer-pkg/index.js",
     ];
     opened.forEach(function (rel) { assert.equal(fx.mode(rel) & 0o004, 0o004, rel + " is readable"); });
-    [fx.rootRel, fx.rootRel + "/lib", fx.deps + "/dep", fx.deps + "/sub", fx.deps + "/esm-only"].forEach(function (rel) {
+    [fx.rootRel, fx.rootRel + "/lib", fx.deps + "/dep", fx.deps + "/sub", fx.deps + "/esm-only", fx.deps + "/peer-pkg"].forEach(function (rel) {
       assert.equal(fx.mode(rel) & 0o005, 0o005, rel + " can be traversed and read");
     });
     for (var up = path.dirname(fx.root); up.length >= fx.base.length; up = path.dirname(up)) {
