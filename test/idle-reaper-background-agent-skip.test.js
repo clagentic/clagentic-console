@@ -377,3 +377,147 @@ test("AC4: the open-prompt and keep-alive skips still hold for an idle session",
   reap(t, prompted, 2);
   assert.equal(prompted.session._closed.value, false, "open prompt");
 }));
+
+// --- An open top-level stream turn is never reaped; a task's end is activity ---
+
+var WINDOW_MS = 2 * TICK_MS;
+
+function idleLane() {
+  var r = rig();
+  r.session.isProcessing = false;
+  return r;
+}
+
+function withDebug(fn) {
+  var prior = process.env.CLAGENTIC_CONSOLE_DEBUG;
+  process.env.CLAGENTIC_CONSOLE_DEBUG = "1";
+  try { return fn(); } finally {
+    if (prior === undefined) delete process.env.CLAGENTIC_CONSOLE_DEBUG;
+    else process.env.CLAGENTIC_CONSOLE_DEBUG = prior;
+  }
+}
+
+test("a background task's end moves the clock: the lane is not reaped before its wake turn opens", function (t) {
+  var rows = [
+    { name: "task_notification, fallback-added Bash", run: function (r) {
+      toolResult(r, BASH, "running", { backgroundTaskId: BASH_TASK });
+      assert.equal(r.session.liveBackgroundTasks[BASH_TASK].type, "local_bash");
+      feed(r, { yokeType: "task_notification", taskId: BASH_TASK, status: "completed", summary: "" });
+    } },
+    { name: "task_notification, task from background_tasks_changed", run: function (r) {
+      changed(r, [["t1", "local_bash"]]);
+      feed(r, { yokeType: "task_notification", taskId: "t1", status: "completed", summary: "" });
+    } },
+    { name: "background_tasks_changed dropping the id", run: function (r) {
+      changed(r, [["t1", "local_bash"]]);
+      changed(r, []);
+    } },
+  ];
+  rows.forEach(function (row) {
+    withTimers(function (tt) {
+      var r = idleLane();
+      silentFor(r, LONG_SILENCE_MS);
+      var lines = withDebug(function () {
+        return captureLog(function () { row.run(r); });
+      });
+      assert.ok(lines.some(function (l) { return /source=background-task-ended/.test(l); }), row.name + ": names the source");
+      assert.ok(Date.now() - r.session.lastActivityAt < WINDOW_MS, row.name + ": clock moved");
+      reap(tt, r, 2);
+      assert.equal(r.session._closed.value, false, row.name);
+    })(t);
+  });
+});
+
+test("background_tasks_changed that only adds or repeats the set does not move the clock", function () {
+  var r = idleLane();
+  changed(r, [["t1", "local_bash"]]);
+  silentFor(r, LONG_SILENCE_MS);
+  var stale = r.session.lastActivityAt;
+  changed(r, [["t1", "local_bash"]]);
+  assert.equal(r.session.lastActivityAt, stale, "repeat");
+  changed(r, [["t1", "local_bash"], ["t2", "local_bash"]]);
+  assert.equal(r.session.lastActivityAt, stale, "add");
+  changed(r, [["t2", "local_bash"]]);
+  assert.ok(r.session.lastActivityAt > stale, "a dropped id bumps");
+});
+
+test("an open top-level turn is not reaped, however it started or how quiet it is; its result ends the hold", function (t) {
+  withTimers(function (tt) {
+    var r = idleLane();
+    silentFor(r, LONG_SILENCE_MS);
+    feed(r, { yokeType: "turn_start" }); // a CLI-started turn: no startQuery, no push
+    assert.equal(r.session.isProcessing, false, "precondition: nothing raw marks it processing");
+    var lines = captureLog(function () { reap(tt, r, 2); });
+    assert.equal(r.session._closed.value, false, "turn open");
+    assert.ok(lines.some(function (l) { return /skipped 1 session\(s\) with an open stream turn/.test(l); }), "skip is logged");
+
+    var before = r.session.lastActivityAt;
+    endTurn(r);
+    assert.equal(r.session.streamTurnOpen, false);
+    assert.ok(r.session.lastActivityAt > before, "the result bumps the clock");
+    reap(tt, r, 2);
+    assert.equal(r.session._closed.value, false, "fresh clock after the result");
+    silentFor(r, LONG_SILENCE_MS);
+    reap(tt, r, 2);
+    assert.equal(r.session._closed.value, true, "reaped by the existing rule once the turn is over");
+  })(t);
+
+  // A turn with no tool blocks gives no token and no bump; 31 minutes still holds.
+  withTimers(function (tt) {
+    var r = idleLane();
+    feed(r, { yokeType: "turn_start" });
+    silentFor(r, 31 * 60 * 1000);
+    reap(tt, r, 2);
+    assert.equal(r.session._closed.value, false, "31 minutes into a quiet turn");
+  })(t);
+});
+
+test("a subagent's message_start does not open the session's turn", withTimers(function (t) {
+  var r = idleLane();
+  feed(r, { yokeType: "turn_start", parentToolUseId: "toolu_sub" });
+  assert.notEqual(r.session.streamTurnOpen, true);
+  silentFor(r, LONG_SILENCE_MS);
+  reap(t, r, 2);
+  assert.equal(r.session._closed.value, true, "decided by the existing rules");
+}));
+
+test("the open-turn flag is cleared by detachQuery, query end and a new query", async function () {
+  var detached = idleLane();
+  feed(detached, { yokeType: "turn_start" });
+  detached.bridge.detachQuery(detached.session, "test");
+  assert.equal(detached.session.streamTurnOpen, false, "detachQuery");
+
+  var resolveNext;
+  var handle = {
+    _adapterState: null,
+    [Symbol.asyncIterator]: function () {
+      return { next: function () { return new Promise(function (res) { resolveNext = function () { res({ value: undefined, done: true }); }; }); } };
+    },
+    pushMessage: function () {}, close: function () { if (resolveNext) resolveNext(); },
+    endInput: function () {}, abort: function () { if (resolveNext) resolveNext(); },
+  };
+  var sm = makeSm();
+  var adapter = {
+    vendor: "claude", createQuery: function () { return Promise.resolve(handle); },
+    init: function () { return Promise.resolve({ models: [], skills: [] }); },
+    supportedModels: function () { return Promise.resolve([]); },
+    generateTitle: null, renameSession: null, forkSession: null,
+  };
+  var bridge = freshSdkBridge().createSDKBridge({
+    cwd: "/tmp", slug: "proj", sessionManager: sm, send: function () {},
+    adapter: adapter, adapters: { claude: adapter }, onProcessingChanged: function () {}, getConfig: null,
+  });
+  var session = makeSession();
+  session.queryInstance = null;
+  sm.sessions.set(session.localId, session);
+
+  session.streamTurnOpen = true; // left over from a previous query
+  await bridge.startQuery(session, "hello", null, null);
+  assert.equal(session.streamTurnOpen, false, "a new query");
+
+  session.streamTurnOpen = true;
+  handle.close();
+  if (session.streamPromise) { await session.streamPromise; }
+  await new Promise(function (r) { setImmediate(r); });
+  assert.equal(session.streamTurnOpen, false, "query end");
+});
