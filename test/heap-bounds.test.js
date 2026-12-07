@@ -20,6 +20,7 @@ var notifications = require("../lib/project-notifications");
 var skills = require("../lib/server-skills");
 var { createMessageQueue } = require("../lib/sdk-message-queue");
 var { logSwallowed } = require("../lib/log-swallowed");
+var { onAbortOnce } = require("../lib/yoke/adapters/abort-listener");
 
 var ROOT = path.join(__dirname, "..");
 
@@ -60,6 +61,28 @@ test("notifications: a large toolInput is stored truncated and keeps its fields 
   assert.ok(JSON.stringify(n.meta.toolInput).length < 4000);
   var small = api.notify("permission_request", { requestId: "r2", toolName: "Bash", toolInput: { command: "ls" } });
   assert.deepEqual(small.meta.toolInput, { command: "ls" }, "an input within budget is untouched");
+});
+
+test("notifications: many short keys are held to the total budget and marked truncated (AC1)", function () {
+  var api = store();
+  var input = {};
+  for (var i = 0; i < 2000; i++) input["key" + i] = "v" + i;
+  var n = api.notify("permission_request", { requestId: "r3", toolName: "Custom", toolInput: input });
+  assert.ok(JSON.stringify(n.meta.toolInput).length <= 2000, "total held, was " + JSON.stringify(n.meta.toolInput).length);
+  assert.equal(n.meta.toolInput._truncated, true);
+  assert.equal(n.meta.toolInput.key0, "v0", "leading keys kept");
+});
+
+test("notifications: a reload truncates a legacy entry's large tool input (AC1)", function () {
+  var legacy = {
+    id: "legacy", type: "response_done", createdAt: Date.now(),
+    meta: { toolInput: { content: "z".repeat(300000) } },
+  };
+  fs.writeFileSync(notifications.NOTIF_FILE, JSON.stringify([legacy]));
+  var list = store().stateOf();
+  assert.equal(list.length, 1);
+  assert.ok(JSON.stringify(list[0].meta.toolInput).length <= 2000);
+  assert.equal(list[0].meta.toolInput._truncated, true);
 });
 
 test("notifications: a reload caps the list and drops what is past the age limit (AC1)", function () {
@@ -157,21 +180,36 @@ test("message queue: a push after end() is dropped and the worker uses the same 
   assert.match(bridge, /require\("\.\/sdk-message-queue"\)/);
 });
 
-test("claude-worker: every abort listener is once-only and removable (AC5)", function () {
+test("abort listener: fires once and leaves no listener; resolving removes it (AC5)", function () {
+  var listenerCount = require("node:events").getEventListeners;
+
+  var fired = new AbortController();
+  var calls = 0;
+  onAbortOnce(fired.signal, function () { calls++; });
+  assert.equal(listenerCount(fired.signal, "abort").length, 1);
+  fired.abort();
+  assert.equal(calls, 1);
+  assert.equal(listenerCount(fired.signal, "abort").length, 0, "a fired listener is gone");
+
+  var settled = new AbortController();
+  var removed = onAbortOnce(settled.signal, function () { calls++; });
+  assert.equal(listenerCount(settled.signal, "abort").length, 1);
+  removed();
+  assert.equal(listenerCount(settled.signal, "abort").length, 0, "a resolved request leaves none");
+  settled.abort();
+  assert.equal(calls, 1, "a removed listener never fires");
+
+  // The worker registers all three request kinds through this helper.
   var worker = fs.readFileSync(path.join(ROOT, "lib/yoke/adapters/claude-worker.js"), "utf8");
-  var raw = worker.match(/\.addEventListener\("abort"/g) || [];
-  assert.equal(raw.length, 1, "the one raw registration is inside onAbortOnce");
-  assert.match(worker, /addEventListener\("abort", handler, \{ once: true \}\)/);
-  var uses = worker.match(/= onAbortOnce\(/g) || [];
-  assert.equal(uses.length, 3, "permission, elicitation and ask-user each register through it");
-  var removals = worker.match(/if \(removeAbort\) removeAbort\(\);/g) || [];
-  assert.equal(removals.length, 3, "each resolves by removing its listener");
+  assert.equal((worker.match(/\.addEventListener\("abort"/g) || []).length, 0);
+  assert.equal((worker.match(/= onAbortOnce\(/g) || []).length, 3);
 });
 
 test("catch sites: none of the named files keeps an empty catch body (AC6)", function () {
   var files = [
     "lib/sessions.js", "lib/project.js", "lib/project-loop.js", "lib/project-sessions.js",
-    "lib/project-sessions-agents.js",
+    "lib/project-sessions-agents.js", "lib/memory-limits.js", "lib/drain.js",
+    "lib/yoke/adapters/claude-worker.js",
   ];
   files.forEach(function (f) {
     var src = fs.readFileSync(path.join(ROOT, f), "utf8");
@@ -187,15 +225,17 @@ test("catch sites: none of the named files keeps an empty catch body (AC6)", fun
   assert.match(drain, /pressure_callback_failed/);
 });
 
-test("logSwallowed: records a failure with its scope, skips a missing file (AC6)", function () {
+test("logSwallowed: records a failure with its scope, skips a missing file only when told (AC6)", function () {
   var lines = [];
   var orig = console.error;
   console.error = function () { lines.push(Array.prototype.join.call(arguments, " ")); };
   try {
     logSwallowed("scope", "step", new Error("boom"));
-    logSwallowed("scope", "probe", Object.assign(new Error("gone"), { code: "ENOENT" }));
+    var gone = Object.assign(new Error("gone"), { code: "ENOENT" });
+    logSwallowed("scope", "probe", gone, { missingOk: true });
+    logSwallowed("scope", "strict", gone);
   } finally {
     console.error = orig;
   }
-  assert.deepEqual(lines, ["[scope] step failed: boom"]);
+  assert.deepEqual(lines, ["[scope] step failed: boom", "[scope] strict failed: gone"]);
 });
