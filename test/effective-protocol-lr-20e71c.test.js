@@ -321,7 +321,7 @@ test("lib/public/modules/server-settings.js: updateDaemonConfig renders three di
 
 test("lib/public/modules/server-settings.js: the badge stays read-only — no WS message is sent from the TLS row (readout, not a control)", function () {
   var idx = SERVER_SETTINGS_JS.indexOf("export function updateDaemonConfig(config) {");
-  var nextFnIdx = SERVER_SETTINGS_JS.indexOf("export function handleSetPinResult", idx);
+  var nextFnIdx = SERVER_SETTINGS_JS.indexOf("export function handleKeepAwakeChanged", idx);
   var block = SERVER_SETTINGS_JS.slice(idx, nextFnIdx);
   assert.ok(!/settings-tls[\s\S]*addEventListener/.test(block), "the settings-tls element must never gain a click/change handler — it is a readout, not a control");
 });

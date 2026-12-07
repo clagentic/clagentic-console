@@ -133,7 +133,7 @@ test("daemon: the settings IPC cases route to the shared handler and announce th
   var src = fs.readFileSync(DAEMON_SCRIPT, "utf8");
   var start = src.indexOf('case "settings_get"');
   assert.ok(start !== -1);
-  var body = src.slice(start, src.indexOf('case "set_pin"', start));
+  var body = src.slice(start, src.indexOf('case "set_project_title"', start));
   assert.match(body, /case "settings_set"/);
   assert.match(body, /case "settings_list"/);
   assert.match(body, /handleSettingsCommand/);

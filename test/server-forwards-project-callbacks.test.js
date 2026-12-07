@@ -34,10 +34,6 @@ var callbacks = {
     sharedText = envrc;
     return { ok: true };
   },
-  onSetAutoContinue: function (value) {
-    calls.push({ callback: "onSetAutoContinue", args: [value] });
-    return { ok: true, autoContinueOnRateLimit: value };
-  },
   onSetTokensPerMbHeadroom: function (value) {
     calls.push({ callback: "onSetTokensPerMbHeadroom", args: [value] });
     return { ok: true, tokensPerMbHeadroom: value };
@@ -94,12 +90,7 @@ test("reading the shared environment over the WebSocket is answered by the daemo
   assert.deepEqual(calls, [{ callback: "onGetSharedEnv", args: [] }]);
 });
 
-test("the auto-continue and tokens-per-MB settings reach the daemon's callbacks with the value sent", async function () {
-  var autoContinue = await ask({ type: "set_auto_continue", value: true }, "set_auto_continue_result");
-  assert.equal(autoContinue.ok, true);
-  assert.equal(autoContinue.autoContinueOnRateLimit, true);
-  assert.deepEqual(calls, [{ callback: "onSetAutoContinue", args: [true] }]);
-
+test("the tokens-per-MB setting reaches the daemon's callback with the value sent", async function () {
   var headroom = await ask({ type: "set_tokens_per_mb_headroom", value: 321 }, "set_tokens_per_mb_headroom_result");
   assert.equal(headroom.ok, true);
   assert.equal(headroom.tokensPerMbHeadroom, 321);
