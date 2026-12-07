@@ -34,19 +34,26 @@ var OUTSIDE = path.join(ROOT, "outside");
 ].forEach(function (d) { fs.mkdirSync(d, { recursive: true }); });
 fs.symlinkSync(OUTSIDE, path.join(HOMES.alice, "escape"));
 
+// The Lite rows count the commands the handler would run instead of running them.
+var childProcess = require("child_process");
+var realExecFile = childProcess.execFile;
+var liteRuns = [];
+
 var realGetLinuxUserHome = osUsersLib.getLinuxUserHome;
 test.before(function () {
   osUsersLib.getLinuxUserHome = function (u) { return HOMES[u] || "/home/" + u; };
+  childProcess.execFile = function (cmd, args, o, cb) { liteRuns.push([cmd].concat(args)); cb(null, "", ""); };
 });
 test.after(function () {
   osUsersLib.getLinuxUserHome = realGetLinuxUserHome;
+  childProcess.execFile = realExecFile;
   fs.rmSync(ROOT, { recursive: true, force: true });
 });
 
 var USERS = {
   adm: { id: "adm", role: "admin", username: "adm" },
-  alice: { id: "alice", role: "user", username: "alice", linuxUser: "alice", permissions: { deleteProject: true, createProject: true } },
-  mal: { id: "mal", role: "user", username: "mal", permissions: { deleteProject: true, createProject: true } },
+  alice: { id: "alice", role: "user", username: "alice", linuxUser: "alice", permissions: { deleteProject: true, createProject: true, scheduledTasks: true } },
+  mal: { id: "mal", role: "user", username: "mal", permissions: { deleteProject: true, createProject: true, scheduledTasks: true } },
   noperm: { id: "noperm", role: "user", username: "noperm", permissions: { createProject: false, deleteProject: false } },
   nolinux: { id: "nolinux", role: "user", username: "nolinux", permissions: { createProject: true } },
 };
@@ -76,7 +83,8 @@ var usersModule = {
 
 function makeHarness(o) {
   var replies = [];
-  var calls = { onAddProject: [], onRemoveProject: [], moveAll: [], scheduleCount: [], setOwner: [], ownerChanged: [] };
+  var calls = { onAddProject: [], onRemoveProject: [], moveAll: [], scheduleCount: [], setOwner: [], ownerChanged: [], worktree: [], moved: [] };
+  liteRuns.length = 0;
   var noop = function () {};
   var ctx = {
     cwd: o.cwd || "/srv/projects/proj-a",
@@ -116,12 +124,12 @@ function makeHarness(o) {
     getProjectList: function () { return []; },
     getProjectCount: function () { return 0; },
     getScheduleCount: function (s) { calls.scheduleCount.push(s); return 3; },
-    moveScheduleToProject: noop,
+    moveScheduleToProject: function (id, from, to) { calls.moved.push([id, from, to]); return { ok: true }; },
     moveAllSchedulesToProject: function (from, to) { calls.moveAll.push([from, to]); },
     getHubSchedules: function () { return []; },
     fetchVersion: noop,
     isNewer: function () { return false; },
-    onCreateWorktree: null,
+    onCreateWorktree: function (parent, branch, dirName) { calls.worktree.push([parent, branch, dirName]); return { ok: true, slug: "wt-new" }; },
     IGNORED_DIRS: new Set(),
     scheduleMessage: noop,
     cancelScheduledMessage: noop,
@@ -145,11 +153,42 @@ function untouched(h) {
   assert.deepEqual(h.calls.scheduleCount, [], "no schedule count is read");
   assert.deepEqual(h.calls.setOwner, [], "ownership is unchanged");
   assert.deepEqual(h.calls.ownerChanged, [], "ownership change is not persisted");
+  assert.deepEqual(h.calls.worktree, [], "no worktree is created");
+  assert.deepEqual(h.calls.moved, [], "no schedule record is moved");
+  assert.deepEqual(liteRuns, [], "clagentic-lite is not run");
 }
 // A refusal names nothing about the target: no slug, no count.
 function discloses(h, needles) {
   var text = JSON.stringify(h.replies);
   return needles.filter(function (n) { return text.indexOf(n) !== -1; });
+}
+
+var SETTINGS_REFUSAL = "Project settings access is not permitted";
+var CREATE_REFUSAL = "You do not have permission to create projects";
+var DIRNAME_REFUSAL = "Invalid directory name";
+var MOVE_REFUSAL = "Project not found or access denied";
+
+// A refusal row: the answer carries the text (as an error message, or as the
+// ok:false result of `resultType`) and nothing the message would change happened.
+function refusedWith(text, resultType) {
+  return function (h) {
+    var r = reply(h, resultType || "error");
+    if (resultType) { assert.equal(r.ok, false); assert.equal(r.error, text); }
+    else assert.equal(r.text, text);
+    untouched(h);
+  };
+}
+
+// A create_worktree refusal: the ok:false result carries the text and echoes the
+// dirName the client sent (the client correlates replies on it).
+function worktreeRefusedWith(text, dirName) {
+  return function (h) {
+    var r = reply(h, "create_worktree_result");
+    assert.equal(r.ok, false);
+    assert.equal(r.error, text);
+    assert.equal(r.dirName, dirName);
+    untouched(h);
+  };
 }
 
 // --- the table --------------------------------------------------------------
@@ -273,6 +312,53 @@ var ROWS = [
   { name: "AC8 transfer_project_owner: an owner transfers a project outside /home", h: { osUsers: false, cwd: "/srv/projects/proj-a", ownerId: "alice" }, user: "alice",
     msg: { type: "transfer_project_owner", userId: "mal" },
     check: function (h) { assert.equal(reply(h, "project_owner_changed").ownerId, "mal"); } },
+
+  // Lite enroll/unenroll, create_worktree and schedule_move: the gates of their
+  // siblings. The connection is open on proj-a, owned by alice.
+  { name: "lite_enroll_project: a non-owner is refused", h: { ownerId: "alice" }, user: "mal",
+    msg: { type: "lite_enroll_project" }, check: refusedWith(SETTINGS_REFUSAL) },
+  { name: "lite_unenroll_project: a non-owner is refused", h: { ownerId: "alice" }, user: "mal",
+    msg: { type: "lite_unenroll_project" }, check: refusedWith(SETTINGS_REFUSAL) },
+  { name: "lite_enroll_project: the owner enrolls", h: { ownerId: "alice" }, user: "alice",
+    msg: { type: "lite_enroll_project" },
+    check: function (h) { assert.equal(reply(h, "lite_enroll_result").ok, true); assert.deepEqual(liteRuns, [["clagentic-lite", "enroll", "/srv/projects/proj-a"]]); } },
+  { name: "lite_unenroll_project: an admin unenrolls", h: { ownerId: "alice" }, user: "adm",
+    msg: { type: "lite_unenroll_project" },
+    check: function (h) { assert.equal(reply(h, "lite_unenroll_result").ok, true); assert.deepEqual(liteRuns, [["clagentic-lite", "unenroll", "/srv/projects/proj-a"]]); } },
+
+  { name: "create_worktree: a caller without createProject is refused", h: { ownerId: "alice" }, user: "noperm",
+    msg: { type: "create_worktree", branch: "feat/x", dirName: "wt-n" }, check: worktreeRefusedWith(CREATE_REFUSAL, "wt-n") },
+  { name: "create_worktree: a createProject holder who does not own the parent is refused", h: { ownerId: "alice" }, user: "mal",
+    msg: { type: "create_worktree", branch: "feat/x", dirName: "wt-m" }, check: worktreeRefusedWith(SETTINGS_REFUSAL, "wt-m") },
+  { name: "create_worktree: an invalid branch name echoes the dirName", h: { ownerId: "alice" }, user: "alice",
+    msg: { type: "create_worktree", branch: "bad branch", dirName: "wt-b" }, check: worktreeRefusedWith("Invalid branch name", "wt-b") },
+  { name: "create_worktree: the owner creates a worktree", h: { ownerId: "alice" }, user: "alice",
+    msg: { type: "create_worktree", branch: "feat/x" },
+    check: function (h) { assert.equal(reply(h, "create_worktree_result").ok, true); assert.deepEqual(h.calls.worktree, [["proj-a", "feat/x", "feat-x"]]); } },
+  { name: "create_worktree: an admin creates a worktree", h: { ownerId: "alice" }, user: "adm",
+    msg: { type: "create_worktree", branch: "feat/x", dirName: "wt-1" },
+    check: function (h) { assert.equal(reply(h, "create_worktree_result").ok, true); assert.deepEqual(h.calls.worktree, [["proj-a", "feat/x", "wt-1"]]); } },
+  { name: "create_worktree: a dirName with '..' is refused", h: { ownerId: "alice" }, user: "alice",
+    msg: { type: "create_worktree", branch: "feat/x", dirName: "../evil" }, check: worktreeRefusedWith(DIRNAME_REFUSAL, "../evil") },
+  { name: "create_worktree: a dirName with a path separator is refused", h: { ownerId: "alice" }, user: "adm",
+    msg: { type: "create_worktree", branch: "feat/x", dirName: "a/b" }, check: worktreeRefusedWith(DIRNAME_REFUSAL, "a/b") },
+  { name: "create_worktree: a dirName with a backslash is refused", h: { ownerId: "alice" }, user: "adm",
+    msg: { type: "create_worktree", branch: "feat/x", dirName: "a\\b" }, check: worktreeRefusedWith(DIRNAME_REFUSAL, "a\\b") },
+  { name: "create_worktree: a dirName outside the branch-name class is refused", h: { ownerId: "alice" }, user: "adm",
+    msg: { type: "create_worktree", branch: "feat/x", dirName: "a b;rm" }, check: worktreeRefusedWith(DIRNAME_REFUSAL, "a b;rm") },
+  { name: "create_worktree: a dirName that starts with a dash is refused", h: { ownerId: "alice" }, user: "adm",
+    msg: { type: "create_worktree", branch: "feat/x", dirName: "-x" }, check: worktreeRefusedWith(DIRNAME_REFUSAL, "-x") },
+
+  { name: "schedule_move: a source project the caller cannot reach is refused", h: {}, user: "mal",
+    msg: { type: "schedule_move", recordId: "r1", fromSlug: "proj-a", toSlug: "proj-m" }, check: refusedWith(MOVE_REFUSAL, "schedule_move_result") },
+  { name: "schedule_move: a target project the caller cannot reach is refused", h: {}, user: "mal",
+    msg: { type: "schedule_move", recordId: "r1", fromSlug: "proj-m", toSlug: "proj-a" }, check: refusedWith(MOVE_REFUSAL, "schedule_move_result") },
+  { name: "schedule_move: an owner moves a record between their projects", h: {}, user: "alice",
+    msg: { type: "schedule_move", recordId: "r1", fromSlug: "proj-a", toSlug: "proj-a2" },
+    check: function (h) { assert.equal(reply(h, "schedule_move_result").ok, true); assert.deepEqual(h.calls.moved, [["r1", "proj-a", "proj-a2"]]); } },
+  { name: "schedule_move: an admin moves a record between any projects", h: {}, user: "adm",
+    msg: { type: "schedule_move", recordId: "r1", fromSlug: "proj-a", toSlug: "proj-m" },
+    check: function (h) { assert.equal(reply(h, "schedule_move_result").ok, true); assert.deepEqual(h.calls.moved, [["r1", "proj-a", "proj-m"]]); } },
 ];
 
 ROWS.forEach(function (row) {
