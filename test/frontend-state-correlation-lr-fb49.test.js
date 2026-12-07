@@ -22,6 +22,7 @@ function readMod(rel) {
 
 var APP_CONNECTION_JS = readMod("lib/public/modules/app-connection.js");
 var FILEBROWSER_JS = readMod("lib/public/modules/filebrowser.js");
+var FILEBROWSER_HISTORY_JS = readMod("lib/public/modules/filebrowser-history.js");
 var SIDEBAR_PROJECTS_JS = readMod("lib/public/modules/sidebar-projects.js");
 var SIDEBAR_SESSIONS_JS = readMod("lib/public/modules/sidebar-sessions.js");
 var SCHEDULER_JS = readMod("lib/public/modules/scheduler.js");
@@ -91,9 +92,9 @@ test("filebrowser.js: pendingOpenMode carries the target path and is checked bef
 });
 
 test("filebrowser.js: handleFileHistory drops replies for a file that is no longer open", function () {
-  var idx = FILEBROWSER_JS.indexOf("export function handleFileHistory");
+  var idx = FILEBROWSER_HISTORY_JS.indexOf("export function handleFileHistory");
   assert.ok(idx !== -1);
-  var block = FILEBROWSER_JS.slice(idx, idx + 500);
+  var block = FILEBROWSER_HISTORY_JS.slice(idx, idx + 500);
   assert.match(
     block,
     /if\s*\(msg\.path\s*!==\s*currentFilePath\)\s*return;/,
@@ -102,16 +103,16 @@ test("filebrowser.js: handleFileHistory drops replies for a file that is no long
 });
 
 test("filebrowser.js: pendingFileAt carries the requested hash and handleFileAt only resolves on a matching hash", function () {
-  var declIdx = FILEBROWSER_JS.indexOf("var pendingFileAt = null;");
+  var declIdx = FILEBROWSER_HISTORY_JS.indexOf("var pendingFileAt = null;");
   assert.ok(declIdx !== -1);
 
-  var setterIdx = FILEBROWSER_JS.indexOf("pendingFileAt = {");
+  var setterIdx = FILEBROWSER_HISTORY_JS.indexOf("pendingFileAt = {");
   assert.ok(setterIdx !== -1, "resolveEntryContent must set pendingFileAt as an object carrying the requested hash");
-  assert.match(FILEBROWSER_JS.slice(setterIdx, setterIdx + 150), /hash:\s*entry\.hash/);
+  assert.match(FILEBROWSER_HISTORY_JS.slice(setterIdx, setterIdx + 150), /hash:\s*entry\.hash/);
 
-  var handlerIdx = FILEBROWSER_JS.indexOf("export function handleFileAt");
+  var handlerIdx = FILEBROWSER_HISTORY_JS.indexOf("export function handleFileAt");
   assert.ok(handlerIdx !== -1);
-  var handlerBlock = FILEBROWSER_JS.slice(handlerIdx, handlerIdx + 700);
+  var handlerBlock = FILEBROWSER_HISTORY_JS.slice(handlerIdx, handlerIdx + 700);
   assert.match(
     handlerBlock,
     /pendingFileAt\s*&&\s*pendingFileAt\.hash\s*===\s*msg\.hash/,
