@@ -93,6 +93,45 @@ rows.forEach(function (row) {
   });
 });
 
+// Runs yoke.createAdapters, the real entry point, with PATH, HOME and
+// CLAUDE_CODE_PATH under test control and the install cache cleared, then
+// restores the environment.
+function adaptersWith(env) {
+  var keys = ["PATH", "HOME", "CLAUDE_CODE_PATH"];
+  var saved = {};
+  keys.forEach(function (k) { saved[k] = process.env[k]; });
+  var log = console.log;
+  console.log = function () {};
+  try {
+    keys.forEach(function (k) {
+      if (env[k] === undefined) delete process.env[k]; else process.env[k] = env[k];
+    });
+    var yoke = require("../lib/yoke");
+    yoke.invalidateAuthCache();
+    return yoke.createAdapters({ cwd: env.HOME });
+  } finally {
+    console.log = log;
+    keys.forEach(function (k) {
+      if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
+    });
+    require("../lib/yoke").invalidateAuthCache();
+  }
+}
+
+// No host skip: a valid CLAUDE_CODE_PATH wins at step 1 whatever the host has
+// in its system locations.
+test("AC1b createAdapters builds a claude adapter when only CLAUDE_CODE_PATH names claude", function () {
+  var dir = fs.mkdtempSync(path.join(os.tmpdir(), "claude-install-"));
+  var bin = path.join(dir, "bin");
+  fs.mkdirSync(bin);
+  try {
+    var result = adaptersWith({ PATH: bin, HOME: dir, CLAUDE_CODE_PATH: makeExecutable(dir, "claude-standin") });
+    assert.ok(result.adapters.claude);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // The registry's install probe for the daemon account must ask this resolver,
 // not look the name up on PATH alone.
 test("AC8 the claude install probe asks the shared resolver", function () {
@@ -116,7 +155,7 @@ test("claude-binary.js is the only module that reads CLAUDE_CODE_PATH", function
       var p = path.join(d, e.name);
       if (e.isDirectory()) return walk(p);
       if (!/\.js$/.test(e.name)) return;
-      if (/env\.CLAUDE_CODE_PATH/.test(fs.readFileSync(p, "utf8"))) readers.push(path.relative(root, p));
+      if (/env(\.|\[\s*["'])CLAUDE_CODE_PATH/.test(fs.readFileSync(p, "utf8"))) readers.push(path.relative(root, p));
     });
   })(root);
   assert.deepEqual(readers, [path.join("yoke", "claude-binary.js")]);
