@@ -75,7 +75,7 @@ test("hashPin is imported from lib/users somewhere in the CLI split and is a rea
   );
 });
 
-test("bin/cli.js + lib/cli/*: both PIN call sites use hashPin(pin)", function () {
+test("bin/cli.js + lib/cli/*: the PIN call site uses hashPin(cliPin)", function () {
   var totalMatches = 0;
   readAllCliSplitSources().forEach(function (f) {
     var matches = f.source.match(/hashPin\(cliPin\)|hashPin\(pin\)/g) || [];
@@ -83,8 +83,8 @@ test("bin/cli.js + lib/cli/*: both PIN call sites use hashPin(pin)", function ()
   });
   assert.strictEqual(
     totalMatches,
-    2,
-    "expected exactly two hashPin() call sites across the CLI split (multi-user start with CLI PIN in lib/cli/daemon-launch.js, settings-menu change PIN in lib/cli/menus.js), found " + totalMatches
+    1,
+    "expected exactly one hashPin() call site across the CLI split (multi-user start with CLI PIN in lib/cli/daemon-launch.js), found " + totalMatches
   );
 });
 
