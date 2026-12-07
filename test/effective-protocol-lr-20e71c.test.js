@@ -228,7 +228,7 @@ test("lib/server.js: last-visited-project cookie's Secure attribute derives from
 // only has ws/msg in scope, not the original upgrade req.
 // ---------------------------------------------------------------------------
 
-var PROJECT_SESSIONS_JS = readMod("lib/project-sessions.js");
+var PROJECT_SESSIONS_JS = readMod("lib/project-sessions-daemon.js");
 
 test('lib/project-sessions.js: get_daemon_config calls onGetDaemonConfig(ws._clagenticEffectiveProtocol)', function () {
   var idx = PROJECT_SESSIONS_JS.indexOf('if (msg.type === "get_daemon_config") {');

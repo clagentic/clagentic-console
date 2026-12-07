@@ -157,7 +157,7 @@ filesystem permissions rather than any per-command auth check: `CONFIG_DIR`
 (containing `daemon.sock`) is created `chmod 0700` (`ensureConfigDir`, `lib/config.js`),
 so only the daemon's own OS user can connect at all. A read-only diagnostics
 command added to this channel inherits that gate for free — it does not
-copy the auth gap `process_stats`'s WS handler has (`lib/project-sessions.js:668-709`,
+copy the auth gap `process_stats`'s WS handler has (`lib/project-sessions-daemon.js`,
 tracked separately), since it is a different transport with its own,
 stricter gate.
 
@@ -1205,7 +1205,7 @@ client could otherwise spoof an "Enabled" readout over what is really plain
 HTTP. It is only consulted when `trustedProxy` is set. `lib/server.js`
 resolves the effective protocol once per WebSocket connection, at upgrade
 time (where `req.headers` is still in scope), and attaches it to
-`ws._clagenticEffectiveProtocol`; `lib/project-sessions.js`'s `get_daemon_config`
+`ws._clagenticEffectiveProtocol`; `lib/project-sessions-daemon.js`'s `get_daemon_config`
 handler passes it through to `onGetDaemonConfig()`, which folds it into the
 `tlsEffective`/`tlsState` fields on top of the still-accurate `tls` field.
 
@@ -1357,7 +1357,7 @@ detector:**
    carries the one-use token and session titles, which must reach the
    requester alone.
 4. **A restart takes two operator clicks** (`lib/build-update-restart.js`,
-   `restart_for_build_update` in `lib/project-sessions.js`, admin only). The
+   `restart_for_build_update` in `lib/project-sessions-daemon.js`, admin only). The
    first click sends `restart_for_build_update` with no token and gets back an
    offer (the client sets a `requestId` on every request; the daemon echoes it
    unchanged in `restart_for_build_update_result`, and a client settles only

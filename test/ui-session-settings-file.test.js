@@ -281,7 +281,7 @@ test("any user who can start a session names a valid file the same way: no role-
     });
   });
   var src = read("lib/project-sessions.js");
-  var block = src.slice(src.indexOf('msg.type === "new_session"'), src.indexOf('msg.type === "list_agents"'));
+  var block = src.slice(src.indexOf('msg.type === "new_session"'), src.indexOf('msg.type === "mark_cross_project_read"'));
   assert.ok(block.indexOf("settingsFile") !== -1);
   assert.doesNotMatch(block, /role|isServerAdmin|isAdmin|getEffectivePermissions/);
 });
