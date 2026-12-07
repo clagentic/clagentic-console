@@ -24,6 +24,7 @@ var APP_CONNECTION_JS = readMod("lib/public/modules/app-connection.js");
 var FILEBROWSER_JS = readMod("lib/public/modules/filebrowser.js");
 var FILEBROWSER_HISTORY_JS = readMod("lib/public/modules/filebrowser-history.js");
 var SIDEBAR_PROJECTS_JS = readMod("lib/public/modules/sidebar-projects.js");
+var SIDEBAR_PROJECTS_DND_JS = readMod("lib/public/modules/sidebar-projects-dnd.js");
 var SIDEBAR_SESSIONS_JS = readMod("lib/public/modules/sidebar-sessions.js");
 var SCHEDULER_JS = readMod("lib/public/modules/scheduler.js");
 var PROJECT_SESSIONS_JS = readMod("lib/project-sessions-projects.js");
@@ -128,16 +129,16 @@ test("filebrowser.js: pendingFileAt carries the requested hash and handleFileAt 
 test("sidebar-projects.js: the drop handler's local folder-name variable is no longer named draggedFolderName", function () {
   // The module-level state var (drag source: a whole folder being dragged).
   assert.match(
-    SIDEBAR_PROJECTS_JS,
+    SIDEBAR_PROJECTS_DND_JS,
     /var draggedFolderName = null; \/\/ set when dragging a whole folder group/,
     "module-level draggedFolderName must still exist (whole-folder drag source)"
   );
 
   // The per-drop local that previously reused the same name (hoisted `var`
   // shadowing) must now be distinctly named.
-  var dropIdx = SIDEBAR_PROJECTS_JS.indexOf("el.addEventListener(\"drop\"");
+  var dropIdx = SIDEBAR_PROJECTS_DND_JS.indexOf("el.addEventListener(\"drop\"");
   assert.ok(dropIdx !== -1);
-  var dropBlock = SIDEBAR_PROJECTS_JS.slice(dropIdx, dropIdx + 4500);
+  var dropBlock = SIDEBAR_PROJECTS_DND_JS.slice(dropIdx, dropIdx + 4500);
 
   assert.doesNotMatch(
     dropBlock,
