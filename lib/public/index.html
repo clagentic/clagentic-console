@@ -1243,12 +1243,12 @@
               </label>
             </div>
             <div class="settings-field">
-              <label class="settings-label" for="ss-user-shell-timeout">Stop a command after (minutes)</label>
+              <label class="settings-label" for="ss-user-shell-timeout" data-keywords="timeout time out shell bang command limit">Stop a command after (minutes)</label>
               <div class="settings-hint">Whole minutes, 1 to 1440. A command that runs longer is stopped and its card says so.</div>
               <input type="number" id="ss-user-shell-timeout" class="settings-budget-input" min="1" max="1440" step="1" value="10">
             </div>
             <div class="settings-field">
-              <label class="settings-label" for="ss-user-shell-cap">Keep at most this much output (KiB)</label>
+              <label class="settings-label" for="ss-user-shell-cap" data-keywords="output cap limit size shell bang command">Keep at most this much output (KiB)</label>
               <div class="settings-hint">Whole KiB, 1 to 4096. Output beyond it is cut and the card says so.</div>
               <input type="number" id="ss-user-shell-cap" class="settings-budget-input" min="1" max="4096" step="1" value="256">
               <div class="settings-hint" id="ss-user-shell-problem" role="alert"></div>
@@ -1256,7 +1256,7 @@
           </div>
           <div class="settings-card settings-admin-only">
             <div class="settings-field">
-              <label class="settings-label" for="ss-prompt-expiry">Expire unanswered prompts after (minutes)</label>
+              <label class="settings-label" for="ss-prompt-expiry" data-keywords="prompt prompts expiry expires expired timeout time out permission plan question elicitation unanswered">Expire unanswered prompts after (minutes)</label>
               <div class="settings-hint">Whole minutes, 0 to 35791. A permission, plan, question or elicitation prompt nobody answers in that time is denied or declined and its card says it expired. 0 disables expiry: a prompt then waits until it is answered. The default is 30. A change applies to the next prompt. Only an admin can change this.</div>
               <input type="number" id="ss-prompt-expiry" class="settings-budget-input" min="0" max="35791" step="1" value="30">
               <div class="settings-hint" id="ss-prompt-expiry-problem" role="alert"></div>
