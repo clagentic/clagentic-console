@@ -27,7 +27,6 @@ Wires all modules, sets up session manager and SDK bridge, dispatches messages.
 
 | Module | Message types | Concern |
 |--------|--------------|---------|
-| `project-knowledge.js` | `knowledge_list` | Knowledge file listing |
 | `project-sessions.js` | `new_session`, `switch_session`, `delete_session`, `bulk_delete_sessions`, `rename_session`, `resume_session`, `fork_session`, `rewind_*`, `stop`, `stop_task`, `push_subscribe`, `load_more_history`, `search_sessions`, `search_session_content`, `list_cli_sessions`, `mark_cross_project_read` | Session lifecycle, history, rewind and fork; `handleSessionsMessage` chains the modules below |
 | `project-sessions-config.js` | `set_model`, `set_vendor`, `recheck_vendors`, `set_permission_mode`, `set_effort`, `set_server_default_*` and `set_project_default_*` for model, mode and effort | Model, vendor, permission mode and effort, with the saved-default helpers the tuning module shares |
 | `project-sessions-tuning.js` | `set_betas`, `set_thinking`, `set_codex_*`, and the server and project default tiers of each | Betas, thinking and Codex approval, sandbox and web search |

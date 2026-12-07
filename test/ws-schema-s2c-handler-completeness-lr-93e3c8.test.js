@@ -107,8 +107,11 @@ var ROUTES_THROUGH_REGISTRY = new Set(ROUTES_THROUGH_REGISTRY_LIST);
 // string search rather than the brace-depth scanner above.
 function fileHandlesTypeLiterally(source, type) {
   var patterns = [
-    new RegExp("msg\\.type\\s*(?:===|!==)\\s*[\"']" + type + "[\"']"),
+    new RegExp("msg\\.type\\s*===\\s*[\"']" + type + "[\"']"),
     new RegExp("case\\s+[\"']" + type + "[\"']\\s*:"),
+    // `!==` counts only as the early-return guard of a listener for exactly
+    // this type; any other `!==` comparison proves no listener.
+    new RegExp("if\\s*\\(\\s*msg\\.type\\s*!==\\s*[\"']" + type + "[\"']\\s*\\)\\s*\\{?\\s*return\\b"),
   ];
   return patterns.some(function (re) { return re.test(source); });
 }
@@ -161,6 +164,21 @@ test("every ws-schema.js s2c/both entry resolves to a real handler in the file i
     [],
     "message type(s) declared in ws-schema.js with an s2c/both direction but not implemented in their named handler file: " + missing.join(", ")
   );
+});
+
+var LITERAL_FORMS = [
+  { name: "=== branch", source: 'if (msg.type === "T") { x(); }', ok: true },
+  { name: "case label", source: 'case "T":', ok: true },
+  { name: "!== early-return guard", source: 'if (msg.type !== "T") return;', ok: true },
+  { name: "!== early-return guard in braces", source: 'if ( msg.type !== "T" ) { return; }', ok: true },
+  { name: "!== that is not a guard-return", source: 'if (msg.type !== "T") { log(); }', ok: false },
+  { name: "!== for a different type", source: 'if (msg.type !== "U") return;', ok: false },
+];
+
+test("the literal handler forms accept a listener guard and reject a bare !== comparison", function () {
+  LITERAL_FORMS.forEach(function (row) {
+    assert.equal(fileHandlesTypeLiterally(row.source, "T"), row.ok, row.name);
+  });
 });
 
 test("lib/ws-schema.js exports a plain schema object usable without a DOM", function () {
