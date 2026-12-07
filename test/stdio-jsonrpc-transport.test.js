@@ -7,6 +7,7 @@
 var test = require("node:test");
 var assert = require("node:assert/strict");
 var { StdioJsonRpcTransport } = require("../lib/yoke/stdio-jsonrpc-transport");
+var { CodexAppServer } = require("../lib/yoke/codex-app-server");
 
 // The child reads one JSON message per line and acts on the method it is sent.
 var CHILD = [
@@ -183,6 +184,38 @@ var ROWS = [
         assert.ok(/stderr\] error/.test(text), "the stderr line was classified");
         assert.ok(text.indexOf("secret-token-123") === -1, "the stderr text was not logged");
       }).then(function() { t.stop(); }, function(e) { console.log = realLog; t.stop(); throw e; });
+    },
+  },
+  {
+    id: "a throwing request handler is logged and nothing is written back",
+    run: function() {
+      var realError = console.error;
+      var errors = [];
+      console.error = function() { errors.push(Array.prototype.join.call(arguments, " ")); };
+      return withTransport({
+        onRequest: function() { throw new Error("handler-boom"); },
+      }, function(t) {
+        var written = [];
+        var write = t._write.bind(t);
+        t._write = function(msg) { written.push(msg); write(msg); };
+        t.request("ask").catch(function() {});
+        return waitFor(function() { return errors.length > 0; }).then(function() {
+          assert.ok(/Request handler failed: handler-boom/.test(errors.join("\n")));
+          assert.equal(written.length, 1, "only the request itself was written");
+        });
+      }).then(function() { console.error = realError; }, function(e) { console.error = realError; throw e; });
+    },
+  },
+  {
+    id: "stop() right after a CodexAppServer start() leaves started false",
+    run: function() {
+      var server = new CodexAppServer(process.execPath, {});
+      var starting = server.start();
+      server.stop();
+      assert.equal(server.started, false);
+      return starting.then(function() {
+        assert.equal(server.started, false);
+      });
     },
   },
   {

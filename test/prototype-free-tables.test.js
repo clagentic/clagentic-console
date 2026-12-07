@@ -17,7 +17,7 @@ var ROOT = path.resolve(__dirname, "..");
 var TABLES = {
   "lib/yoke/adapters/claude-worker.js": ["pendingPermissions", "pendingAskUser", "pendingElicitations", "pendingMcpToolCalls"],
   "lib/yoke/adapters/claude.js": ["pendingRewinds", "pendingSetModel", "promptAborts"],
-  "lib/yoke/codex-app-server.js": ["pendingRequests"],
+  "lib/yoke/stdio-jsonrpc-transport.js": ["pendingRequests"],
   "lib/mcp-local.js": ["_configCache", "_processes", "_pendingRequests", "_initCallbacks"],
   "lib/project-mcp.js": ["_availableServers", "_proxyServers", "_pendingCalls"],
   "lib/public/modules/filebrowser.js": ["treeData", "gitDiffCache", "fileAtCache", "expandedSet", "tree", "oldSet", "newSet"],
