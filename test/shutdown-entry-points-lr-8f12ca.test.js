@@ -130,6 +130,7 @@ async function bootDaemon(config, extraEnv) {
   await startOnFreePort(startOn, function () { return proc; }, PORT_ATTEMPTS);
 
   var d = {
+    token: token,
     home: home,
     port: port,
     proc: proc,
@@ -207,27 +208,131 @@ async function reapDaemon(proc, home, configPath, token) {
   if (problems.length > 0) throw new Error(problems.join("; "));
 }
 
-function sendWs(d, cookie, message) {
+function openWs(d, cookie) {
   return new Promise(function (resolve, reject) {
     var ws = new WebSocket("ws://127.0.0.1:" + d.port + "/p/entry-project/ws", { headers: { Cookie: cookie } });
     var timer = setTimeout(function () { ws.terminate(); reject(new Error("websocket did not open")); }, 10000);
-    ws.once("open", function () {
-      clearTimeout(timer);
-      ws.send(JSON.stringify(message));
-      resolve(ws);
-    });
+    ws.once("open", function () { clearTimeout(timer); resolve(ws); });
     ws.once("error", function (e) { clearTimeout(timer); reject(e); });
   });
 }
 
+async function sendWs(d, cookie, message) {
+  var ws = await openWs(d, cookie);
+  ws.send(JSON.stringify(message));
+  return ws;
+}
+
+// --- A claude child must not outlive the daemon ---
+// The stand-in carries the harness token (the SDK passes the daemon's
+// environment on), catches SIGTERM and ignores the end of its stdin, so it
+// leaves only if the daemon makes it. It lives in its own temp root, named by
+// CLAUDE_CODE_PATH.
+var HAVE_PROC = fs.existsSync("/proc/self/status");
+var CHILD_GONE_BOUND_MS = 2000; // after the daemon's exit
+var CHILD_SAMPLE_OFFSETS_MS = [0, 1000, 5000, 30000];
+var SIGTERM_MASK = 1 << 14; // SigCgt bit for signal 15
+var STAND_IN_SOURCE = path.resolve(__dirname, "fixtures", "stand-in-claude.js");
+
+function makeStandIn() {
+  var dir = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-standin-"));
+  var file = path.join(dir, "claude");
+  fs.copyFileSync(STAND_IN_SOURCE, file);
+  fs.chmodSync(file, 0o755);
+  return {
+    path: file,
+    seen: [],
+    remove: function () { fs.rmSync(dir, { recursive: true, force: true }); },
+  };
+}
+
+function procStatus(pid) {
+  var text;
+  try { text = fs.readFileSync("/proc/" + pid + "/status", "utf8"); } catch (e) { return null; }
+  function field(name) {
+    var m = text.match(new RegExp("^" + name + ":\\s*(.*)$", "m"));
+    return m ? m[1].trim() : "?";
+  }
+  return { pid: pid, ppid: field("PPid"), state: field("State"), sigCgt: field("SigCgt") };
+}
+
+// Live (not zombie) processes that carry the harness token and run the stand-in.
+function standInPids(d, standIn) {
+  var out = [];
+  fs.readdirSync("/proc").forEach(function (name) {
+    if (!/^\d+$/.test(name)) return;
+    var pid = Number(name);
+    var cmdline;
+    try { cmdline = fs.readFileSync("/proc/" + pid + "/cmdline", "utf8"); } catch (e) { return; }
+    if (cmdline.indexOf(standIn.path) === -1) return;
+    if (!verifyOwnedPid(pid, d.token).ok) return;
+    var st = procStatus(pid);
+    if (st && st.state.charAt(0) !== "Z") out.push(pid);
+  });
+  return out;
+}
+
+async function waitForStandIn(d, standIn) {
+  var end = Date.now() + 15000;
+  while (Date.now() < end) {
+    var pids = standInPids(d, standIn);
+    if (pids.length > 0) { standIn.seen = pids; return; }
+    await new Promise(function (r) { setTimeout(r, 100); });
+  }
+  throw new Error("the warmup never started the stand-in claude; journal:\n" + d.journal().slice(-1500));
+}
+
+// Opens the project socket (the first connection starts the warmup child) and
+// waits for the child to exist, so a later shutdown has something to reap.
+async function openWithWarmupChild(d, standIn) {
+  var ws = await openWs(d, await d.adminCookie());
+  await waitForStandIn(d, standIn);
+  return ws;
+}
+
+// After the daemon has exited: sample the stand-in at each offset until it is
+// gone. Passes only when it was gone within the bound; the failure message
+// carries every sample.
+async function assertChildGone(d, standIn) {
+  var t0 = Date.now();
+  var rows = [];
+  var goneAt = null;
+  for (var i = 0; i < CHILD_SAMPLE_OFFSETS_MS.length && goneAt === null; i++) {
+    var wait = t0 + CHILD_SAMPLE_OFFSETS_MS[i] - Date.now();
+    if (wait > 0) await new Promise(function (r) { setTimeout(r, wait); });
+    var pids = standInPids(d, standIn);
+    if (pids.length === 0) {
+      goneAt = CHILD_SAMPLE_OFFSETS_MS[i];
+      rows.push("t=" + CHILD_SAMPLE_OFFSETS_MS[i] / 1000 + "s gone");
+    }
+    pids.forEach(function (pid) {
+      var st = procStatus(pid);
+      if (!st) { goneAt = CHILD_SAMPLE_OFFSETS_MS[i]; rows.push("t=" + CHILD_SAMPLE_OFFSETS_MS[i] / 1000 + "s pid=" + pid + " gone"); return; }
+      var caught = (parseInt(st.sigCgt, 16) & SIGTERM_MASK) !== 0;
+      rows.push("t=" + CHILD_SAMPLE_OFFSETS_MS[i] / 1000 + "s pid=" + pid + " ppid=" + st.ppid +
+        " State=" + st.state + " SigCgt=0x" + st.sigCgt + " SIGTERM-caught=" + caught);
+    });
+  }
+  assert.ok(goneAt !== null && goneAt <= CHILD_GONE_BOUND_MS,
+    "a claude child outlived the daemon by more than " + CHILD_GONE_BOUND_MS + " ms; samples:\n" + rows.join("\n"));
+}
+
 // One case: boot, run `drive`, then expect the daemon to exit with `expected`
 // inside the backstop, the announcer's summary in the journal, and no forced exit.
-function entryCase(name, expected, config, drive) {
-  test(name, { timeout: 60000 }, async function () {
-    var d = await bootDaemon(config);
+// With opts.standIn the daemon runs against the stand-in claude, `drive` gets it
+// as its second argument, and no stand-in process may remain after the exit.
+function entryCase(name, expected, config, drive, opts) {
+  var o = opts || {};
+  var skip = o.standIn && !HAVE_PROC ? "needs /proc to find the claude child" : false;
+  test(name, { timeout: o.standIn ? 90000 : 60000, skip: skip }, async function () {
+    var standIn = o.standIn ? makeStandIn() : null;
+    var d = await bootDaemon(config, standIn ? { CLAUDE_CODE_PATH: standIn.path } : null);
     try {
       var started = Date.now();
-      await drive(d);
+      // A drive that first has to set up (open a socket, wait for the child)
+      // returns the moment it triggered the shutdown, so the budget counts from there.
+      var triggeredAt = await drive(d, standIn);
+      if (typeof triggeredAt === "number") started = triggeredAt;
       var code = await waitForExit(d.proc, 15000);
       var elapsed = Date.now() - started;
       assert.equal(code, expected, "exit code; journal:\n" + d.journal().slice(-1500));
@@ -239,8 +344,10 @@ function entryCase(name, expected, config, drive) {
       assert.match(d.journal(), SUMMARY, "the shutdown reached the announcer; journal:\n" + d.journal().slice(-1500));
       assert.doesNotMatch(d.journal(), /Forced exit/, "the announcer must not push the shutdown to the backstop");
       assert.ok(elapsed < SHUTDOWN_BUDGET_MS, "shutdown took " + elapsed + " ms");
+      if (standIn) await assertChildGone(d, standIn);
     } finally {
       await d.cleanup();
+      if (standIn) standIn.remove();
     }
   });
 }
@@ -277,6 +384,44 @@ entryCase("web-UI restart_server reaches the announcer", EXIT_HANDOFF, null, asy
   var ws = await sendWs(d, await d.adminCookie(), { type: "restart_server" });
   d.proc.once("exit", function () { ws.terminate(); });
 });
+
+// The claude child the first connection's warmup starts must not outlive the
+// daemon, whichever way the daemon is stopped. The control has no connection,
+// so no child ever starts: it shows the sampling does not flag a clean exit.
+var WITH_STAND_IN = { standIn: true };
+
+entryCase("web-UI shutdown_server leaves no claude child running", EXIT_CLEAN, null, async function (d, standIn) {
+  var ws = await openWithWarmupChild(d, standIn);
+  var at = Date.now();
+  ws.send(JSON.stringify({ type: "shutdown_server" }));
+  d.proc.once("exit", function () { ws.terminate(); });
+  return at;
+}, WITH_STAND_IN);
+
+entryCase("IPC shutdown with a connection open leaves no claude child running", EXIT_CLEAN, null, async function (d, standIn) {
+  var ws = await openWithWarmupChild(d, standIn);
+  d.proc.once("exit", function () { ws.terminate(); });
+  var at = Date.now();
+  var resp = await sendIPCCommand(d.sock, { cmd: "shutdown" });
+  assert.equal(resp.ok, true);
+  return at;
+}, WITH_STAND_IN);
+
+entryCase("SIGTERM with a connection open leaves no claude child running", EXIT_CLEAN, null, async function (d, standIn) {
+  var ws = await openWithWarmupChild(d, standIn);
+  d.proc.once("exit", function () { ws.terminate(); });
+  var at = Date.now();
+  d.proc.kill("SIGTERM");
+  return at;
+}, WITH_STAND_IN);
+
+entryCase("IPC shutdown with no connection (control) leaves no claude child", EXIT_CLEAN, null, async function (d, standIn) {
+  var at = Date.now();
+  var resp = await sendIPCCommand(d.sock, { cmd: "shutdown" });
+  assert.equal(resp.ok, true);
+  assert.deepEqual(standInPids(d, standIn), [], "no connection, so no warmup child");
+  return at;
+}, WITH_STAND_IN);
 
 // "Restart to apply update" is a two-step, confirm-gated offer: a request
 // without a token never restarts, and with no newer build installed there is
