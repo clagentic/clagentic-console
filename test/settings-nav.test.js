@@ -387,3 +387,119 @@ test("overlay history: closing a nested overlay from the UI does not close the o
   assert.deepEqual(calls, ["push", "push", "back"], "the swipe's own pop issues no second back");
   assert.equal(h.hasOverlayState(), false);
 });
+
+// ---------------------------------------------------------------------------
+// The Cmd+K palette finds the controls inside each section
+// ---------------------------------------------------------------------------
+
+var VOID_TAGS = ["input", "br", "hr", "img", "meta", "link"];
+
+// The server panel's markup from index.html as a FakeElement tree, with an id map.
+function serverPanelTree() {
+  var from = HTML.indexOf('<div class="server-settings-content-inner">');
+  assert.ok(from !== -1, "the server settings content is in index.html");
+  var root = new dom.FakeElement("div");
+  var ids = {};
+  var stack = [root];
+  var tok = /<!--[\s\S]*?-->|<\/(\w+)\s*>|<(\w+)((?:[^>"']|"[^"]*"|'[^']*')*)>|([^<]+)/g;
+  var m;
+  while ((m = tok.exec(HTML.slice(from)))) {
+    var top = stack[stack.length - 1];
+    if (m[1]) {
+      var at = stack.map(function (e) { return e.tagName; }).lastIndexOf(m[1].toUpperCase());
+      if (at > 0) stack.length = at;
+    } else if (m[2]) {
+      var el = new dom.FakeElement(m[2]);
+      var attr = /([\w:-]+)(?:="([^"]*)")?/g;
+      var a;
+      while ((a = attr.exec(m[3]))) {
+        if (a[1] === "class") el.className = a[2] || "";
+        else el.setAttribute(a[1], a[2] === undefined ? "" : a[2]);
+        if (a[1] === "id") ids[a[2]] = el;
+      }
+      top.appendChild(el);
+      if (VOID_TAGS.indexOf(m[2]) === -1 && !/\/\s*$/.test(m[3])) stack.push(el);
+    } else if (m[4]) {
+      top._text += m[4].replace(/&amp;/g, "&");
+    }
+  }
+  return { root: root, ids: ids };
+}
+
+// The labels, read from the markup with a plain regex rather than the tree
+// the palette reads, so the table is not the code under test.
+function serverLabelRows() {
+  var from = HTML.indexOf('<div class="server-settings-content-inner">');
+  var rows = [];
+  HTML.slice(from).split('class="server-settings-section').slice(1).forEach(function (chunk) {
+    var section = /data-section="([^"]+)"/.exec(chunk)[1];
+    var re = /<(?:label|span|div)\s[^>]*class="[^"]*\bsettings-label\b[^"]*"[^>]*>([^<]+)</g;
+    var l;
+    while ((l = re.exec(chunk))) rows.push([section, l[1].trim()]);
+  });
+  return rows;
+}
+
+function fakeDoc(ids) {
+  return { getElementById: function (id) { return ids[id] || null; } };
+}
+
+test("palette: every server settings field label in index.html is found, in its section", async function () {
+  var idx = await load("settings-control-index.js");
+  var tree = serverPanelTree();
+  var index = idx.buildControlIndex(tree.root);
+  var rows = serverLabelRows();
+  assert.ok(rows.length >= 40, "the labels are read from the markup (" + rows.length + ")");
+  var missing = rows.filter(function (r) {
+    return !idx.findControls(index, r[1], true).some(function (e) { return e.label === r[1] && e.section === r[0]; });
+  });
+  assert.deepEqual(missing, []);
+});
+
+var CONTROL_QUERIES = [
+  // [query]: each finds the prompt expiry control
+  ["expire"], ["prompt"], ["expiry"], ["timeout"],
+];
+
+CONTROL_QUERIES.forEach(function (row) {
+  test("palette: '" + row[0] + "' lists prompt expiry and choosing it opens Security with the control in view", async function () {
+    var idx = await load("settings-control-index.js");
+    var tree = serverPanelTree();
+    var index = idx.buildControlIndex(tree.root);
+    var hit = idx.findControls(index, row[0], true).filter(function (e) { return e.forId === "ss-prompt-expiry"; });
+    assert.equal(hit.length, 1);
+    assert.equal(hit[0].section, "security");
+    var sections = tree.root.querySelectorAll(".server-settings-section");
+    var scrolled = [];
+    tree.ids["ss-prompt-expiry"].scrollIntoView = function () { scrolled.push("ss-prompt-expiry"); };
+    var target = idx.openControl(hit[0], function (name) {
+      sections.forEach(function (s) { s.classList.toggle("active", s.dataset.section === name); });
+    }, fakeDoc(tree.ids));
+    assert.equal(target, tree.ids["ss-prompt-expiry"]);
+    assert.deepEqual(sections.filter(function (s) { return s.classList.contains("active"); }).map(function (s) { return s.dataset.section; }), ["security"]);
+    assert.deepEqual(scrolled, ["ss-prompt-expiry"]);
+    assert.ok(tree.ids["ss-prompt-expiry"].parentNode, "the input is in the active section");
+  });
+});
+
+test("palette: a non-admin is not offered a control in an admin-only card or section", async function () {
+  var idx = await load("settings-control-index.js");
+  var index = idx.buildControlIndex(serverPanelTree().root);
+  var adminOnly = index.filter(function (e) { return e.adminOnly; });
+  assert.ok(adminOnly.some(function (e) { return e.forId === "ss-prompt-expiry"; }), "prompt expiry is an admin-only card");
+  assert.ok(adminOnly.length >= 4);
+  var leaked = adminOnly.filter(function (e) {
+    return idx.findControls(index, e.label, false).indexOf(e) !== -1;
+  });
+  assert.deepEqual(leaked, []);
+  assert.equal(idx.findControls(index, "expire", false).length, 0);
+  assert.ok(idx.findControls(index, "expire", true).length > 0);
+  assert.ok(idx.findControls(index, "Port", false).length > 0, "controls open to everyone are still found");
+});
+
+test("palette: the server settings module lists control matches and opens them", function () {
+  var src = moduleSource("server-settings.js");
+  assert.match(src, /findControls\(controlIndex, query, isAdminUser\)/);
+  assert.match(src, /openControl\(ctl, switchSection, document\)/);
+  assert.match(src, /controlIndex = buildControlIndex\(settingsEl\)/);
+});

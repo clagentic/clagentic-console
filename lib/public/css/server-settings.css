@@ -1005,6 +1005,22 @@
   height: 14px;
 }
 
+.settings-palette-item-where {
+  color: var(--text-dimmer);
+  font-size: var(--font-size-2xs);
+  font-weight: 400;
+}
+
+/* The control a palette choice opened, marked for a moment. */
+.settings-control-flash {
+  animation: settings-control-flash 1.6s ease-out;
+}
+
+@keyframes settings-control-flash {
+  0%, 40% { background: var(--accent-8); box-shadow: 0 0 0 4px var(--accent-8); }
+  100% { background: transparent; box-shadow: 0 0 0 4px transparent; }
+}
+
 .settings-palette-empty {
   padding: var(--space-9) var(--space-7);
   text-align: center;
