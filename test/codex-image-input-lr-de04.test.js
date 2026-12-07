@@ -61,6 +61,10 @@ function buildFakeAppServer(opts) {
           deferredSteer = { resolve: resolve, reject: reject };
         });
       }
+      if (method === "turn/steer" && opts.unknownSteer) {
+        // No rpcCode: a transport failure, the outcome is unknown.
+        return Promise.reject(new Error("timeout"));
+      }
       if (method === "turn/steer" && opts.refuseSteer) {
         var err = new Error("no active turn");
         err.rpcCode = -32600;
@@ -318,4 +322,96 @@ test("a confirmed steer settling after the loop has ended leaves no temp file", 
 test("an unconfirmed steer settling after the loop has ended leaves no temp file", async function () {
   // No rpcCode: a transport failure, the outcome is unknown.
   await lateSteerLeavesNoFile(new Error("timeout"));
+});
+
+// A steer's temp files live as long as the turn it targets, whatever the
+// steer's outcome, and never wait for the next turn or the loop end.
+function steerWithImage(handle) {
+  var codexLocalImage = require("../lib/yoke/codex-local-image");
+  var realWrite = codexLocalImage.writeTempImage;
+  var written = [];
+  codexLocalImage.writeTempImage = function () {
+    var p = realWrite.apply(this, arguments);
+    written.push(p);
+    return p;
+  };
+  var steer;
+  try {
+    steer = handle.steerMessage("steered", IMG);
+  } finally {
+    codexLocalImage.writeTempImage = realWrite;
+  }
+  assert.equal(written.length, 1);
+  return { steer: steer, path: written[0] };
+}
+
+function startTurn(fake, turnId) {
+  fake.dispatch({ method: "turn/started", params: { turn: { id: turnId } } });
+}
+
+function endTurn(fake) {
+  fake.dispatch({ method: "turn/completed", params: { usage: null } });
+}
+
+test("a steer settling after its turn completed, loop idle, removes its file at once", async function () {
+  var fake = buildFakeAppServer({ manual: true, deferSteer: true });
+  var handle = createCodexQueryHandle(fake.appServer, {});
+  handle.pushMessage("first", null);
+  await waitForTurnStarts(fake, 1);
+  startTurn(fake, "turn-1");
+
+  var s = steerWithImage(handle);
+  endTurn(fake);
+  await ticks(3);
+  assert.ok(fs.existsSync(s.path), "file exists while the steer is still in flight");
+
+  fake.settleSteer(null);
+  await s.steer;
+  assert.equal(fs.existsSync(s.path), false, "removed at settle, not left for the next turn");
+  handle.close();
+});
+
+test("a steer accepted during its turn has its file removed when that turn ends", async function () {
+  var fake = buildFakeAppServer({ manual: true });
+  var handle = createCodexQueryHandle(fake.appServer, {});
+  handle.pushMessage("first", null);
+  await waitForTurnStarts(fake, 1);
+  startTurn(fake, "turn-1");
+
+  var s = steerWithImage(handle);
+  var result = await s.steer;
+  assert.equal(result.steered, true);
+  assert.ok(fs.existsSync(s.path), "file kept while its turn runs");
+
+  endTurn(fake);
+  await ticks(3);
+  assert.equal(fs.existsSync(s.path), false);
+  handle.close();
+});
+
+test("unknown-outcome steers in two turns each lose their file at their own turn's end", async function () {
+  var fake = buildFakeAppServer({ manual: true, unknownSteer: true });
+  var handle = createCodexQueryHandle(fake.appServer, {});
+  handle.pushMessage("first", null);
+  await waitForTurnStarts(fake, 1);
+  startTurn(fake, "turn-1");
+
+  var first = steerWithImage(handle);
+  var result = await first.steer;
+  assert.equal(result.reason, "unconfirmed");
+  assert.ok(fs.existsSync(first.path), "file kept while its turn runs");
+
+  handle.pushMessage("second", null);
+  endTurn(fake);
+  await waitForTurnStarts(fake, 2);
+  assert.equal(fs.existsSync(first.path), false, "first steer's file removed at turn 1's end, loop still running");
+  startTurn(fake, "turn-2");
+
+  var second = steerWithImage(handle);
+  await second.steer;
+  assert.ok(fs.existsSync(second.path));
+  endTurn(fake);
+  await ticks(3);
+  assert.equal(fs.existsSync(second.path), false);
+  handle.close();
 });
