@@ -184,15 +184,29 @@ test.after(function () {
   registry.unregister(FAKE_ID);
 });
 
-Object.keys(AGENTS).forEach(function (id) {
-  var want = AGENTS[id];
+// One test per display; each runs the check for every agent row and a failure
+// names the row it came from.
+function displayTest(name, check) {
+  test(name, function () {
+    Object.keys(AGENTS).forEach(function (id) {
+      try {
+        check(id, AGENTS[id]);
+      } catch (err) {
+        err.message = '[row ' + id + '] ' + err.message;
+        throw err;
+      }
+    });
+  });
+}
 
-  test(id + ': effort levels come from the effortLevels capability', function () {
+(function () {
+
+  displayTest('effort levels come from the effortLevels capability', function (id, want) {
     startOn(id, { currentModels: [] });
     assert.deepEqual(panels.getModelEffortLevels(), want.effort);
   });
 
-  test(id + ': cost is shown or N/A by the costReporting capability', function () {
+  displayTest('cost is shown or N/A by the costReporting capability', function (id, want) {
     startOn(id);
     panels.initPanels();
     panels.setSessionUsage({ cost: 1.5, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, turns: 0, context: 0 });
@@ -200,9 +214,10 @@ Object.keys(AGENTS).forEach(function (id) {
     assert.equal(elementsById['usage-cost'].textContent, want.cost);
   });
 
-  test(id + ': the resume command is the registry template', function () {
+  displayTest('the resume command is the registry template', function (id, want) {
     startOn(id, { cliSessionId: 'S1' });
     assert.equal(VR.resumeCommandFor(id, 'S1'), want.resume);
+    header.closeSessionInfoPopover();
     header.initHeader();
     elementsById['header-info-btn']._listeners.click({ stopPropagation: function () {} });
     var rows = created.map(function (el) { return el.innerHTML; }).filter(function (html) { return html.indexOf('>Resume<') !== -1; });
@@ -210,13 +225,13 @@ Object.keys(AGENTS).forEach(function (id) {
     assert.ok(rows[0].indexOf('>' + want.resume + '<') !== -1, 'the row carries ' + want.resume);
   });
 
-  test(id + ': the rate-limit pill links the usage page the registry declares', function () {
+  displayTest('the rate-limit pill links the usage page the registry declares', function (id, want) {
     startOn(id);
     rateLimit.handleRateLimitEvent({ status: 'allowed_warning', resetsAt: Date.now() + 60000, rateLimitType: 'five_hour', utilization: 0.5, localId: 's1' });
     assert.ok(statusArea.children[0].innerHTML.indexOf('href="' + want.usageHref + '"') !== -1);
   });
 
-  test(id + ': the top-bar usage link carries the declared href, title, avatar and name', function () {
+  displayTest('the top-bar usage link carries the declared href, title, avatar and name', function (id, want) {
     startOn(id);
     topBarActions.children = [];
     rateLimit.updateRateLimitUsage({ localId: 's1' });
@@ -227,7 +242,7 @@ Object.keys(AGENTS).forEach(function (id) {
     assert.ok(link.innerHTML.indexOf('src="' + VR.VENDOR_AVATARS[id] + '"') !== -1);
   });
 
-  test(id + ': a rejection arms scheduling only when rateLimitScheduling is declared', function () {
+  displayTest('a rejection arms scheduling only when rateLimitScheduling is declared', function (id, want) {
     startOn(id);
     rateLimit.handleRateLimitEvent({ status: 'rejected', resetsAt: Date.now() + 600000, rateLimitType: 'five_hour', blocksCurrentModel: true, localId: 's1' });
     var timer = rateLimitState.getRateLimitResetTimer('s1');
@@ -235,7 +250,7 @@ Object.keys(AGENTS).forEach(function (id) {
     if (timer) clearTimeout(timer);
   });
 
-  test(id + ': the @mention menu lists the other agents, drawn from the registry', function () {
+  displayTest('the @mention menu lists the other agents, drawn from the registry', function (id, want) {
     startOn(id);
     mention.initMention({ allUsers: function () { return []; }, myUserId: function () { return null; }, inputEl: makeFakeElement() });
     mention.showMentionMenu('');
@@ -248,7 +263,7 @@ Object.keys(AGENTS).forEach(function (id) {
     });
   });
 
-  test(id + ': the file history badge names the session agent', function () {
+  displayTest('the file history badge names the session agent', function (id, want) {
     startOn(id);
     elementsById['file-viewer-body'] = makeFakeElement();
     fbHistory.resetHistoryState();
@@ -257,6 +272,35 @@ Object.keys(AGENTS).forEach(function (id) {
     var badges = created.filter(function (el) { return el.className === 'file-history-badge'; }).map(function (el) { return el.textContent; });
     assert.deepEqual(badges, [want.name + ' Write', want.name + ' Edit']);
   });
+})();
+
+test('a registry value is escaped where it is written into markup', function () {
+  startOn('claude');
+  var hostile = '"><img src=x onerror=alert(1)>';
+  VR.applyVendorRegistry({
+    vendors: [{
+      id: 'claude', displayName: 'Claude Code', icon: hostile, capabilities: {},
+      usage: { href: hostile, title: 'Check usage' }, accentColor: hostile,
+    }],
+  });
+  topBarActions.children = [];
+  rateLimit.updateRateLimitUsage({ localId: 's1' });
+  rateLimit.handleRateLimitEvent({ status: 'allowed_warning', resetsAt: Date.now() + 60000, rateLimitType: 'five_hour', localId: 's1' });
+  var written = topBarActions.children[0].innerHTML + statusArea.children[0].innerHTML;
+  assert.equal(written.indexOf('<img src=x') === -1, true, 'no raw markup from a registry value');
+  assert.equal(written.indexOf('&quot;&gt;&lt;img src=x') !== -1, true, 'the value is present, escaped');
+  mention.initMention({ allUsers: function () { return []; }, myUserId: function () { return null; }, inputEl: makeFakeElement() });
+  storeMod.store.set({ currentVendor: 'other' });
+  mention.showMentionMenu('');
+  assert.equal(elementsById['mention-menu'].innerHTML.indexOf('<img src=x') === -1, true, 'mention menu: no raw markup');
+  assert.equal(elementsById['mention-menu'].innerHTML.indexOf('style="background:"><img') === -1, true, 'mention menu: colour stays inside its attribute');
+});
+
+test('before the registry arrives, an agent is answered from its own seed, not the live session of another', function () {
+  storeMod.createStore({ currentVendor: 'claude', vendorCapabilities: { modelFamilyAliases: true, rateLimitScheduling: true }, vendorRegistry: [] });
+  assert.equal(VR.capabilityOf('claude', 'modelFamilyAliases'), true, 'the session\'s own agent');
+  assert.equal(VR.capabilityOf('codex', 'modelFamilyAliases'), false, 'another agent: its own seed');
+  assert.equal(VR.capabilityOf('codex', 'rateLimitScheduling'), false, 'another agent: its own seed');
 });
 
 test('no agent id is compared or used as a behaviour key in lib/public outside the registry seed', function () {
@@ -276,12 +320,31 @@ test('no agent id is compared or used as a behaviour key in lib/public outside t
 
 test('registry validation: a descriptor display field of the wrong shape is refused', function () {
   var base = { id: 'bad', displayName: 'Bad', priority: 98, binaryNames: ['bad'], probeInstalled: function () { return true; }, checkAuth: function () { return true; }, installHint: 'x', loginCommand: 'x', osUsersSupported: false, needsRuntimeEnv: false, ownedEnvNames: [], nativeInstructionFiles: [], interruptMessage: 'x', capabilities: {}, createAdapter: function () {} };
+  var title = 'Check usage';
   [
     { resumeCommand: 'bad resume' },
     { usage: { href: 'https://bad.example' } },
+    { usage: { href: 'javascript:alert(1)', title: title } },
+    { usage: { href: 'data:text/html,x', title: title } },
+    { usage: { href: 'ftp://bad.example/usage', title: title } },
+    { usage: { href: '/relative/usage', title: title } },
+    { usage: { href: 'not a url', title: title } },
     { accentColor: '' },
+    { accentColor: 'red; background:url(x)' },
+    { accentColor: '#12' },
+    { accentColor: '#12345g' },
+    { accentColor: 'url(x)' },
+    { accentColor: 'rgb(1,2,3);x' },
+    { accentColor: 'rgb(a,b,c)' },
+    { accentColor: '"#fff"' },
+    { accentColor: 'red' },
   ].forEach(function (extra) {
-    assert.throws(function () { registry.register(Object.assign({}, base, extra)); }, /\[YOKE\] Vendor descriptor 'bad'/);
-    assert.equal(registry.isKnown('bad'), false);
+    assert.throws(function () { registry.register(Object.assign({}, base, extra)); }, /\[YOKE\] Vendor descriptor 'bad'/, 'refused: ' + JSON.stringify(extra));
+    assert.equal(registry.isKnown('bad'), false, 'not registered: ' + JSON.stringify(extra));
+  });
+  ['#abc', '#aabbcc', 'rgb(1, 2, 3)', 'hsl(10 20% 30%)', 'hsl(10, 20%, 30%)'].forEach(function (color) {
+    registry.register(Object.assign({}, base, { accentColor: color, usage: { href: 'http://ok.example/u', title: title } }));
+    assert.equal(registry.isKnown('bad'), true, 'accepted: ' + color);
+    registry.unregister('bad');
   });
 });
