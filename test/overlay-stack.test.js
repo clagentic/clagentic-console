@@ -412,7 +412,7 @@ var MENU_SURFACES = [
     // for any anchor (live or detached); the row proves it lands there and inside the margin.
     phone: { innerWidth: 390, innerHeight: 844, at: { left: "170px", top: "407px" } },
     callSite: { file: "scheduler.js",
-      has: [/showMovePopover\(id, anchorEl\)/, /openCreateModalWithRecord\(rec, anchorEl\)/],
+      has: [/showMovePopover\(id, anchorEl\)/, /openCreateModalWithRecord\(rec, anchorEl\)/, /showPopover\(rec\.id, el\)/],
       gone: [/showMovePopover\(id, btn\)/, /openCreateModalWithRecord\(rec, btn\)/] } },
   { name: "schedule end-type list", kind: "menu", node: "page", opener: true, place: { placement: "below", gap: 4 }, at: { left: "100px", top: "124px" } },
   { name: "loop pending popover", kind: "popover", node: "new", opener: true, id: "loop-pending-popover", place: { placement: "below-right-aligned" }, at: { left: "90px", top: "126px" } },
