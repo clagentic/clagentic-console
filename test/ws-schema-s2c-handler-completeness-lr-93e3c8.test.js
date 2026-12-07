@@ -80,6 +80,7 @@ function extractRegisteredKeys(source) {
 var REGISTRY_CALL_SITES = [
   "lib/public/modules/app-messages.js",
   "lib/public/modules/filebrowser.js",
+  "lib/public/modules/filebrowser-history.js",
   "lib/public/modules/server-settings.js",
 ];
 

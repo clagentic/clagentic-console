@@ -131,6 +131,7 @@ var REGISTRY_FILES = [
   path.join(__dirname, "..", "lib", "public", "modules", "app-messages.js"),
   path.join(__dirname, "..", "lib", "public", "modules", "filebrowser.js"),
   path.join(__dirname, "..", "lib", "public", "modules", "server-settings.js"),
+  path.join(__dirname, "..", "lib", "public", "modules", "filebrowser-history.js"),
 ];
 
 // Extracts every TOP-LEVEL key passed to registerHandlers({...}) calls in a
