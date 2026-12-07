@@ -101,39 +101,13 @@ var ROUTES_THROUGH_REGISTRY_LIST = REGISTRY_CALL_SITES.concat([
 ]);
 var ROUTES_THROUGH_REGISTRY = new Set(ROUTES_THROUGH_REGISTRY_LIST);
 
-// lr-93e3c8 (item 8) also found genuine, pre-existing gaps unrelated to this
-// PR's memory-guard/settings-panel fix -- declared in ws-schema.js but not
-// implemented anywhere in the client, or (for create_worktree_result)
-// implemented via an ad hoc raw ws.addEventListener("message", ...) outside
-// the registerHandlers registry entirely rather than a registry omission.
-// Fixing 8 unrelated missing handlers spanning terminal, knowledge panel,
-// loop scheduler, image retention, and ask_user would blow this PR's blast
-// radius past the memory-guard/settings surface it was scoped to fix --
-// named here for a follow-up task rather than silently dropped or folded in
-// (CREW_SOP fold-in test: not small, not this diff's own blast radius).
-// TODO(lr-93e3c8): file a follow-up task enumerating these once this PR
-// lands, then remove them from this allowlist as each is fixed.
-var KNOWN_PRE_EXISTING_GAPS = new Set([
-  "input_sync_broadcast",
-  "ask_user",
-  "set_image_retention_result",
-  "term_error",
-  "knowledge_content",
-  "knowledge_saved",
-  "knowledge_deleted",
-  "loop_rerun_started",
-  // create_worktree_result: real client-side consumer is an ad hoc raw
-  // ws.addEventListener("message", ...) in sidebar-projects.js, not the
-  // registerHandlers registry ws-schema.js's handler field points at.
-  "create_worktree_result",
-]);
-
 // Non-registry handler files (server-side dispatch, `if (msg.type === ...)`
-// or `switch (msg.type)` / `case "...":` style) checked by literal string
-// search rather than the brace-depth scanner above.
+// or `switch (msg.type)` / `case "...":` style, or a raw ws "message"
+// listener that returns early on `msg.type !== ...`) checked by literal
+// string search rather than the brace-depth scanner above.
 function fileHandlesTypeLiterally(source, type) {
   var patterns = [
-    new RegExp("msg\\.type\\s*===\\s*[\"']" + type + "[\"']"),
+    new RegExp("msg\\.type\\s*(?:===|!==)\\s*[\"']" + type + "[\"']"),
     new RegExp("case\\s+[\"']" + type + "[\"']\\s*:"),
   ];
   return patterns.some(function (re) { return re.test(source); });
@@ -177,7 +151,6 @@ test("every ws-schema.js s2c/both entry resolves to a real handler in the file i
   Object.keys(schema).forEach(function (type) {
     var entry = schema[type];
     if (entry.direction !== "s2c" && entry.direction !== "both") return;
-    if (KNOWN_PRE_EXISTING_GAPS.has(type)) return;
     if (!handlerImplementsType(entry.handler, type)) {
       missing.push(type + " (declared handler: " + entry.handler + ")");
     }
@@ -187,29 +160,6 @@ test("every ws-schema.js s2c/both entry resolves to a real handler in the file i
     missing,
     [],
     "message type(s) declared in ws-schema.js with an s2c/both direction but not implemented in their named handler file: " + missing.join(", ")
-  );
-});
-
-test("KNOWN_PRE_EXISTING_GAPS allowlist does not silently hide a type that is actually implemented", function () {
-  // Guards the allowlist itself from rotting into a dumping ground: if any
-  // of these ever gets a real implementation, this test forces its removal
-  // from the list rather than letting a stale allowlist entry mask a
-  // regression check.
-  var schema = ws.schema;
-  var stillGaps = [];
-
-  KNOWN_PRE_EXISTING_GAPS.forEach(function (type) {
-    var entry = schema[type];
-    if (!entry) return; // type removed from schema entirely — fine, ignore
-    if (!handlerImplementsType(entry.handler, type)) {
-      stillGaps.push(type);
-    }
-  });
-
-  assert.deepEqual(
-    stillGaps.sort(),
-    Array.from(KNOWN_PRE_EXISTING_GAPS).sort(),
-    "a KNOWN_PRE_EXISTING_GAPS entry now has a real implementation -- remove it from the allowlist"
   );
 });
 
