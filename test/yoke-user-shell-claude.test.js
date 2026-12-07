@@ -126,6 +126,36 @@ test("close() records the interrupted command's entry before the queue ends", { 
   assert.equal(h.wasClosed(), true, "the raw query is closed after the entry is recorded");
 });
 
+test("close() with a command that outlives the record wait records it as outcome unknown before the queue ends, and drops its late result", async function () {
+  var userShell = require("../lib/yoke/user-shell");
+  var realRun = userShell.runShellCommand;
+  var release;
+  // A command whose process the abort cannot stop: it settles only when released.
+  userShell.runShellCommand = function () { return new Promise(function (resolve) { release = resolve; }); };
+  test.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    var h = liveHandle();
+    var pending = h.handle.runUserShellCommand("sleep 30", os.tmpdir(), 60000, 1024);
+    var closing = h.handle.close();
+    test.mock.timers.tick(3000);
+    await closing;
+    var iterator = h.mq[Symbol.asyncIterator]();
+    var first = await iterator.next();
+    assert.equal(first.done, false, "an entry was queued before the queue ended");
+    var text = first.value.message.content[0].text;
+    assert.match(text, /<command>sleep 30<\/command>/);
+    assert.match(text, /<interrupted>true<\/interrupted>/);
+    assert.match(text, /outcome are unknown/);
+    assert.equal((await iterator.next()).done, true, "the queue ended after that one entry");
+    release({ exitCode: 137, durationMs: 1, output: "late", truncated: false, timedOut: false, interrupted: true });
+    assert.equal((await pending).output, "late");
+    assert.equal(h.wasClosed(), true);
+  } finally {
+    test.mock.timers.reset();
+    userShell.runShellCommand = realRun;
+  }
+});
+
 test("close() with a failing transcript append resolves and logs", { skip: !posix }, async function () {
   var h = liveHandle();
   h.mq.push = function () { throw new Error("queue refused"); };

@@ -328,6 +328,46 @@ test("turn-id table V2: an interrupt the turn never answers is not reported as i
   await finish(h);
 });
 
+// interrupted is true only for an interrupt the app-server accepted. Each row
+// aborts a run whose turn has started, ends the command's turn, and reads the
+// result.
+[
+  { name: "not reaching the app-server (no thread to name)", delivered: false, notReady: true },
+  { name: "rejected by the app-server", delivered: false, reject: true },
+  { name: "accepted by the app-server", delivered: true },
+].forEach(function (row) {
+  test("interrupt delivery: an interrupt " + row.name + " reports interrupted " + row.delivered, async function () {
+    var ready = true;
+    var warn = console.warn;
+    console.warn = function () {};
+    var runner = require("../lib/yoke/adapters/codex-user-shell").createUserShellRunner({
+      send: function (method) {
+        if (method === "turn/interrupt" && row.reject) return Promise.reject(new Error("no such turn"));
+        return Promise.resolve({});
+      },
+      isReady: function () { return ready; },
+      threadId: function () { return "thread-1"; },
+      activeTurnId: function () { return null; },
+    });
+    test.mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      var ac = new AbortController();
+      var pending = runner.run("sleep 999", 60000, 1024, ac.signal);
+      await tick();
+      runner.consume("turn/started", { turn: { id: "turn-shell" } });
+      if (row.notReady) ready = false;
+      ac.abort();
+      await tick();
+      runner.consume("item/completed", { turnId: "turn-shell", item: cmdItem({ command: "sleep 999", aggregatedOutput: "", exitCode: 0, status: "completed" }) });
+      runner.consume("turn/completed", { turn: { id: "turn-shell", status: "completed" } });
+      assert.equal((await pending).interrupted, row.delivered);
+    } finally {
+      test.mock.timers.reset();
+      console.warn = warn;
+    }
+  });
+});
+
 test("turn-id table X1: a model turn ending while the command is starting does not settle it and is delivered", async function () {
   var fake = fakeAppServer();
   var h = await idleHandle(fake);

@@ -109,17 +109,24 @@ test("an interrupt that comes before the command starts runs nothing", { skip: !
   assert.equal(result.output, "");
 });
 
-test("an abort that arrives after the shell exited does not mark the command interrupted", { skip: !posix }, async function () {
+test("an abort that arrives after the shell exited neither marks the command interrupted nor kills what it left behind", { skip: !posix }, async function () {
   var ac = new AbortController();
   // The shell exits at once; a background process holds the pipes open, so the
   // result waits out the drain, and the abort lands inside it.
-  var pending = run("sleep 3 & echo done", { signal: ac.signal });
+  var pending = run("sleep 3 & echo done $!", { signal: ac.signal });
   await sleep(100);
   ac.abort();
   var result = await pending;
   assert.match(result.output, /done/);
   assert.equal(result.interrupted, false);
   assert.equal(result.exitCode, 0);
+  var pid = parseInt(result.output.split(" ")[1], 10);
+  assert.ok(pid > 0);
+  try {
+    assert.equal(alive(pid), true, "the background process was not killed by an abort after the shell exited");
+  } finally {
+    try { process.kill(pid, "SIGKILL"); } catch (e) { if (e.code !== "ESRCH") throw e; }
+  }
 });
 
 test("a directory that does not exist is a result that says so, not a throw", { skip: !posix }, async function () {
