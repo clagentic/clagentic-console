@@ -31,6 +31,7 @@ var { spawn } = require("child_process");
 var WebSocket = require("ws");
 var { sendIPCCommand } = require("../lib/ipc");
 var { unsupervisedEnv } = require("../lib/supervisor");
+var childReap = require("../lib/child-reap");
 var { bootDaemon: bootHarness } = require("./fixtures/daemon-harness");
 var { TOKEN_ENV, newHarnessToken, verifyOwnedPid } = require("./fixtures/process-ownership");
 var { makeInstall } = require("./fixtures/install-fixture");
@@ -542,3 +543,58 @@ cleanupCase("cleanup fails naming the path when daemon.json is unreadable", func
 cleanupCase("cleanup fails naming the path when daemon.json is partial", function (configPath) {
   fs.writeFileSync(configPath, '{"port": 1234, "pid": 99');
 });
+
+// An OS-user worker cannot be started here: spawnWorker runs the worker as
+// another account (resolveLinuxUser, then asUser at lib/yoke/adapters/claude.js
+// spawnWorker), which needs a second system user. What shutdown depends on is
+// the wait that follows worker.kill(): SIGTERM to the detached group, SIGKILL
+// when a member ignores it, and a return only once the group is empty. This
+// runs that wait on a real detached group of two processes, as a worker and its
+// claude child are.
+var GROUP_LEADER_SOURCE = [
+  "var ignore = process.argv[1] === 'ignore';",
+  "if (ignore) process.on('SIGTERM', function () {});",
+  "var child = require('child_process').spawn(process.execPath, ['-e',",
+  "  (ignore ? \"process.on('SIGTERM', function () {});\" : '') + 'setTimeout(function () {}, 30000)'",
+  "], { stdio: 'ignore' });",
+  "setTimeout(function () { process.exit(0); }, 30000);",
+].join("\n");
+
+function groupCase(name, mode, expectKilled) {
+  test(name, { skip: HAVE_PROC ? false : "needs /proc to see the group's members" }, async function () {
+    var leader = spawn(process.execPath, ["-e", GROUP_LEADER_SOURCE, mode], { detached: true, stdio: "ignore" });
+    try {
+      // Both members must exist before the signal, or the grandchild is missed.
+      var deadline = Date.now() + 5000;
+      while (Date.now() < deadline && !(await groupHasTwoMembers(leader.pid))) {
+        await new Promise(function (r) { setTimeout(r, 50); });
+      }
+      assert.ok(await groupHasTwoMembers(leader.pid), "the group never had two live members");
+      var started = Date.now();
+      var res = await childReap.reapGroup(leader.pid, { termGraceMs: 400, killWaitMs: 1500 });
+      assert.equal(res.gone, true, "the group is empty when reapGroup returns");
+      assert.equal(res.killed, expectKilled, "SIGKILL sent exactly when a member ignored SIGTERM");
+      assert.ok(Date.now() - started < 400 + 1500 + 500, "bounded by the grace and the kill wait");
+    } finally {
+      signalPid(-leader.pid, "SIGKILL");
+    }
+  });
+}
+
+async function groupHasTwoMembers(pgid) {
+  var n = 0;
+  fs.readdirSync("/proc").forEach(function (name) {
+    if (!/^\d+$/.test(name)) return;
+    try {
+      var stat = fs.readFileSync("/proc/" + name + "/stat", "utf8");
+      var f = stat.slice(stat.lastIndexOf(") ") + 2).split(" ");
+      if (Number(f[2]) === pgid && f[0] !== "Z") n++;
+    } catch (e) {
+      if (e.code !== "ENOENT") throw e;
+    }
+  });
+  return n >= 2;
+}
+
+groupCase("worker group wait: SIGTERM ends a group that leaves, no SIGKILL", "leave", false);
+groupCase("worker group wait: SIGKILL ends a group member that ignores SIGTERM, before returning", "ignore", true);
