@@ -25,7 +25,7 @@ var FILEBROWSER_JS = readMod("lib/public/modules/filebrowser.js");
 var SIDEBAR_PROJECTS_JS = readMod("lib/public/modules/sidebar-projects.js");
 var SIDEBAR_SESSIONS_JS = readMod("lib/public/modules/sidebar-sessions.js");
 var SCHEDULER_JS = readMod("lib/public/modules/scheduler.js");
-var PROJECT_SESSIONS_JS = readMod("lib/project-sessions.js");
+var PROJECT_SESSIONS_JS = readMod("lib/project-sessions-projects.js");
 
 // ---------------------------------------------------------------------------
 // A — WS reconnect leaves old handlers attached
