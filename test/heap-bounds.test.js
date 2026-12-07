@@ -37,65 +37,72 @@ function store() {
   return api;
 }
 
-test("notifications: the list stops at the cap and drops the oldest (AC1)", function () {
-  var api = store();
-  var over = notifications.MAX_NOTIFICATIONS + 25;
-  for (var i = 0; i < over; i++) api.notify("update_available", { version: "v" + i });
-  var list = api.stateOf();
-  assert.equal(list.length, notifications.MAX_NOTIFICATIONS);
-  assert.equal(list[0].meta.version, "v" + (over - 1), "newest first");
-  assert.equal(list[list.length - 1].meta.version, "v" + (over - notifications.MAX_NOTIFICATIONS), "oldest dropped");
-  var onDisk = JSON.parse(fs.readFileSync(notifications.NOTIF_FILE, "utf8"));
-  assert.equal(onDisk.length, notifications.MAX_NOTIFICATIONS);
-});
+function notifyInput(toolInput) {
+  return store().notify("permission_request", { requestId: "r", toolName: "T", toolInput: toolInput });
+}
 
-test("notifications: a large toolInput is stored truncated and keeps its fields (AC1)", function () {
-  var api = store();
-  var n = api.notify("permission_request", {
-    requestId: "r1",
-    toolName: "Write",
-    toolInput: { file_path: "/a/b", content: "x".repeat(200000), nested: { big: "y".repeat(50000) } },
-  });
-  assert.equal(n.meta.toolInput.file_path, "/a/b");
-  assert.ok(n.meta.toolInput.content.length < 1000);
-  assert.ok(JSON.stringify(n.meta.toolInput).length < 4000);
-  var small = api.notify("permission_request", { requestId: "r2", toolName: "Bash", toolInput: { command: "ls" } });
-  assert.deepEqual(small.meta.toolInput, { command: "ls" }, "an input within budget is untouched");
-});
-
-test("notifications: many short keys are held to the total budget and marked truncated (AC1)", function () {
-  var api = store();
-  var input = {};
-  for (var i = 0; i < 2000; i++) input["key" + i] = "v" + i;
-  var n = api.notify("permission_request", { requestId: "r3", toolName: "Custom", toolInput: input });
-  assert.ok(JSON.stringify(n.meta.toolInput).length <= 2000, "total held, was " + JSON.stringify(n.meta.toolInput).length);
-  assert.equal(n.meta.toolInput._truncated, true);
-  assert.equal(n.meta.toolInput.key0, "v0", "leading keys kept");
-});
-
-test("notifications: a reload truncates a legacy entry's large tool input (AC1)", function () {
-  var legacy = {
-    id: "legacy", type: "response_done", createdAt: Date.now(),
-    meta: { toolInput: { content: "z".repeat(300000) } },
-  };
-  fs.writeFileSync(notifications.NOTIF_FILE, JSON.stringify([legacy]));
-  var list = store().stateOf();
-  assert.equal(list.length, 1);
-  assert.ok(JSON.stringify(list[0].meta.toolInput).length <= 2000);
-  assert.equal(list[0].meta.toolInput._truncated, true);
-});
-
-test("notifications: a reload caps the list and drops what is past the age limit (AC1)", function () {
-  var now = Date.now();
-  var rows = [];
-  for (var i = 0; i < notifications.MAX_NOTIFICATIONS + 30; i++) {
-    rows.push({ id: "n" + i, type: "response_done", createdAt: now - i, meta: {} });
-  }
-  rows.push({ id: "old", type: "response_done",createdAt: now - 40 * 24 * 60 * 60 * 1000, meta: {} });
+function reloaded(rows) {
   fs.writeFileSync(notifications.NOTIF_FILE, JSON.stringify(rows));
-  var list = store().stateOf();
-  assert.equal(list.length, notifications.MAX_NOTIFICATIONS);
-  assert.ok(!list.some(function (n) { return n.id === "old"; }));
+  return store().stateOf();
+}
+
+var BUDGET = 2000;
+
+// Each row is one variant; a failing row is named by its subtest.
+var NOTIFICATION_ROWS = [
+  { name: "the list stops at the cap and drops the oldest", run: function () {
+    var api = store();
+    var over = notifications.MAX_NOTIFICATIONS + 25;
+    for (var i = 0; i < over; i++) api.notify("update_available", { version: "v" + i });
+    var list = api.stateOf();
+    assert.equal(list.length, notifications.MAX_NOTIFICATIONS);
+    assert.equal(list[0].meta.version, "v" + (over - 1), "newest first");
+    assert.equal(list[list.length - 1].meta.version, "v" + (over - notifications.MAX_NOTIFICATIONS), "oldest dropped");
+    assert.equal(JSON.parse(fs.readFileSync(notifications.NOTIF_FILE, "utf8")).length, notifications.MAX_NOTIFICATIONS);
+  } },
+  { name: "a large value is clipped, a nested object keeps its shape as a marker, an input within budget is untouched", run: function () {
+    var n = notifyInput({ file_path: "/a/b", content: "x".repeat(200000), nested: { big: "y".repeat(50000) }, list: ["z".repeat(9000)] });
+    var input = n.meta.toolInput;
+    assert.equal(input.file_path, "/a/b");
+    assert.ok(input.content.length < 1000);
+    assert.equal(typeof input.nested, "object", "a nested object stays an object");
+    assert.equal(input.nested._truncated, true);
+    assert.equal(typeof input.nested.preview, "string");
+    assert.equal(typeof input.list, "object");
+    assert.ok(JSON.stringify(input).length <= BUDGET);
+    assert.deepEqual(notifyInput({ command: "ls" }).meta.toolInput, { command: "ls" });
+  } },
+  { name: "many short keys are held to the total and marked truncated, quickly", run: function () {
+    var input = {};
+    for (var i = 0; i < 100000; i++) input["key" + i] = "v" + i;
+    var started = Date.now();
+    var out = notifyInput(input).meta.toolInput;
+    assert.ok(Date.now() - started < 2000, "took " + (Date.now() - started) + "ms");
+    assert.ok(JSON.stringify(out).length <= BUDGET, "was " + JSON.stringify(out).length);
+    assert.equal(out._truncated, true);
+    assert.equal(out.key0, "v0", "leading keys kept");
+  } },
+  { name: "a reload truncates a legacy entry's large tool input", run: function () {
+    var list = reloaded([{ id: "legacy", type: "response_done", createdAt: Date.now(), meta: { toolInput: { content: "z".repeat(300000) } } }]);
+    assert.equal(list.length, 1);
+    assert.ok(JSON.stringify(list[0].meta.toolInput).length <= BUDGET);
+    assert.equal(list[0].meta.toolInput._truncated, true);
+  } },
+  { name: "a reload caps the list and drops what is past the age limit", run: function () {
+    var now = Date.now();
+    var rows = [];
+    for (var i = 0; i < notifications.MAX_NOTIFICATIONS + 30; i++) {
+      rows.push({ id: "n" + i, type: "response_done", createdAt: now - i, meta: {} });
+    }
+    rows.push({ id: "old", type: "response_done", createdAt: now - 40 * 24 * 60 * 60 * 1000, meta: {} });
+    var list = reloaded(rows);
+    assert.equal(list.length, notifications.MAX_NOTIFICATIONS);
+    assert.ok(!list.some(function (n) { return n.id === "old"; }));
+  } },
+];
+
+test("notifications are bounded (AC1)", async function (t) {
+  for (var row of NOTIFICATION_ROWS) await t.test(row.name, row.run);
 });
 
 test("skills cache: entry count stays bounded and expired entries are swept (AC2)", function () {
