@@ -22,9 +22,9 @@ var ALLOWLIST = [
     reason: "The avatar colour choices and the default: a user's own pick, saved to their profile and shown to others in the same colour in every theme.",
   },
   {
-    file: "lib/public/modules/mention.js",
+    file: "lib/public/modules/vendor-registry.js",
     keys: ["#cc785c", "#10a37f"],
-    reason: "Vendor brand colours of the two plain mention targets.",
+    reason: "Vendor brand colours of the two shipped agents, seeded for the moment before the registry message carries each agent's own accent colour.",
   },
   {
     file: "lib/public/modules/mention.js",
