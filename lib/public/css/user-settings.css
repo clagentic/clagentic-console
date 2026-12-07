@@ -355,8 +355,7 @@
 
 /* --- Inputs / buttons --- */
 #user-settings .us-text-input,
-#user-settings .settings-select,
-#user-settings #settings-pin-input {
+#user-settings .settings-select {
   width: 100%;
   padding: var(--space-5) var(--space-6);
   border: 1px solid var(--border);
@@ -384,14 +383,12 @@
 }
 
 #user-settings .us-text-input:focus,
-#user-settings .settings-select:focus,
-#user-settings #settings-pin-input:focus {
+#user-settings .settings-select:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-12);
 }
 
-#user-settings .us-text-input::placeholder,
-#user-settings #settings-pin-input::placeholder {
+#user-settings .us-text-input::placeholder {
   color: var(--text-dimmer);
 }
 

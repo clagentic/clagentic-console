@@ -11,8 +11,6 @@ var os = require("os");
 var path = require("path");
 
 var ROOT = path.join(__dirname, "..");
-var config = require("../lib/config");
-
 function read(rel) {
   return fs.readFileSync(path.join(ROOT, rel), "utf8");
 }
@@ -32,10 +30,10 @@ var REMOVED = [
   { name: "server PIN setter", pattern: /onSetPin|set_pin|pinEnabled/ },
 ];
 
-REMOVED.forEach(function (row) {
-  test("no reader or writer of the " + row.name + " remains", function () {
+test("no reader or writer of any removed server-wide setting remains", function () {
+  REMOVED.forEach(function (row) {
     SERVER_WIDE_SOURCES.forEach(function (rel) {
-      assert.doesNotMatch(read(rel), row.pattern, rel + " still carries the " + row.name);
+      assert.doesNotMatch(read(rel), row.pattern, "row '" + row.name + "': " + rel + " still carries it");
     });
   });
 });
@@ -45,18 +43,44 @@ test("Server Settings renders no PIN card", function () {
   assert.doesNotMatch(read("lib/public/modules/server-settings.js"), /settings-pin-|set_pin/);
 });
 
-test("a daemon.json holding removed keys is read without them and saved without them", function () {
+test("a daemon.json holding removed keys is loaded without them and the saved file lacks them", async function () {
   var tmp = fs.mkdtempSync(path.join(os.tmpdir(), "removed-keys-"));
+  var configModulePath = require.resolve("../lib/config");
+  var priorHome = process.env.CLAGENTIC_CONSOLE_HOME;
+  var priorModule = require.cache[configModulePath];
   try {
-    var file = path.join(tmp, "daemon.json");
+    // lib/config.js fixes its data dir when first required, so load a fresh copy under a temp home.
+    process.env.CLAGENTIC_CONSOLE_HOME = tmp;
+    delete require.cache[configModulePath];
+    var cfg = require("../lib/config");
+    cfg.ensureConfigDir();
+    var file = cfg.configPath();
     var legacy = { port: 2633, projects: [], keepAwake: true };
-    config.REMOVED_CONFIG_KEYS.forEach(function (key) { legacy[key] = "stale"; });
+    cfg.REMOVED_CONFIG_KEYS.forEach(function (key) { legacy[key] = "stale"; });
     fs.writeFileSync(file, JSON.stringify(legacy));
-    var loaded = config.dropRemovedConfigKeys(JSON.parse(fs.readFileSync(file, "utf8")));
-    assert.deepEqual(Object.keys(loaded).sort(), ["keepAwake", "port", "projects"]);
-    assert.deepEqual(config.REMOVED_CONFIG_KEYS.sort(),
-      ["autoContinueOnRateLimit", "chatLayout", "themeBrand", "themeMode", "toolPalettes"]);
+
+    var loaded = cfg.loadConfig();
+    cfg.REMOVED_CONFIG_KEYS.forEach(function (key) {
+      assert.equal(key in loaded, false, "loadConfig kept removed key '" + key + "'");
+    });
+
+    cfg.saveConfig(loaded);
+    var written = null;
+    for (var i = 0; i < 100; i++) {
+      written = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (!("themeMode" in written)) break;
+      await new Promise(function (resolve) { setTimeout(resolve, 50); });
+    }
+    cfg.REMOVED_CONFIG_KEYS.forEach(function (key) {
+      assert.equal(key in written, false, "saved daemon.json still holds removed key '" + key + "'");
+    });
+    assert.equal(written.port, 2633);
+    assert.equal(written.keepAwake, true);
   } finally {
+    if (priorHome === undefined) delete process.env.CLAGENTIC_CONSOLE_HOME;
+    else process.env.CLAGENTIC_CONSOLE_HOME = priorHome;
+    if (priorModule) require.cache[configModulePath] = priorModule;
+    else delete require.cache[configModulePath];
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
