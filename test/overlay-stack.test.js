@@ -2166,8 +2166,7 @@ var C3A_SOURCE_ROWS = [
     gone: [/cmd-palette-backdrop|agent-picker-close|cmd-palette-kbd/, /e\.key === "Escape"/, /paletteEl\.classList\.(add|remove)\("hidden"\)/] },
   { name: "server settings", file: "server-settings.js",
     has: [/showOverlay\(\{ kind: "modal", panel: true, el: settingsEl, onEscape: onSettingsEscape, onRemove: onSettingsClosed \}\)/, /if \(!paletteOpen\) return false;\s*closeSettingsPalette\(\);\s*return true;/,
-      // the PIN input spends its Escape, so one key does not also close the panel; a second open clears the first stats timer
-      /pinInput\.addEventListener\("keydown", function \(e\) \{[^}]*?e\.stopPropagation\(\);\s*if \(e\.key === "Enter"\)/,
+      // a second open clears the first stats timer
       /stopStatsTimer\(\);\s*requestStats\(\);\s*statsTimer = setInterval\(requestStats, 5000\);/, /function onSettingsClosed\(\) \{[^}]*stopStatsTimer\(\);/],
     gone: [/overlay-history|pushOverlayState|popOverlayState/, /server-settings-close|closeBtn/, /e\.key === "Escape" && !settingsEl/, /settingsEl\.classList\.(add|remove)\("hidden"\)/] },
   { name: "user settings", file: "user-settings.js",

@@ -569,47 +569,10 @@
   outline: none;
 }
 
-/* --- PIN input --- */
-.settings-pin-input-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-4);
-  margin-top: var(--space-4);
-}
-
-#settings-pin-input {
-  width: 120px;
-  padding: var(--space-3) var(--space-5);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-3);
-  background: var(--bg);
-  color: var(--text);
-  font-family: "Roboto Mono", monospace;
-  font-size: var(--font-size-xl);
-  letter-spacing: 0.15em;
-  text-align: center;
-  outline: none;
-  transition: border-color 0.15s;
-}
-
-#settings-pin-input:focus {
-  border-color: var(--accent);
-}
-
-#settings-pin-input::placeholder {
-  color: var(--text-dimmer);
-  letter-spacing: 0.15em;
-}
-
+/* --- PIN error text (shared with User Settings) --- */
 .settings-pin-error {
   color: var(--error) !important;
   margin-top: var(--space-3);
-}
-
-.settings-pin-btns {
-  display: flex;
-  gap: var(--space-3);
-  flex-shrink: 0;
 }
 
 /* --- Small buttons --- */

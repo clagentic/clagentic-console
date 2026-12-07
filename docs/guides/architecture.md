@@ -67,7 +67,7 @@ graph TB
     P2 --- Sessions2
 ```
 
-The daemon is spawned with `detached: true` and survives CLI exit. Multiple CLI instances share one daemon. IPC commands include `add_project`, `remove_project`, `set_pin`, `set_keep_awake`, `shutdown`, `get_status`, `get_activity_diagnostics`, `get_usage`, `open_session`, `send_session_input`, `end_session`, `list_sessions`, `schedule_input_create`, `schedule_input_list`, `schedule_input_delete`.
+The daemon is spawned with `detached: true` and survives CLI exit. Multiple CLI instances share one daemon. IPC commands include `add_project`, `remove_project`, `set_keep_awake`, `shutdown`, `get_status`, `get_activity_diagnostics`, `get_usage`, `open_session`, `send_session_input`, `end_session`, `list_sessions`, `schedule_input_create`, `schedule_input_list`, `schedule_input_delete`.
 
 ### Supervised start: `clagentic-console daemon`
 
