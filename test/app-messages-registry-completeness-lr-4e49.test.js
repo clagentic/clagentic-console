@@ -125,6 +125,9 @@ var ORIGINAL_CASE_LABELS = [
   // again, and the outcome of choosing an agent's avatar.
   "agent_roster", "agent_roster_changed", "agent_avatar_set_result",
   // A send-now message that fell back to the queue; drops its false mark.
+  // The answers to the image-retention select, the terminal controls and the
+  // loop Re-run button.
+  "set_image_retention_result", "term_error", "loop_rerun_started",
 ];
 
 var REGISTRY_FILES = [
