@@ -179,6 +179,18 @@ function refusedWith(text, resultType) {
   };
 }
 
+// A create_worktree refusal: the ok:false result carries the text and echoes the
+// dirName the client sent (the client correlates replies on it).
+function worktreeRefusedWith(text, dirName) {
+  return function (h) {
+    var r = reply(h, "create_worktree_result");
+    assert.equal(r.ok, false);
+    assert.equal(r.error, text);
+    assert.equal(r.dirName, dirName);
+    untouched(h);
+  };
+}
+
 // --- the table --------------------------------------------------------------
 // h: harness options; user: key of USERS; msg: the message; check(h): assertions.
 
@@ -315,9 +327,11 @@ var ROWS = [
     check: function (h) { assert.equal(reply(h, "lite_unenroll_result").ok, true); assert.deepEqual(liteRuns, [["clagentic-lite", "unenroll", "/srv/projects/proj-a"]]); } },
 
   { name: "create_worktree: a caller without createProject is refused", h: { ownerId: "alice" }, user: "noperm",
-    msg: { type: "create_worktree", branch: "feat/x" }, check: refusedWith(CREATE_REFUSAL, "create_worktree_result") },
+    msg: { type: "create_worktree", branch: "feat/x", dirName: "wt-n" }, check: worktreeRefusedWith(CREATE_REFUSAL, "wt-n") },
   { name: "create_worktree: a createProject holder who does not own the parent is refused", h: { ownerId: "alice" }, user: "mal",
-    msg: { type: "create_worktree", branch: "feat/x" }, check: refusedWith(SETTINGS_REFUSAL) },
+    msg: { type: "create_worktree", branch: "feat/x", dirName: "wt-m" }, check: worktreeRefusedWith(SETTINGS_REFUSAL, "wt-m") },
+  { name: "create_worktree: an invalid branch name echoes the dirName", h: { ownerId: "alice" }, user: "alice",
+    msg: { type: "create_worktree", branch: "bad branch", dirName: "wt-b" }, check: worktreeRefusedWith("Invalid branch name", "wt-b") },
   { name: "create_worktree: the owner creates a worktree", h: { ownerId: "alice" }, user: "alice",
     msg: { type: "create_worktree", branch: "feat/x" },
     check: function (h) { assert.equal(reply(h, "create_worktree_result").ok, true); assert.deepEqual(h.calls.worktree, [["proj-a", "feat/x", "feat-x"]]); } },
@@ -325,15 +339,15 @@ var ROWS = [
     msg: { type: "create_worktree", branch: "feat/x", dirName: "wt-1" },
     check: function (h) { assert.equal(reply(h, "create_worktree_result").ok, true); assert.deepEqual(h.calls.worktree, [["proj-a", "feat/x", "wt-1"]]); } },
   { name: "create_worktree: a dirName with '..' is refused", h: { ownerId: "alice" }, user: "alice",
-    msg: { type: "create_worktree", branch: "feat/x", dirName: "../evil" }, check: refusedWith(DIRNAME_REFUSAL, "create_worktree_result") },
+    msg: { type: "create_worktree", branch: "feat/x", dirName: "../evil" }, check: worktreeRefusedWith(DIRNAME_REFUSAL, "../evil") },
   { name: "create_worktree: a dirName with a path separator is refused", h: { ownerId: "alice" }, user: "adm",
-    msg: { type: "create_worktree", branch: "feat/x", dirName: "a/b" }, check: refusedWith(DIRNAME_REFUSAL, "create_worktree_result") },
+    msg: { type: "create_worktree", branch: "feat/x", dirName: "a/b" }, check: worktreeRefusedWith(DIRNAME_REFUSAL, "a/b") },
   { name: "create_worktree: a dirName with a backslash is refused", h: { ownerId: "alice" }, user: "adm",
-    msg: { type: "create_worktree", branch: "feat/x", dirName: "a\\b" }, check: refusedWith(DIRNAME_REFUSAL, "create_worktree_result") },
+    msg: { type: "create_worktree", branch: "feat/x", dirName: "a\\b" }, check: worktreeRefusedWith(DIRNAME_REFUSAL, "a\\b") },
   { name: "create_worktree: a dirName outside the branch-name class is refused", h: { ownerId: "alice" }, user: "adm",
-    msg: { type: "create_worktree", branch: "feat/x", dirName: "a b;rm" }, check: refusedWith(DIRNAME_REFUSAL, "create_worktree_result") },
+    msg: { type: "create_worktree", branch: "feat/x", dirName: "a b;rm" }, check: worktreeRefusedWith(DIRNAME_REFUSAL, "a b;rm") },
   { name: "create_worktree: a dirName that starts with a dash is refused", h: { ownerId: "alice" }, user: "adm",
-    msg: { type: "create_worktree", branch: "feat/x", dirName: "-x" }, check: refusedWith(DIRNAME_REFUSAL, "create_worktree_result") },
+    msg: { type: "create_worktree", branch: "feat/x", dirName: "-x" }, check: worktreeRefusedWith(DIRNAME_REFUSAL, "-x") },
 
   { name: "schedule_move: a source project the caller cannot reach is refused", h: {}, user: "mal",
     msg: { type: "schedule_move", recordId: "r1", fromSlug: "proj-a", toSlug: "proj-m" }, check: refusedWith(MOVE_REFUSAL, "schedule_move_result") },
