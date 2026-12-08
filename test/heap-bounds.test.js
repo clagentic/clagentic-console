@@ -1,0 +1,258 @@
+"use strict";
+
+// The long-lived structures a weeks-long daemon holds are bounded, the shared
+// message queue drops a push after end(), the worker's abort listeners are
+// once-only, and the best-effort catches in the session and loop modules log
+// instead of swallowing. Each row drives the real module.
+
+var test = require("node:test");
+var assert = require("node:assert/strict");
+var fs = require("fs");
+var os = require("os");
+var path = require("path");
+
+// The banner store persists under the console config directory: keep it off
+// the host's own.
+var HOME = fs.mkdtempSync(path.join(os.tmpdir(), "heap-bounds-"));
+process.env.CLAGENTIC_CONSOLE_HOME = HOME;
+
+var notifications = require("../lib/project-notifications");
+var skills = require("../lib/server-skills");
+var { createMessageQueue } = require("../lib/sdk-message-queue");
+var { logSwallowed } = require("../lib/log-swallowed");
+var { onAbortOnce } = require("../lib/yoke/adapters/abort-listener");
+
+var ROOT = path.join(__dirname, "..");
+
+function store() {
+  var sent = [];
+  var api = notifications.attachNotifications({
+    broadcastAll: function (m) { sent.push(m); },
+  });
+  api.stateOf = function () {
+    var out = null;
+    api.sendConnectionState({}, function (ws, m) { out = m; }, null);
+    return out.notifications;
+  };
+  return api;
+}
+
+function notifyInput(toolInput) {
+  return store().notify("permission_request", { requestId: "r", toolName: "T", toolInput: toolInput });
+}
+
+function reloaded(rows) {
+  fs.writeFileSync(notifications.NOTIF_FILE, JSON.stringify(rows));
+  return store().stateOf();
+}
+
+var BUDGET = 2000;
+
+// Each row is one variant; a failing row is named by its subtest.
+var NOTIFICATION_ROWS = [
+  { name: "the list stops at the cap and drops the oldest", run: function () {
+    var api = store();
+    var over = notifications.MAX_NOTIFICATIONS + 25;
+    for (var i = 0; i < over; i++) api.notify("update_available", { version: "v" + i });
+    var list = api.stateOf();
+    assert.equal(list.length, notifications.MAX_NOTIFICATIONS);
+    assert.equal(list[0].meta.version, "v" + (over - 1), "newest first");
+    assert.equal(list[list.length - 1].meta.version, "v" + (over - notifications.MAX_NOTIFICATIONS), "oldest dropped");
+    assert.equal(JSON.parse(fs.readFileSync(notifications.NOTIF_FILE, "utf8")).length, notifications.MAX_NOTIFICATIONS);
+  } },
+  { name: "a large value is clipped, a nested object keeps its shape as a marker, an input within budget is untouched", run: function () {
+    var n = notifyInput({ file_path: "/a/b", content: "x".repeat(200000), nested: { big: "y".repeat(50000) }, list: ["z".repeat(9000)] });
+    var input = n.meta.toolInput;
+    assert.equal(input.file_path, "/a/b");
+    assert.ok(input.content.length < 1000);
+    assert.equal(typeof input.nested, "object", "a nested object stays an object");
+    assert.equal(input.nested._truncated, true);
+    assert.equal(typeof input.nested.preview, "string");
+    assert.equal(typeof input.list, "object");
+    assert.ok(JSON.stringify(input).length <= BUDGET);
+    assert.deepEqual(notifyInput({ command: "ls" }).meta.toolInput, { command: "ls" });
+  } },
+  { name: "many short keys are held to the total and marked truncated, in one pass", run: function () {
+    var input = {};
+    for (var i = 0; i < 100000; i++) input["key" + i] = "v" + i;
+    // Work is counted, not timed: a pass that re-serialized the whole object
+    // per dropped key would make tens of thousands of calls.
+    var realStringify = JSON.stringify;
+    var calls = 0;
+    var out;
+    try {
+      JSON.stringify = function () { calls++; return realStringify.apply(JSON, arguments); };
+      out = notifyInput(input).meta.toolInput;
+    } finally {
+      JSON.stringify = realStringify;
+    }
+    var kept = Object.keys(out).length;
+    assert.ok(calls <= 2 * (kept + 1) + 10, calls + " stringify calls for " + kept + " kept keys");
+    assert.ok(JSON.stringify(out).length <= BUDGET, "was " + JSON.stringify(out).length);
+    assert.equal(out._truncated, true);
+    assert.equal(out.key0, "v0", "leading keys kept");
+  } },
+  { name: "a reload truncates a legacy entry's large tool input", run: function () {
+    var list = reloaded([{ id: "legacy", type: "response_done", createdAt: Date.now(), meta: { toolInput: { content: "z".repeat(300000) } } }]);
+    assert.equal(list.length, 1);
+    assert.ok(JSON.stringify(list[0].meta.toolInput).length <= BUDGET);
+    assert.equal(list[0].meta.toolInput._truncated, true);
+  } },
+  { name: "a reload caps the list and drops what is past the age limit", run: function () {
+    var now = Date.now();
+    var rows = [];
+    for (var i = 0; i < notifications.MAX_NOTIFICATIONS + 30; i++) {
+      rows.push({ id: "n" + i, type: "response_done", createdAt: now - i, meta: {} });
+    }
+    rows.push({ id: "old", type: "response_done", createdAt: now - 40 * 24 * 60 * 60 * 1000, meta: {} });
+    var list = reloaded(rows);
+    assert.equal(list.length, notifications.MAX_NOTIFICATIONS);
+    assert.ok(!list.some(function (n) { return n.id === "old"; }));
+  } },
+];
+
+test("notifications are bounded (AC1)", async function (t) {
+  for (var row of NOTIFICATION_ROWS) await t.test(row.name, row.run);
+});
+
+test("skills cache: entry count stays bounded and expired entries are swept (AC2)", function () {
+  skills.dropSkillsCache();
+  for (var i = 0; i < skills.SKILLS_CACHE_MAX_ENTRIES * 3; i++) skills.putSkillsCache("search_" + i, "{}");
+  assert.equal(skills.skillsCacheSize(), skills.SKILLS_CACHE_MAX_ENTRIES);
+
+  skills.dropSkillsCache();
+  var realNow = Date.now;
+  try {
+    var t = realNow();
+    Date.now = function () { return t; };
+    skills.putSkillsCache("old_a", "{}");
+    skills.putSkillsCache("old_b", "{}");
+    Date.now = function () { return t + 301000; };
+    skills.putSkillsCache("fresh", "{}");
+  } finally {
+    Date.now = realNow;
+  }
+  assert.equal(skills.skillsCacheSize(), 1, "expired entries do not accumulate");
+});
+
+test("messageUUIDs: capped on record, rewind still resolves an old uuid from disk, eviction clears it (AC3)", function () {
+  var home = fs.mkdtempSync(path.join(os.tmpdir(), "heap-bounds-sessions-"));
+  try {
+    ["../lib/config", "../lib/sessions", "../lib/utils"].forEach(function (m) {
+      delete require.cache[require.resolve(m)];
+    });
+    process.env.CLAGENTIC_CONSOLE_HOME = home;
+    var sm = require("../lib/sessions").createSessionManager({
+      cwd: home, send: function () {}, sendTo: function () {}, sendEach: function () {},
+    });
+    var sess = sm.createSessionRaw({});
+    sess.cliSessionId = "sess-heap-bounds";
+    // Line 0 of a session file is its meta record; the history lines follow.
+    sm.saveSessionFile(sess);
+
+    var total = 2100;
+    for (var i = 0; i < total; i++) {
+      // The processor's own pair: the index entry, then the recorded line.
+      sess.messageUUIDs.push({ uuid: "u" + i, type: "user", historyIndex: i });
+      sm.sendAndRecord(sess, { type: "message_uuid", uuid: "u" + i, messageType: "user" });
+    }
+    assert.ok(sess.messageUUIDs.length <= 2000, "capped, was " + sess.messageUUIDs.length);
+    assert.equal(sess.messageUUIDs[sess.messageUUIDs.length - 1].uuid, "u" + (total - 1), "newest kept");
+    assert.ok(!sess.messageUUIDs.some(function (m) { return m.uuid === "u0"; }), "oldest dropped");
+
+    // Rewind loads the whole history first, so the dropped uuid is found.
+    sm.loadFullSessionHistory(sess);
+    assert.ok(sess.messageUUIDs.some(function (m) { return m.uuid === "u0"; }));
+    assert.equal(sess.messageUUIDs.length, total);
+    sm.retrimHistory(sess);
+    assert.ok(sess.messageUUIDs.length <= 2000, "re-capped after the operation");
+
+    sm.loadSessionHistory(sess);
+    sm.forceEvictToLimit(0);
+    assert.deepEqual(sess.messageUUIDs, [], "eviction clears it");
+  } finally {
+    process.env.CLAGENTIC_CONSOLE_HOME = HOME;
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("message queue: a push after end() is dropped and the worker uses the same module (AC4)", async function () {
+  var q = createMessageQueue();
+  q.push("a");
+  q.end();
+  q.push("b");
+  var seen = [];
+  for await (var m of q) seen.push(m);
+  assert.deepEqual(seen, ["a"]);
+
+  var waiting = createMessageQueue();
+  var pending = waiting[Symbol.asyncIterator]().next();
+  waiting.end();
+  assert.deepEqual(await pending, { value: undefined, done: true });
+
+  var worker = fs.readFileSync(path.join(ROOT, "lib/yoke/adapters/claude-worker.js"), "utf8");
+  assert.match(worker, /require\("\.\.\/\.\.\/sdk-message-queue"\)/);
+  assert.doesNotMatch(worker, /function createMessageQueue\(/);
+  var bridge = fs.readFileSync(path.join(ROOT, "lib/sdk-bridge.js"), "utf8");
+  assert.match(bridge, /require\("\.\/sdk-message-queue"\)/);
+});
+
+test("abort listener: fires once and leaves no listener; resolving removes it (AC5)", function () {
+  var listenerCount = require("node:events").getEventListeners;
+
+  var fired = new AbortController();
+  var calls = 0;
+  onAbortOnce(fired.signal, function () { calls++; });
+  assert.equal(listenerCount(fired.signal, "abort").length, 1);
+  fired.abort();
+  assert.equal(calls, 1);
+  assert.equal(listenerCount(fired.signal, "abort").length, 0, "a fired listener is gone");
+
+  var settled = new AbortController();
+  var removed = onAbortOnce(settled.signal, function () { calls++; });
+  assert.equal(listenerCount(settled.signal, "abort").length, 1);
+  removed();
+  assert.equal(listenerCount(settled.signal, "abort").length, 0, "a resolved request leaves none");
+  settled.abort();
+  assert.equal(calls, 1, "a removed listener never fires");
+
+  // The worker registers all three request kinds through this helper.
+  var worker = fs.readFileSync(path.join(ROOT, "lib/yoke/adapters/claude-worker.js"), "utf8");
+  assert.equal((worker.match(/\.addEventListener\("abort"/g) || []).length, 0);
+  assert.equal((worker.match(/= onAbortOnce\(/g) || []).length, 3);
+});
+
+test("catch sites: none of the named files keeps an empty catch body (AC6)", function () {
+  var files = [
+    "lib/sessions.js", "lib/project.js", "lib/project-loop.js", "lib/project-sessions.js",
+    "lib/project-sessions-agents.js", "lib/memory-limits.js", "lib/drain.js",
+    "lib/yoke/adapters/claude-worker.js",
+  ];
+  files.forEach(function (f) {
+    var src = fs.readFileSync(path.join(ROOT, f), "utf8");
+    var empty = src.match(/catch\s*(\([^)]*\))?\s*\{\s*\}/g) || [];
+    assert.deepEqual(empty, [], f + " has an empty catch");
+    assert.doesNotMatch(src, /\.catch\(function\s*\(\)\s*\{\s*\}\)/, f + " has an empty promise catch");
+  });
+  // The recovery and pressure callbacks keep their control flow and log.
+  var limits = fs.readFileSync(path.join(ROOT, "lib/memory-limits.js"), "utf8");
+  assert.match(limits, /onCrossing\(event\); \} catch \(cbErr\) \{ _logCallbackFailure\(/);
+  assert.match(limits, /onRecovery\(event\); \} catch \(cbErr\) \{ _logCallbackFailure\(/);
+  var drain = fs.readFileSync(path.join(ROOT, "lib/drain.js"), "utf8");
+  assert.match(drain, /pressure_callback_failed/);
+});
+
+test("logSwallowed: records a failure with its scope, skips a missing file only when told (AC6)", function () {
+  var lines = [];
+  var orig = console.error;
+  console.error = function () { lines.push(Array.prototype.join.call(arguments, " ")); };
+  try {
+    logSwallowed("scope", "step", new Error("boom"));
+    var gone = Object.assign(new Error("gone"), { code: "ENOENT" });
+    logSwallowed("scope", "probe", gone, { missingOk: true });
+    logSwallowed("scope", "strict", gone);
+  } finally {
+    console.error = orig;
+  }
+  assert.deepEqual(lines, ["[scope] step failed: boom", "[scope] strict failed: gone"]);
+});
