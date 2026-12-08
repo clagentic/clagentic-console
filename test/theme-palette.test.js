@@ -455,9 +455,12 @@ test("diagrams use Mermaid's base theme so the palette variables apply in Light 
 test("the terminal and diagram colours are rebuilt from the active theme on every change", function () {
   var src = read(path.join(PUBLIC, "modules", "theme.js"));
   assert.match(src, /deriveTerminalTheme\(theme\)/);
-  assert.match(src, /deriveMermaidVars\(theme\)/);
   assert.match(src, /setTerminalTheme\(termTheme\)/);
-  assert.match(src, /updateMermaidTheme\(mermaidVars\)/);
+  // Diagrams: getMermaidThemeVars derives from the active theme, and markdown.js
+  // re-initialises mermaid from it on every theme change.
+  assert.match(src, /function getMermaidThemeVars\(\)\s*\{\s*return deriveMermaidVars\(getCurrentTheme\(\)\)/);
+  var md = read(path.join(PUBLIC, "modules", "markdown.js"));
+  assert.match(md, /onThemeChange\(function \(\) \{ updateMermaidTheme\(getMermaidThemeVars\(\)\); \}\)/);
 });
 
 // ---------------------------------------------------------------------------
