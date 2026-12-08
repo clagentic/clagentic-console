@@ -30,9 +30,9 @@ var ROWS = [
   { type: "set_server_default_codex_websearch", msg: { webSearch: "cached" }, optName: "onSetServerDefaultCodex", stored: function (sm) { return sm._savedDefaultCodexWebSearch; }, value: "cached", writes: ["webSearch", "cached"] },
   { type: "set_keep_awake", msg: { value: true }, optName: "onSetKeepAwake", optReturn: { ok: true, keepAwake: true } },
   { type: "set_image_retention", msg: { days: 7 }, optName: "onSetImageRetention", optReturn: { ok: true, days: 7 } },
-  { type: "set_lite_auto_enroll", msg: { value: true }, optName: "onSetLiteAutoEnroll", optReturn: { ok: true, liteAutoEnroll: true } },
-  { type: "set_mem_available_threshold", msg: { value: 512 }, optName: "onSetMemAvailableThreshold", optReturn: { ok: true, memAvailableMinMB: 512 } },
-  { type: "set_tokens_per_mb_headroom", msg: { value: 100 }, optName: "onSetTokensPerMbHeadroom", optReturn: { ok: true, tokensPerMbHeadroom: 100 } },
+  { type: "set_lite_auto_enroll", msg: { value: true }, optName: "onSetSetting", optReturn: { ok: true, value: true }, writes: ["liteAutoEnroll", true] },
+  { type: "set_mem_available_threshold", msg: { value: 512 }, optName: "onSetSetting", optReturn: { ok: true, value: 512 }, writes: ["memAvailableMinMB", 512] },
+  { type: "set_tokens_per_mb_headroom", msg: { value: 100 }, optName: "onSetSetting", optReturn: { ok: true, value: 100 }, writes: ["tokensPerMbHeadroom", 100] },
 ];
 
 function build(row, multiUser) {
@@ -135,6 +135,53 @@ ROWS.forEach(function (row) {
     if (row.stored) assert.deepEqual(row.stored(t.sm), row.value);
     if (row.writes) assert.deepEqual(t.writes[0], row.writes, "the daemon write carries every sent value");
     assert.ok(t.sent.every(function (m) { return m.type !== "error"; }), "no refusal is sent");
+  });
+});
+
+// The three keyed settings over the WebSocket, against the registry's own
+// validation (the daemon's generic setter adds only the save): a valid value is
+// stored, answered with its result type and announced; an invalid one is refused
+// with the validator's message, answered ok:false, stores nothing and announces
+// nothing. [message type, key, valid value, invalid value, refusal message, result type, announcement type]
+var KEYED_WS_ROWS = [
+  ["set_mem_available_threshold", "memAvailableMinMB", 512, -5, "Value must be a number >= 0", "set_mem_available_threshold_result", "mem_available_threshold_changed"],
+  ["set_tokens_per_mb_headroom", "tokensPerMbHeadroom", 300, 1000, "Value must be 10-500", "set_tokens_per_mb_headroom_result", "tokens_per_mb_headroom_changed"],
+  ["set_lite_auto_enroll", "liteAutoEnroll", true, "yes", "liteAutoEnroll must be true or false.", "set_lite_auto_enroll_result", "daemon_config_changed"],
+];
+
+KEYED_WS_ROWS.forEach(function (row) {
+  test(row[0] + ": a valid value is stored and announced, an invalid one is refused with the validator's message and stores nothing", function () {
+    var registry = require("../lib/settings-registry");
+    var config = {};
+    var saves = 0;
+    var t = build({ type: row[0], msg: {}, optName: null }, true);
+    t.ctx.opts.onSetSetting = function (key, value) {
+      var change = registry.changeKeyedSetting(config, key, value);
+      if (change.ok) saves++;
+      return change;
+    };
+    t.ctx.opts.onGetSetting = function (key) { return registry.findSetting(key).announce(config); };
+    var admin = socket({ id: "a1", role: "admin" });
+
+    t.handlers.handleSessionsMessage(admin, { type: row[0], value: row[3] });
+    assert.equal(saves, 0);
+    assert.deepEqual(config, {}, "nothing is stored");
+    assert.equal(t.sent.length, 1, "only the refusal is sent: no announcement");
+    assert.equal(t.sent[0].type, row[5]);
+    assert.equal(t.sent[0].ok, false);
+    assert.equal(t.sent[0].error, row[4]);
+
+    t.sent.length = 0;
+    t.handlers.handleSessionsMessage(admin, { type: row[0], value: row[2] });
+    assert.equal(saves, 1);
+    assert.equal(config[row[1]], row[2]);
+    assert.equal(t.sent.length, 2);
+    assert.equal(t.sent[0].type, row[5]);
+    assert.equal(t.sent[0].ok, true);
+    assert.equal(t.sent[0][row[1]], row[2]);
+    assert.equal(t.sent[0].error, undefined);
+    assert.equal(t.sent[1].type, row[6]);
+    assert.equal(t.sent[1][row[1]], row[2]);
   });
 });
 

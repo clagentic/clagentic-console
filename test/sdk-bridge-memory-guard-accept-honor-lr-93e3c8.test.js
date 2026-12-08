@@ -3,8 +3,8 @@
  * "saved-but-not-effective" defects on the memory-guard surface.
  *
  * Finding 1 — accept/honor mismatch on memAvailableMinMB:
- *   daemon.js's onSetMemAvailableThreshold (and the CLI IPC path) both
- *   accept and persist 0 as a legitimate "disable this threshold" value,
+ *   the memAvailableMinMB registry entry (the Settings page, the CLI IPC
+ *   path and the settings verb all go through it) accepts and persists 0 as a legitimate "disable this threshold" value,
  *   but the consuming guard in sdk-bridge.js's startQuery previously used a
  *   `> 0` check, so a configured 0 was silently discarded in favor of the
  *   1024 MB default — the operator got a "Saved" acknowledgement for a

@@ -34,9 +34,13 @@ var callbacks = {
     sharedText = envrc;
     return { ok: true };
   },
-  onSetTokensPerMbHeadroom: function (value) {
-    calls.push({ callback: "onSetTokensPerMbHeadroom", args: [value] });
-    return { ok: true, tokensPerMbHeadroom: value };
+  onSetSetting: function (key, value) {
+    calls.push({ callback: "onSetSetting", args: [key, value] });
+    return { ok: true, value: value };
+  },
+  onGetSetting: function (key) {
+    calls.push({ callback: "onGetSetting", args: [key] });
+    return { type: "tokens_per_mb_headroom_changed", tokensPerMbHeadroom: 321 };
   },
 };
 
@@ -90,9 +94,12 @@ test("reading the shared environment over the WebSocket is answered by the daemo
   assert.deepEqual(calls, [{ callback: "onGetSharedEnv", args: [] }]);
 });
 
-test("the tokens-per-MB setting reaches the daemon's callback with the value sent", async function () {
+test("the tokens-per-MB setting reaches the daemon's generic setter with its key and the value sent, and is announced through the generic getter", async function () {
   var headroom = await ask({ type: "set_tokens_per_mb_headroom", value: 321 }, "set_tokens_per_mb_headroom_result");
   assert.equal(headroom.ok, true);
   assert.equal(headroom.tokensPerMbHeadroom, 321);
-  assert.deepEqual(calls, [{ callback: "onSetTokensPerMbHeadroom", args: [321] }]);
+  assert.deepEqual(calls, [
+    { callback: "onSetSetting", args: ["tokensPerMbHeadroom", 321] },
+    { callback: "onGetSetting", args: ["tokensPerMbHeadroom"] },
+  ]);
 });

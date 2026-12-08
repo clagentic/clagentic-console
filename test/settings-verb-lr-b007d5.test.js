@@ -25,6 +25,9 @@ var CLI = path.join(ROOT, "bin", "cli.js");
 var KEY = "promptExpiryMinutes";
 var WIDTH_KEY = "chatWidth";
 var AVATARS_KEY = "sessionListAvatars";
+var MEM_KEY = "memAvailableMinMB";
+var TPM_KEY = "tokensPerMbHeadroom";
+var LITE_KEY = "liteAutoEnroll";
 
 // ---------------------------------------------------------------------------
 // Registry
@@ -65,6 +68,22 @@ var PICK_ROWS = [
   [AVATARS_KEY, "false", false, /true or false/],
   [AVATARS_KEY, 0, false, /true or false/],
   [AVATARS_KEY, undefined, false, /true or false/],
+  [MEM_KEY, 512, true],
+  [MEM_KEY, 0, true],
+  [MEM_KEY, -1, false, /^Value must be a number >= 0$/],
+  [MEM_KEY, 1.5, false, /^Value must be a number >= 0$/],
+  [MEM_KEY, "abc", false, /^Value must be a number >= 0$/],
+  [MEM_KEY, undefined, false, /^Value must be a number >= 0$/],
+  [TPM_KEY, 10, true],
+  [TPM_KEY, 500, true],
+  [TPM_KEY, 5, false, /^Value must be 10-500$/],
+  [TPM_KEY, 501, false, /^Value must be 10-500$/],
+  [TPM_KEY, "300abc", false, /^Value must be 10-500$/],
+  [LITE_KEY, true, true],
+  [LITE_KEY, false, true],
+  [LITE_KEY, "true", false, /true or false/],
+  [LITE_KEY, 1, false, /true or false/],
+  [LITE_KEY, undefined, false, /true or false/],
 ];
 
 test("registry: pick accepts a valid value and refuses the rest with the entry's shared reason", function () {
@@ -90,7 +109,43 @@ test("registry: an unknown key and inherited names are not settings", function (
   assert.equal(registry.findSetting("nope"), null);
   assert.equal(registry.findSetting("constructor"), null);
   assert.equal(registry.findSetting("__proto__"), null);
-  assert.deepEqual(registry.settingKeys(), [KEY, WIDTH_KEY, AVATARS_KEY]);
+  assert.deepEqual(registry.settingKeys(), [KEY, WIDTH_KEY, AVATARS_KEY, MEM_KEY, TPM_KEY, LITE_KEY]);
+});
+
+test("registry: the three keyed settings read the default when unset, store as sent and announce the new state", function () {
+  [
+    [MEM_KEY, 1024, 512, "mem_available_threshold_changed"],
+    [TPM_KEY, 240, 300, "tokens_per_mb_headroom_changed"],
+    [LITE_KEY, false, true, "daemon_config_changed"],
+  ].forEach(function (row) {
+    var entry = registry.findSetting(row[0]);
+    var cfg = {};
+    assert.equal(entry.default, row[1], row[0]);
+    assert.equal(entry.read(cfg), row[1], row[0]);
+    var change = registry.changeKeyedSetting(cfg, row[0], row[2]);
+    assert.deepEqual(change, { ok: true, value: row[2] }, row[0]);
+    assert.equal(cfg[row[0]], row[2], row[0]);
+    var expected = { type: row[3] };
+    expected[row[0]] = row[2];
+    assert.deepEqual(entry.announce(cfg), expected, row[0]);
+  });
+  assert.equal(registry.findSetting(MEM_KEY).isDefault({}), true);
+  assert.equal(registry.findSetting(MEM_KEY).isDefault({ memAvailableMinMB: 1024 }), false);
+});
+
+test("registry: a refused change through the generic path applies nothing and carries the validator's reason and the unchanged value", function () {
+  var cfg = { memAvailableMinMB: 256, tokensPerMbHeadroom: 240, liteAutoEnroll: true };
+  var before = JSON.stringify(cfg);
+  [
+    [MEM_KEY, -5, "Value must be a number >= 0", 256],
+    [TPM_KEY, 1000, "Value must be 10-500", 240],
+    [LITE_KEY, "yes", "liteAutoEnroll must be true or false.", true],
+  ].forEach(function (row) {
+    assert.deepEqual(registry.changeKeyedSetting(cfg, row[0], row[1]), { ok: false, error: row[2], value: row[3] }, row[0]);
+  });
+  assert.equal(JSON.stringify(cfg), before);
+  assert.equal(registry.changeKeyedSetting(cfg, KEY, 10).ok, false, "a key with its own hooks is not served by the generic path");
+  assert.equal(registry.changeKeyedSetting(cfg, "constructor", 1).ok, false);
 });
 
 test("registry: sessionListAvatars defaults on, stores false and removes the key at the default", function () {
@@ -192,6 +247,9 @@ test("handler: an unknown key is unknown-key for get and set; list names the key
     { key: KEY, value: 30, default: 30 },
     { key: WIDTH_KEY, value: "comfortable", default: "comfortable" },
     { key: AVATARS_KEY, value: true, default: true },
+    { key: MEM_KEY, value: 1024, default: 1024 },
+    { key: TPM_KEY, value: 240, default: 240 },
+    { key: LITE_KEY, value: false, default: false },
   ] });
   assert.equal(deps.calls.set.length, 0);
 });
@@ -409,6 +467,9 @@ var CLI_CASES = [
     { key: KEY, value: 10, default: 30 },
     { key: WIDTH_KEY, value: "comfortable", default: "comfortable" },
     { key: AVATARS_KEY, value: true, default: true },
+    { key: MEM_KEY, value: 1024, default: 1024 },
+    { key: TPM_KEY, value: 240, default: 240 },
+    { key: LITE_KEY, value: false, default: false },
   ] }, null],
   [["set", KEY, "abc"], 1, { result: "refused" }, null],
   [["get", "nope"], 1, { result: "unknown-key" }, null],
@@ -421,6 +482,15 @@ var CLI_CASES = [
   [["get", AVATARS_KEY], 0, { ok: true, result: "read", key: AVATARS_KEY, value: false, default: true }, null],
   [["set", AVATARS_KEY, "off"], 1, { result: "refused", value: false }, null],
   [["set", AVATARS_KEY, "true"], 0, {}, function (c) { return !("sessionListAvatars" in c); }],
+  [["set", MEM_KEY, "512"], 0, { ok: true, result: "saved", key: MEM_KEY, value: 512, default: 1024 }, function (c) { return c.memAvailableMinMB === 512; }],
+  [["get", MEM_KEY], 0, { ok: true, result: "read", key: MEM_KEY, value: 512, default: 1024 }, null],
+  [["set", MEM_KEY, "-1"], 1, { result: "refused", reason: "Value must be a number >= 0", value: 512 }, function (c) { return c.memAvailableMinMB === 512; }],
+  [["set", TPM_KEY, "300"], 0, { ok: true, result: "saved", key: TPM_KEY, value: 300, default: 240 }, function (c) { return c.tokensPerMbHeadroom === 300; }],
+  [["get", TPM_KEY], 0, { ok: true, result: "read", key: TPM_KEY, value: 300, default: 240 }, null],
+  [["set", TPM_KEY, "1000"], 1, { result: "refused", reason: "Value must be 10-500", value: 300 }, function (c) { return c.tokensPerMbHeadroom === 300; }],
+  [["set", LITE_KEY, "true"], 0, { ok: true, result: "saved", key: LITE_KEY, value: true, default: false }, function (c) { return c.liteAutoEnroll === true; }],
+  [["get", LITE_KEY], 0, { ok: true, result: "read", key: LITE_KEY, value: true, default: false }, null],
+  [["set", LITE_KEY, "\"true\""], 1, { result: "refused", reason: "liteAutoEnroll must be true or false.", value: true }, function (c) { return c.liteAutoEnroll === true; }],
 ];
 
 test("cli against the daemon: set, get, list, a refused value and an unknown key behave as the table says, and a default clears the key", function () {
