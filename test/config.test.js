@@ -323,6 +323,16 @@ test("real client as an unprivileged uid: EACCES on the daemon socket is reporte
     s.listen(sock, function () { resolve(s); });
   });
   fs.chmodSync(sock, 0o700);
+  // The pre-1.5 socket path (<home>/daemon.sock), denied the same way. The
+  // marker keeps the console-dir migration from touching it.
+  fs.writeFileSync(path.join(consoleDir, ".migrated"), "");
+  var oldSock = path.join(home, "daemon.sock");
+  var oldServer = await new Promise(function (resolve, reject) {
+    var s = net.createServer(function (c) { c.on("error", function () {}); });
+    s.on("error", reject);
+    s.listen(oldSock, function () { resolve(s); });
+  });
+  fs.chmodSync(oldSock, 0o700);
   var env = Object.assign({}, process.env, { CLAGENTIC_CONSOLE_HOME: home, HOME: home });
   delete env.CLAGENTIC_HOME;
   var ROOT_DIR = path.join(__dirname, "..");
@@ -350,7 +360,22 @@ test("real client as an unprivileged uid: EACCES on the daemon socket is reporte
 
     assert.equal(fs.readFileSync(cfgFile, "utf8"), before, "daemon.json must be unchanged");
     assert.ok(fs.existsSync(sock), "socket file must survive");
+
+    // checkOldDaemon keeps the denial distinct, and ensureConfigDir (its
+    // unlinking caller) reports it instead of removing the old socket.
+    var oldProbe = spawnSync(process.execPath, ["-e",
+      "var c = require(process.argv[1]); c.checkOldDaemon().then(function (r) { console.log(JSON.stringify(r)); c.ensureConfigDir(); setTimeout(function () {}, 1500); });",
+      path.join(ROOT_DIR, "lib", "config.js")], {
+      encoding: "utf8", timeout: 20000, cwd: home, env: env, uid: OTHER, gid: OTHER,
+    });
+    var oldResult = JSON.parse(oldProbe.stdout.split("\n")[0]);
+    assert.equal(oldResult.alive, false);
+    assert.match(oldResult.denied, /^daemon socket connect denied \(EACCES\)/);
+    assert.match(oldProbe.stderr, /daemon socket connect denied \(EACCES\).*Old socket not removed/);
+    assert.ok(!/Removed stale|Could not remove/.test(oldProbe.stderr), oldProbe.stderr);
+    assert.ok(fs.existsSync(oldSock), "old socket file must survive");
   } finally {
+    oldServer.close();
     server.close();
     fs.rmSync(home, { recursive: true, force: true });
   }
