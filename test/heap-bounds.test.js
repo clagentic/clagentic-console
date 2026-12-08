@@ -222,6 +222,18 @@ test("abort listener: fires once and leaves no listener; resolving removes it (A
   assert.equal((worker.match(/= onAbortOnce\(/g) || []).length, 3);
 });
 
+test("abort listener: an already-aborted signal runs the handler once and registers nothing", function () {
+  var listenerCount = require("node:events").getEventListeners;
+  var ac = new AbortController();
+  ac.abort();
+  var calls = 0;
+  var removed = onAbortOnce(ac.signal, function () { calls++; });
+  assert.equal(calls, 1, "handler ran synchronously, once");
+  assert.equal(listenerCount(ac.signal, "abort").length, 0, "no listener left on the signal");
+  removed();
+  assert.equal(calls, 1, "the remover is a safe no-op");
+});
+
 test("catch sites: none of the named files keeps an empty catch body (AC6)", function () {
   var files = [
     "lib/sessions.js", "lib/project.js", "lib/project-loop.js", "lib/project-sessions.js",
