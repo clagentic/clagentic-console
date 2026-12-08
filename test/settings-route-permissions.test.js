@@ -35,7 +35,7 @@ function functionBody(src, name) {
 var PROJECT = source("project-settings.js");
 var SERVER = source("server-settings.js");
 var MOBILE = source("sidebar-mobile.js");
-var PROJECTS = source("sidebar-projects.js");
+var PROJECTS = source("sidebar-projects-menus.js");
 
 // [description, check]
 var ROWS = [
