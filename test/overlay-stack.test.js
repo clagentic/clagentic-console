@@ -669,7 +669,7 @@ test("stylesheet: the menu chrome is one rule shared with the cards, from tokens
 // checked for hand placement alone.
 var B1_MODULES = [
   { file: "app-header.js", layer: true }, { file: "sidebar-projects.js", layer: true },
-  { file: "sidebar-projects-menus.js", layer: true }, { file: "sidebar-sessions.js", layer: true }, { file: "terminal.js", layer: true },
+  { file: "sidebar-projects-menus.js", layer: true }, { file: "sidebar-worktree-modal.js", layer: true }, { file: "sidebar-sessions.js", layer: true }, { file: "terminal.js", layer: true },
   { file: "sticky-notes.js", layer: false }, { file: "scheduler.js", layer: true },
   { file: "scheduler-config.js", layer: true }, { file: "app-loop-ui.js", layer: true },
   // B2. `clicks` and `keys` are the document listeners the module may still add:
@@ -1841,7 +1841,7 @@ test("C2 html: every static modal is the shared scrim and dialog, with no scrim,
 // close and Escape handling.
 var C2_SOURCE_ROWS = [
   { name: "admin dialogs", file: "admin.js", has: [/showOverlay\(\{ kind: "modal", content: html, dialogClass: "admin-modal" \}\)/], gone: [/admin-modal-overlay|admin-modal-close|e\.target === modal/] },
-  { name: "worktree modal", file: "sidebar-projects.js", has: [/kind: "modal",\s*id: "wt-modal-container",\s*dialogClass: "wt-modal"/], gone: [/wt-modal-overlay|e\.key === "Escape"\) closeModal/] },
+  { name: "worktree modal", file: "sidebar-worktree-modal.js", has: [/kind: "modal",\s*id: "wt-modal-container",\s*dialogClass: "wt-modal"/], gone: [/wt-modal-overlay|e\.key === "Escape"\) closeModal/] },
   { name: "remove-project-task dialog", file: "app-projects.js", has: [/kind: "modal", dialogClass: "remove-project-task-dialog"/, /Remove project "' \+ escapeHtml\(name \|\| slug\) \+ '"/, /<option value="' \+ escapeHtml\(p\.slug\) \+ '">' \+ escapeHtml\(p\.title \|\| p\.project \|\| p\.slug\) \+ '<\/option>/], gone: [/remove-project-task-backdrop|remove-project-task-modal/, /\+ \(name \|\| slug\) \+|\+ p\.slug \+ '"|\+ \(p\.title \|\| p\.project \|\| p\.slug\) \+/] },
   { name: "add-project modal", file: "app-projects.js", has: [/kind: "modal", el: addProjectModal, onRemove: resetAddProjectModal/], gone: [/\.confirm-backdrop|e\.key === "Escape"\) \{ e\.preventDefault\(\); closeAddProjectModal/] },
   { name: "loop status dialog", file: "app-loop-ui.js", has: [/kind: "modal", id: "loop-status-modal", dialogClass: "loop-status-dialog"/], gone: [/loop-status-backdrop|loop-status-dialog-close/] },
