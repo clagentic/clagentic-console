@@ -268,3 +268,130 @@ test("logSwallowed: records a failure with its scope, skips a missing file only 
   }
   assert.deepEqual(lines, ["[scope] step failed: boom", "[scope] strict failed: gone"]);
 });
+
+// The session list: any number of requests in a tick send one list per client,
+// built once per session. Rows count sends and builds; none times anything.
+function listWorld(multiUser) {
+  var home = fs.mkdtempSync(path.join(os.tmpdir(), "heap-bounds-list-"));
+  ["../lib/config", "../lib/sessions", "../lib/utils"].forEach(function (m) {
+    delete require.cache[require.resolve(m)];
+  });
+  process.env.CLAGENTIC_CONSOLE_HOME = home;
+  var clients = [];
+  var plain = [];
+  var mgrOpts = {
+    cwd: home,
+    send: function (m) { plain.push(m); },
+    sendTo: function (ws, m) { ws.send(JSON.stringify(m)); },
+  };
+  if (multiUser) mgrOpts.sendEach = function (fn) { clients.forEach(function (c) { fn(c); }); };
+  var sm = require("../lib/sessions").createSessionManager(mgrOpts);
+  function client() {
+    var c = { readyState: 1, frames: [], _clagenticActiveSession: null };
+    c.send = function (data) { c.frames.push(JSON.parse(data)); };
+    clients.push(c);
+    return c;
+  }
+  function lists(c) { return c.frames.filter(function (f) { return f.type === "session_list"; }); }
+  function tick() { return new Promise(function (r) { setImmediate(r); }); }
+  return {
+    sm: sm, plain: plain, client: client, lists: lists, tick: tick,
+    done: function () {
+      process.env.CLAGENTIC_CONSOLE_HOME = HOME;
+      fs.rmSync(home, { recursive: true, force: true });
+    },
+  };
+}
+
+var LIST_ROWS = [
+  {
+    name: "a burst of requests sends one list per client holding the last state (AC1)",
+    run: async function (w) {
+      var a = w.client();
+      var b = w.client();
+      var s = w.sm.createSessionRaw({});
+      await w.tick();
+      a.frames.length = 0; b.frames.length = 0;
+      for (var i = 0; i < 6; i++) { s.title = "t" + i; w.sm.broadcastSessionList(); }
+      assert.equal(a.frames.length, 0, "nothing sent inside the tick");
+      await w.tick();
+      [a, b].forEach(function (c) {
+        assert.equal(w.lists(c).length, 1);
+        assert.equal(w.lists(c)[0].sessions.filter(function (e) { return e.id === s.localId; })[0].title, "t5");
+      });
+    },
+  },
+  {
+    name: "without per-client delivery a burst sends one payload (AC1)",
+    plain: true,
+    run: async function (w) {
+      w.sm.createSessionRaw({});
+      await w.tick();
+      w.plain.length = 0;
+      for (var i = 0; i < 4; i++) w.sm.broadcastSessionList();
+      await w.tick();
+      assert.equal(w.plain.filter(function (m) { return m.type === "session_list"; }).length, 1);
+    },
+  },
+  {
+    name: "client-independent fields are built once per session, not once per client; active and unread stay per client (AC2)",
+    run: async function (w) {
+      var a = w.client();
+      var b = w.client();
+      w.sm.createSessionRaw({});
+      w.sm.createSessionRaw({});
+      var built = 0;
+      w.sm.sessions.forEach(function (s) { s.loop = { loopId: "l" + s.localId }; });
+      w.sm.setResolveLoopInfo(function () { built++; return null; });
+      var ids = Array.from(w.sm.sessions.keys());
+      a._clagenticActiveSession = ids[0];
+      b._clagenticActiveSession = ids[1];
+      b._clagenticUnread = {}; b._clagenticUnread[ids[0]] = 3;
+      await w.tick();
+      built = 0; a.frames.length = 0; b.frames.length = 0;
+      w.sm.broadcastSessionList();
+      await w.tick();
+      assert.equal(built, ids.length, "one build per session for two clients");
+      var entry = function (c, id) { return w.lists(c)[0].sessions.filter(function (e) { return e.id === id; })[0]; };
+      assert.equal(entry(a, ids[0]).active, true);
+      assert.equal(entry(b, ids[0]).active, false);
+      assert.equal(entry(b, ids[1]).active, true);
+      assert.equal(entry(a, ids[0]).unread, 0);
+      assert.equal(entry(b, ids[0]).unread, 3);
+    },
+  },
+  {
+    name: "a manager destroyed with a list queued sends nothing (AC4)",
+    run: async function (w) {
+      var a = w.client();
+      await w.tick();
+      a.frames.length = 0;
+      w.sm.broadcastSessionList();
+      w.sm.destroy();
+      await w.tick();
+      assert.equal(a.frames.length, 0);
+    },
+  },
+  {
+    name: "switchSession sends session_switched, then the list, then the history, as before (AC3)",
+    run: async function (w) {
+      var a = w.client();
+      var s = w.sm.createSessionRaw({});
+      a.frames.length = 0;
+      w.sm.switchSession(s.localId, a);
+      var types = a.frames.map(function (f) { return f.type; });
+      var switched = types.indexOf("session_switched");
+      var list = types.indexOf("session_list");
+      assert.ok(switched >= 0 && list > switched, "list follows the switch in the same tick: " + types.join(","));
+      var replay = types.indexOf("history_meta");
+      if (replay >= 0) assert.ok(list < replay, "list precedes the history replay");
+    },
+  },
+];
+
+LIST_ROWS.forEach(function (row) {
+  test("session list: " + row.name, async function () {
+    var w = listWorld(!row.plain);
+    try { await row.run(w); } finally { w.done(); }
+  });
+});
