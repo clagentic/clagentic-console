@@ -463,6 +463,7 @@ test("sidebar-projects.js: folder render sites (header + move-to-folder menu) ro
   var fs = (await import("node:fs")).default;
   var path = (await import("node:path")).default;
   var src = fs.readFileSync(path.resolve("lib/public/modules/sidebar-projects.js"), "utf8");
+  var menusSrc = fs.readFileSync(path.resolve("lib/public/modules/sidebar-projects-menus.js"), "utf8");
 
   assert.ok(
     !src.includes("emojiSpan.textContent = fmeta.icon"),
@@ -474,11 +475,11 @@ test("sidebar-projects.js: folder render sites (header + move-to-folder menu) ro
   );
 
   assert.ok(
-    !src.includes("'<span style=\"margin-right:4px\">' + fmeta2.icon +"),
-    "sidebar-projects.js move-to-folder menu must not raw-interpolate fmeta2.icon"
+    !menusSrc.includes("'<span style=\"margin-right:4px\">' + fmeta2.icon +"),
+    "sidebar-projects-menus.js move-to-folder menu must not raw-interpolate fmeta2.icon"
   );
   assert.ok(
-    src.includes("projectIconHtml(fmeta2.icon)"),
-    "sidebar-projects.js move-to-folder menu routes fmeta2.icon through projectIconHtml"
+    menusSrc.includes("projectIconHtml(fmeta2.icon)"),
+    "sidebar-projects-menus.js move-to-folder menu routes fmeta2.icon through projectIconHtml"
   );
 });
