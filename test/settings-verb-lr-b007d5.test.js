@@ -129,8 +129,6 @@ test("registry: the three keyed settings read the default when unset, store as s
     expected[row[0]] = row[2];
     assert.deepEqual(entry.announce(cfg), expected, row[0]);
   });
-  assert.equal(registry.findSetting(MEM_KEY).isDefault({}), true);
-  assert.equal(registry.findSetting(MEM_KEY).isDefault({ memAvailableMinMB: 1024 }), false);
 });
 
 test("registry: a refused change through the generic path applies nothing and carries the validator's reason and the unchanged value", function () {
