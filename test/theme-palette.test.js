@@ -449,7 +449,9 @@ function contrastRows() {
 test("diagrams use Mermaid's base theme so the palette variables apply in Light as well as Dark", function () {
   var src = read(path.join(PUBLIC, "modules", "markdown.js"));
   assert.ok(!/theme:\s*"dark"/.test(src));
-  assert.equal((src.match(/theme:\s*"base"/g) || []).length, 2);
+  var configured = src.match(/\btheme:\s*"[^"]*"/g) || [];
+  assert.ok(configured.length >= 1, "mermaid is configured with a theme");
+  configured.forEach(function (c) { assert.match(c, /theme:\s*"base"/); });
 });
 
 test("the terminal and diagram colours are rebuilt from the active theme on every change", function () {
