@@ -103,6 +103,13 @@ test("tolerateInUse waits out the daemon's own retry until its listen line", asy
 test("a timeout says the daemon never bound; an exit says it exited; both carry the log", async function () {
   var silent = standIn(["booting"]);
   try {
+    // Start the timeout only once the child has printed, so a slow node start
+    // under host load cannot expire it before the log has content.
+    var deadline = Date.now() + 30000;
+    while (silent.getLog().indexOf("booting") === -1 && Date.now() < deadline) {
+      await new Promise(function (r) { setTimeout(r, 20); });
+    }
+    assert.match(silent.getLog(), /booting/, "premise: the child printed before the timeout starts");
     await assert.rejects(
       waitForDaemonListening(silent.proc, silent.getLog, 500),
       function (err) {
