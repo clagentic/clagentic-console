@@ -183,7 +183,8 @@ Bootstraps UI, initializes store, wires remaining Tier 3 modules. All business l
 | `app-misc.js` | Image/paste/confirm modals, force PIN overlay, PWA install, Chrome extension bridge |
 | `sidebar.js` | Sidebar coordinator: init, open/close, page title, panel switching, collapse/expand, resize handle, dust particles |
 | `sidebar-sessions.js` | Session list rendering, search/filter, loop groups, inline rename, context menus, presence avatars, countdown timers, CLI session picker, unread badges |
-| `sidebar-projects.js` | Project icon strip, context menus, emoji picker, drag-and-drop reorder, worktree modal, project access popover, project rename, project badges |
+| `sidebar-projects.js` | Project icon strip, drag-and-drop reorder, worktree modal, project access popover, project badges |
+| `sidebar-projects-menus.js` | Project, icon and folder context menus, emoji picker, project and folder rename; reads the project list and folder meta through one access object that `sidebar-projects.js` configures |
 | `sidebar-mates.js` | User icon strip, DM picker, user context menus, icon strip tooltips, sidebar presence, DM badges, user state |
 | `sidebar-mobile.js` | Mobile sheet overlays (projects, sessions, mate profile, search, tools, settings), mobile tab bar, drag-to-dismiss, mobile loop groups, mobile session rendering |
 | `scheduler.js` | Scheduler coordinator: init, open/close, calendar views (month/week), detail view, crafting mode, sidebar task list, cron utilities |
