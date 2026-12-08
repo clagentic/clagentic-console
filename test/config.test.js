@@ -252,6 +252,110 @@ LIVENESS_ROWS.forEach(function (row) {
   });
 });
 
+// A denied connect (EPERM, EACCES) is its own state: not stale, not clearable,
+// not "unresponsive". Rows for the other errnos show the mapping did not move.
+var { classifyConnectError } = require("../lib/ipc");
+
+[
+  { code: "EPERM", state: "denied" },
+  { code: "EACCES", state: "denied" },
+  { code: "ENOENT", state: "absent" },
+  { code: "ECONNREFUSED", state: "refused" },
+  { code: "ETIMEDOUT", state: "error" },
+  { code: null, state: "error" },
+].forEach(function (row) {
+  test("classifyConnectError: " + row.code + " is " + row.state, function () {
+    assert.equal(classifyConnectError(row.code), row.state);
+  });
+});
+
+[true, false].forEach(function (pidVisible) {
+  test("a denied socket is not stale and classifies as denied, " + (pidVisible ? "visible" : "unseen") + " pid", function () {
+    assert.equal(config.isStaleDaemonState(pidVisible, "denied"), false);
+    assert.equal(config.classifyDaemonState(pidVisible, "denied"), "denied");
+  });
+});
+
+test("shouldClearConfigForState: denied keeps the config", function () {
+  assert.equal(config.shouldClearConfigForState("denied"), false);
+});
+
+test("daemonDeniedReason names the errno and the denial, never 'no running daemon'", function () {
+  var reason = config.daemonDeniedReason("EPERM");
+  assert.match(reason, /^daemon socket connect denied \(EPERM\)/);
+  assert.ok(!/no running daemon/.test(reason));
+});
+
+test("requestDaemon: a denied probe reports the denied reason, not 'no running daemon'", async function () {
+  var res = await requestDaemon({ cmd: "list_sessions" }, {
+    isDaemonAlive: function () { return Promise.resolve({ alive: false, denied: config.daemonDeniedReason("EPERM") }); },
+    sendIPC: function () { throw new Error("must not send"); },
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.result, "error");
+  assert.match(res.reason, /^daemon socket connect denied \(EPERM\)/);
+});
+
+// The real client against a real denied socket: a 0700 socket owned by root,
+// reached by a process running as another uid, fails in the kernel with EACCES.
+// Both bin/cli.js entries must say so, exit non-zero, and leave daemon.json and
+// the socket file as they were. Skipped unless the runner is root and can run
+// this node binary as another uid.
+test("real client as an unprivileged uid: EACCES on the daemon socket is reported as denied and nothing is cleared", async function (t) {
+  if (process.platform === "win32" || typeof process.getuid !== "function" || process.getuid() !== 0) {
+    t.skip("needs root to run the client as another uid");
+    return;
+  }
+  var OTHER = 65534;
+  var home = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-denied-"));
+  var consoleDir = path.join(home, "console");
+  fs.mkdirSync(consoleDir, { recursive: true });
+  fs.chmodSync(home, 0o755);
+  fs.chmodSync(consoleDir, 0o755);
+  var cfgFile = path.join(consoleDir, "daemon.json");
+  fs.writeFileSync(cfgFile, JSON.stringify({ pid: DEAD_PID, projects: [] }));
+  fs.chmodSync(cfgFile, 0o644);
+  var before = fs.readFileSync(cfgFile, "utf8");
+  var sock = path.join(consoleDir, "daemon.sock");
+  var server = await new Promise(function (resolve, reject) {
+    var s = net.createServer(function (c) { c.on("error", function () {}); });
+    s.on("error", reject);
+    s.listen(sock, function () { resolve(s); });
+  });
+  fs.chmodSync(sock, 0o700);
+  var env = Object.assign({}, process.env, { CLAGENTIC_CONSOLE_HOME: home, HOME: home });
+  delete env.CLAGENTIC_HOME;
+  var ROOT_DIR = path.join(__dirname, "..");
+  function runAs(args) {
+    return spawnSync(process.execPath, [path.join(ROOT_DIR, "bin", "cli.js")].concat(args), {
+      encoding: "utf8", timeout: 20000, cwd: home, env: env, uid: OTHER, gid: OTHER,
+    });
+  }
+  try {
+    var probe = spawnSync(process.execPath, ["-e", "0"], { uid: OTHER, gid: OTHER, cwd: home });
+    if (probe.error || probe.status !== 0) {
+      t.skip("the host cannot run this node binary as another uid: " + (probe.error ? probe.error.message : "exit " + probe.status));
+      return;
+    }
+    var verb = runAs(["list-sessions"]);
+    assert.equal(verb.status, 1, verb.stderr);
+    var out = JSON.parse(verb.stdout);
+    assert.equal(out.ok, false);
+    assert.match(out.reason, /^daemon socket connect denied \(EACCES\)/);
+
+    var main = runAs(["--skip-update", "--headless"]);
+    assert.equal(main.status, 1, main.stderr);
+    assert.match(main.stderr, /daemon socket connect denied \(EACCES\)/);
+    assert.match(main.stderr, /Not starting a new daemon/);
+
+    assert.equal(fs.readFileSync(cfgFile, "utf8"), before, "daemon.json must be unchanged");
+    assert.ok(fs.existsSync(sock), "socket file must survive");
+  } finally {
+    server.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("requestDaemon: reaches an answering daemon whose pid this process cannot see", async function () {
   if (process.platform === "win32") return;
   var before = seedConfig(DEAD_PID);
