@@ -272,7 +272,13 @@ function procStatus(pid) {
   return { pid: pid, ppid: field("PPid"), state: field("State"), sigCgt: field("SigCgt") };
 }
 
-// Live (not zombie) processes that carry the harness token and run the stand-in.
+var SDK_SESSION_FLAG = "--input-format"; // how the fixture tells an SDK session from a probe
+
+// Live (not zombie) SDK-session processes that carry the harness token and run
+// the stand-in. The daemon's vendor updater also runs CLAUDE_CODE_PATH, as
+// --version and update probes, with the daemon's environment; a probe that is
+// still starting matches the path and the token but is not a claude child of a
+// session, so only an argument vector holding the session flag counts.
 function standInPids(d, standIn) {
   var out = [];
   fs.readdirSync("/proc").forEach(function (name) {
@@ -281,11 +287,23 @@ function standInPids(d, standIn) {
     var cmdline;
     try { cmdline = fs.readFileSync("/proc/" + pid + "/cmdline", "utf8"); } catch (e) { return; }
     if (cmdline.indexOf(standIn.path) === -1) return;
+    if (cmdline.split("\0").indexOf(SDK_SESSION_FLAG) === -1) return;
     if (!verifyOwnedPid(pid, d.token).ok) return;
     var st = procStatus(pid);
     if (st && st.state.charAt(0) !== "Z") out.push(pid);
   });
   return out;
+}
+
+// What a failed child assertion prints: each matched pid with its command line,
+// so a stray match can be told from a session child without a daemon log.
+function describePids(pids) {
+  if (pids.length === 0) return "no matching process";
+  return pids.map(function (pid) {
+    var cmdline;
+    try { cmdline = fs.readFileSync("/proc/" + pid + "/cmdline", "utf8").split("\0").join(" ").trim(); } catch (e) { cmdline = "(gone: " + e.code + ")"; }
+    return "pid " + pid + ": " + cmdline;
+  }).join("\n");
 }
 
 async function waitForStandIn(d, standIn) {
@@ -314,8 +332,10 @@ async function openWithWarmupChild(d, standIn) {
 async function assertChildGone(d, standIn, exitedAt) {
   var deadline = exitedAt + CHILD_GONE_BOUND_MS;
   var goneAfterMs = null;
+  var deadlinePids = [];
   for (;;) {
-    if (standInPids(d, standIn).length === 0) { goneAfterMs = Date.now() - exitedAt; break; }
+    deadlinePids = standInPids(d, standIn);
+    if (deadlinePids.length === 0) { goneAfterMs = Date.now() - exitedAt; break; }
     if (Date.now() >= deadline) break;
     await new Promise(function (r) { setTimeout(r, CHILD_POLL_MS); });
   }
@@ -334,7 +354,8 @@ async function assertChildGone(d, standIn, exitedAt) {
         " State=" + st.state + " SigCgt=0x" + st.sigCgt + " SIGTERM-caught=" + caught);
     });
   }
-  assert.fail("a claude child outlived the daemon by more than " + CHILD_GONE_BOUND_MS + " ms; later samples:\n" + rows.join("\n"));
+  assert.fail("a claude child outlived the daemon by more than " + CHILD_GONE_BOUND_MS + " ms; later samples:\n" + rows.join("\n") +
+    "\nmatched at the deadline:\n" + describePids(deadlinePids));
 }
 
 // One case: boot, run `drive`, then expect the daemon to exit with `expected`
@@ -443,9 +464,43 @@ entryCase("IPC shutdown with no connection (control) leaves no claude child", EX
   var at = Date.now();
   var resp = await sendIPCCommand(d.sock, { cmd: "shutdown" });
   assert.equal(resp.ok, true);
-  assert.deepEqual(standInPids(d, standIn), [], "no connection, so no warmup child");
+  var matched = standInPids(d, standIn);
+  assert.deepEqual(matched, [], "no connection, so no warmup child; matched:\n" + describePids(matched));
   return at;
 }, WITH_STAND_IN);
+
+// The matcher itself, against two live processes that carry the stand-in path
+// and the harness token: one started as the vendor updater starts it (a probe,
+// no session flag) and one as the SDK does. The real stand-in exits at once for
+// a probe, too fast to sample, so a node process holds each command line open;
+// "--" keeps node from reading the probe's --version as its own option.
+test("stand-in matcher counts an SDK session and not a version probe", { timeout: 30000, skip: HAVE_PROC ? false : "needs /proc" }, async function () {
+  var standIn = makeStandIn();
+  var d = { token: newHarnessToken() };
+  var env = Object.assign({}, process.env);
+  env[TOKEN_ENV] = d.token;
+  var hold = "setTimeout(function () {}, 30000)";
+  var probe = spawn(process.execPath, ["-e", hold, "--", standIn.path, "--version"], { env: env, stdio: "ignore" });
+  var session = spawn(process.execPath, ["-e", hold, "--", standIn.path, SDK_SESSION_FLAG, "stream-json"], { env: env, stdio: "ignore" });
+  try {
+    var end = Date.now() + 10000;
+    while (Date.now() < end && standInPids(d, standIn).indexOf(session.pid) === -1) {
+      await new Promise(function (r) { setTimeout(r, 50); });
+    }
+    // The probe is sampled while it is provably alive and carries the token.
+    assert.equal(fs.existsSync("/proc/" + probe.pid), true, "the probe is still running at the sample");
+    assert.equal(verifyOwnedPid(probe.pid, d.token).ok, true, "the probe carries the token, so only the flag keeps it out");
+    var matched = standInPids(d, standIn);
+    assert.deepEqual(matched, [session.pid], "only the SDK session is counted");
+    var text = describePids([probe.pid, session.pid]);
+    assert.match(text, new RegExp("pid " + probe.pid + ": .*" + standIn.path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + " --version"));
+    assert.match(text, new RegExp("pid " + session.pid + ": .* " + SDK_SESSION_FLAG + " stream-json"));
+  } finally {
+    signalPid(probe.pid, "SIGKILL");
+    signalPid(session.pid, "SIGKILL");
+    standIn.remove();
+  }
+});
 
 // "Restart to apply update" is a two-step, confirm-gated offer: a request
 // without a token never restarts, and with no newer build installed there is
