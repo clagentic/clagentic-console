@@ -19,12 +19,22 @@ function copyTree(src, dest) {
   fs.cpSync(src, dest, { recursive: true, dereference: false });
 }
 
-function linkDependencies(nodeModules) {
-  var repoModules = path.join(REPO_ROOT, "node_modules");
+function linkDependencies(nodeModules, repoModules) {
+  repoModules = repoModules || path.join(REPO_ROOT, "node_modules");
   fs.mkdirSync(nodeModules, { recursive: true });
   fs.readdirSync(repoModules).forEach(function (name) {
     if (name === NATIVE_SCOPE || name === ".bin") return;
-    fs.symlinkSync(path.join(repoModules, name), path.join(nodeModules, name));
+    var link = path.join(nodeModules, name);
+    fs.symlinkSync(path.join(repoModules, name), link);
+    // symlinkSync accepts a dangling target, and a concurrent npm ci can remove
+    // it at any moment before this check; verify the created link resolves so a
+    // changed node_modules is named here, not as a daemon's "Cannot find module".
+    try {
+      fs.statSync(link);
+    } catch (err) {
+      if (err.code !== "ENOENT") throw err;
+      throw new Error("install fixture: dependency '" + name + "' does not resolve in " + repoModules + "; node_modules changed during the run (concurrent npm ci?)");
+    }
   });
   copyTree(path.join(repoModules, NATIVE_SCOPE), path.join(nodeModules, NATIVE_SCOPE));
 }
@@ -88,4 +98,4 @@ function makeInstall(sha) {
   return install;
 }
 
-module.exports = { makeInstall };
+module.exports = { makeInstall, linkDependencies };
