@@ -26,7 +26,7 @@ if (_isDev || process.argv.includes("--debug")) {
   console.clear = function() {};
 }
 
-var { loadConfig, socketPath, daemonStateAsync, shouldClearConfigForState, checkOldDaemon, clearStaleConfig, loadClayrc } = require("../lib/config");
+var { loadConfig, socketPath, daemonProbeAsync, daemonDeniedReason, shouldClearConfigForState, checkOldDaemon, clearStaleConfig, loadClayrc } = require("../lib/config");
 var { sendIPCCommand } = require("../lib/ipc");
 
 var { forkDaemon, devMode, setDaemonWatcherOpts } = require("../lib/cli/daemon-launch");
@@ -363,8 +363,13 @@ var currentVersion = require("../package.json").version;
 
 // A socket that times out or errors is unknown, not dead: do not clear the
 // config and do not fork a second daemon over it.
-function exitDaemonNotAnswering() {
-  console.error("Clagentic: Console daemon is not answering on its socket. Config left unchanged; not starting a new daemon. Check the process or run clagentic-console --shutdown.");
+// probe is { state, code } from daemonProbeAsync; a denied connect names itself.
+function exitDaemonNotAnswering(probe) {
+  if (probe.state === "denied") {
+    console.error("Clagentic: Console " + daemonDeniedReason(probe.code) + " Not starting a new daemon.");
+  } else {
+    console.error("Clagentic: Console daemon is not answering on its socket. Config left unchanged; not starting a new daemon. Check the process or run clagentic-console --shutdown.");
+  }
   process.exit(1);
 }
 
@@ -379,9 +384,10 @@ function exitDaemonNotAnswering() {
   // Dev mode — foreground daemon with file watching
   if (_isDev) {
     var devConfig = loadConfig();
-    var devState = await daemonStateAsync(devConfig);
+    var devProbe = await daemonProbeAsync(devConfig);
+    var devState = devProbe.state;
     var devAlive = devState === "alive";
-    if (devState === "unresponsive") exitDaemonNotAnswering();
+    if (devState === "unresponsive" || devState === "denied") exitDaemonNotAnswering(devProbe);
     if (devAlive) {
       console.log("\x1b[38;2;0;183;133m[dev]\x1b[0m Shutting down existing daemon...");
       await sendIPCCommand(socketPath(), { cmd: "shutdown" });
@@ -407,9 +413,10 @@ function exitDaemonNotAnswering() {
   }
 
   var config = loadConfig();
-  var daemonState = await daemonStateAsync(config);
+  var daemonProbe = await daemonProbeAsync(config);
+  var daemonState = daemonProbe.state;
   var alive = daemonState === "alive";
-  if (daemonState === "unresponsive") exitDaemonNotAnswering();
+  if (daemonState === "unresponsive" || daemonState === "denied") exitDaemonNotAnswering(daemonProbe);
 
   if (!alive && config && config.pid) {
     // Clear only when the socket refused or was absent; a daemon that is merely

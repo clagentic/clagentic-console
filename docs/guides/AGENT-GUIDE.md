@@ -13,7 +13,7 @@ Agents are first-class users of Clagentic: Console. A script, a CI job or an AI 
 
 This guide is the canonical reference for these verbs. [architecture.md](./architecture.md) describes how they are built; where the two ever differ, fix the difference in the same change. Writers who cannot run the CLI can use the file drop, covered in [EXTERNAL-TRIGGERS.md](./EXTERNAL-TRIGGERS.md) and not repeated here.
 
-Every verb talks to the running daemon over its Unix socket (`~/.clagentic/console/daemon.sock`, mode 0700), so the caller must be the daemon's own OS user and the daemon must be running. Each verb prints its result as JSON on stdout. Without a running daemon the result is `{ "ok": false, "result": "error", "reason": "no running daemon" }`.
+Every verb talks to the running daemon over its Unix socket (`~/.clagentic/console/daemon.sock`, mode 0700), so the caller must be the daemon's own OS user and the daemon must be running. Each verb prints its result as JSON on stdout. Without a running daemon the result is `{ "ok": false, "result": "error", "reason": "no running daemon" }`. When the daemon may be running but the caller is not permitted to connect to its socket (the connect fails with EPERM or EACCES, for example from a sandboxed shell), the `reason` instead begins `daemon socket connect denied (<errno>)`; nothing is cleared or restarted.
 
 Every verb, and each `schedule-input` subcommand, answers `-h` and `--help` with its usage on stdout and exit 0. The exact call shape of each verb is on one page, [AGENT-CALL-SHAPES.md](./AGENT-CALL-SHAPES.md): each is one literal command, so an agent never needs a pipe, a filter or a shell variable to use them.
 
