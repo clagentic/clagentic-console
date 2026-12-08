@@ -200,6 +200,20 @@ test("a deletion edit chosen as the compare before side renders its old text as 
   assert.ok(texts.indexOf("gone line") !== -1, "the deleted line is a removal, not fused into the first kept line");
 });
 
+test("compare: the before side of a rename commit is fetched under the file's name at the parent", async function () {
+  var renamed = { source: "git", hash: "d".repeat(40), parent: "e".repeat(40), path: "new.txt", parentPath: "old.txt", timestamp: 3, author: "t", message: "rename" };
+  var hist = await openFileWithHistory("new.txt", "now\n", [renamed, GIT_ROOT]);
+  clickEntry(0);
+  clickEntry(1);
+  clickButton("file-history-compare-btn");
+  var asks = sent.filter(function (m) { return m.type === "fs_file_at"; });
+  assert.deepEqual([asks[0].hash, asks[0].path], [renamed.parent, "old.txt"]);
+
+  hist.handleFileAt({ hash: renamed.parent, path: "old.txt", content: "old name\n" });
+  hist.handleFileAt({ hash: GIT_ROOT.hash, path: "new.txt", content: "after\n" });
+  assert.deepEqual(rowTexts("diff-row-change"), ["1|old name|1|after"]);
+});
+
 test("an fs_file_at reply for file A never fills file B's request at the same commit", async function () {
   var hist = await openFileWithHistory("b.txt", "now\n", [GIT_A, GIT_ROOT]);
   clickEntry(0);
