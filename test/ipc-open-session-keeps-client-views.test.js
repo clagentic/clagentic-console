@@ -74,7 +74,10 @@ function lastSessionList(client) {
   return lists.length ? lists[lists.length - 1] : null;
 }
 
-test("IPC open_session leaves both clients on their session, with no switch or replay, and lists the new one", function () {
+// The session list goes out once at the end of the tick that changed it.
+function nextTick() { return new Promise(function (r) { setImmediate(r); }); }
+
+test("IPC open_session leaves both clients on their session, with no switch or replay, and lists the new one", async function () {
   var world = makeWorld();
   try {
     var clients = twoClientsOnFirst(world);
@@ -86,6 +89,7 @@ test("IPC open_session leaves both clients on their session, with no switch or r
     });
     var r = input.openSession({ projectSlug: "p", prompt: "go" });
     assert.equal(r.result, "opened");
+    await nextTick();
     var newId = Number(r.consoleSessionId);
     assert.notEqual(newId, world.first.localId);
     clients.forEach(function (c) {
@@ -123,11 +127,12 @@ test("createSession with no ws and no option still switches every client (loop c
   } finally { world.cleanup(); }
 });
 
-test("createSession with activate:false lists the session and changes no client binding or active id", function () {
+test("createSession with activate:false lists the session and changes no client binding or active id", async function () {
   var world = makeWorld();
   try {
     var clients = twoClientsOnFirst(world);
     var s = world.sm.createSession({ activate: false });
+    await nextTick();
     assert.ok(world.sm.sessions.has(s.localId));
     assert.equal(world.sm.activeSessionId, world.first.localId);
     clients.forEach(function (c) {
