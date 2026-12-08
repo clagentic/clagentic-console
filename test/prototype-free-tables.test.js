@@ -25,7 +25,7 @@ var TABLES = {
   "lib/public/modules/app-cursors.js": ["remoteCursors", "userColorMap", "remoteSelections"],
   "lib/public/modules/sticky-notes.js": ["updateTimers", "textTimers"],
   "lib/public/modules/team-panel.js": ["_memberStatuses", "_memberActivities"],
-  "lib/public/modules/app-messages.js": ["handlers"],
+  "lib/public/modules/message-registry.js": ["handlers"],
 };
 
 function plainLiteral(name) {
