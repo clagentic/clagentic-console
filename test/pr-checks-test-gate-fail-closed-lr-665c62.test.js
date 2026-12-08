@@ -19,15 +19,9 @@
 // runner would execute for each value, not an approximation of it.
 //
 // WHAT THIS FILE DOES NOT PROVE: it never models GitHub's job SCHEDULING
-// layer, only the shell script's behavior once invoked, plus a textual
-// assertion on the job's `if:`. Observed in production, under
-// pull_request_target `test` is skipped by its own `if:` and GitHub still
-// schedules `test-gate` with needs.test.result == 'skipped', so the gate
-// failed on every such run. The `if:` therefore excludes
-// pull_request_target; the "skipped" case below remains valid for any
-// other event where `test` is dispatched but skipped. A head that only has
-// a pull_request_target run is still untested; closing that requires branch
-// protection requiring the `test` check by name (operator action).
+// layer, only the shell script's behavior once invoked, plus textual
+// assertions on the workflow. The workflow has no pull_request_target
+// trigger (it produced a startup_failure suite on every PR), asserted below.
 
 var test = require("node:test");
 var assert = require("node:assert");
@@ -66,17 +60,18 @@ test("test-gate job needs the test job and runs on always()", function () {
   assert.match(gate, /if:\s*always\(\)/);
 });
 
-test("test-gate is excluded on pull_request_target, where test is skipped and the gate would fail", function () {
-  var gate = jobBody("test-gate");
-  assert.match(
-    gate,
-    /\n\s+if:\s*always\(\)\s*&&\s*github\.event_name != 'pull_request_target'\s*\n/
-  );
-});
-
-test("test job stays excluded from pull_request_target (safety property, must not regress)", function () {
-  var testJob = jobBody("test");
-  assert.match(testJob, /if:\s*github\.event_name != 'pull_request_target'/);
+test("workflow triggers are pull_request and push only; pull_request_target is never referenced", function () {
+  var onMatch = /^on:\n((?: {2}.*\n|\n)+)/m.exec(yml);
+  assert.ok(onMatch, "expected to find the on: block in pr-checks.yml");
+  var triggers = onMatch[1].match(/^ {2}(\w+):/gm).map(function (line) {
+    return line.trim().replace(/:$/, "");
+  });
+  assert.deepStrictEqual(triggers, ["pull_request", "push"]);
+  // Comments may explain the removal; no executable line may reference it.
+  var code = yml.split("\n").filter(function (line) {
+    return !/^\s*#/.test(line);
+  }).join("\n");
+  assert.doesNotMatch(code, /pull_request_target/);
 });
 
 test("test-gate job stays a pure metadata assertion: no checkout, no npm install", function () {

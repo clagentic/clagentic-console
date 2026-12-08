@@ -11,9 +11,8 @@ merge:
     - reviewer
     - security
 
-  # pr-checks.yml runs `test` on pull_request and, for the same head, can also
-  # produce a skipped `test` under pull_request_target. Naming the check makes
-  # a skipped run fail the gate ("has no successful run") and an absent one
-  # fail it too; any successful attempt satisfies the name.
+  # pr-checks.yml runs `test` on pull_request and push only. Naming the check
+  # makes a skipped run fail the gate ("has no successful run") and an absent
+  # one fail it too; any successful attempt satisfies the name.
   required_ci_checks:
     - test
