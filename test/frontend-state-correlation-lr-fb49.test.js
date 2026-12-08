@@ -25,6 +25,7 @@ var FILEBROWSER_JS = readMod("lib/public/modules/filebrowser.js");
 var FILEBROWSER_HISTORY_JS = readMod("lib/public/modules/filebrowser-history.js");
 var SIDEBAR_PROJECTS_JS = readMod("lib/public/modules/sidebar-projects.js");
 var SIDEBAR_PROJECTS_DND_JS = readMod("lib/public/modules/sidebar-projects-dnd.js");
+var SIDEBAR_WORKTREE_MODAL_JS = readMod("lib/public/modules/sidebar-worktree-modal.js");
 var SIDEBAR_SESSIONS_JS = readMod("lib/public/modules/sidebar-sessions.js");
 var SCHEDULER_JS = readMod("lib/public/modules/scheduler.js");
 var PROJECT_SESSIONS_JS = readMod("lib/project-sessions-projects.js");
@@ -189,10 +190,10 @@ test("sidebar-projects.js: toast strings added for access-control failures never
 // G — sidebar-projects: worktree modal handler leak + stale switchProject
 // ---------------------------------------------------------------------------
 
-test("sidebar-projects.js: showWorktreeModal guards getWs(), removes the listener on close, and times out", function () {
-  var idx = SIDEBAR_PROJECTS_JS.indexOf("function showWorktreeModal");
+test("sidebar-worktree-modal.js: showWorktreeModal guards getWs(), removes the listener on close, and times out", function () {
+  var idx = SIDEBAR_WORKTREE_MODAL_JS.indexOf("function showWorktreeModal");
   assert.ok(idx !== -1);
-  var block = SIDEBAR_PROJECTS_JS.slice(idx, idx + 6000);
+  var block = SIDEBAR_WORKTREE_MODAL_JS.slice(idx, idx + 6000);
 
   assert.match(block, /function clearPendingCreate\(\)/, "expected a clearPendingCreate helper to tear down the listener + timeout");
   assert.match(block, /ws\.removeEventListener\("message",\s*pendingCreate\.handler\)/, "clearPendingCreate must remove the previous message listener");
