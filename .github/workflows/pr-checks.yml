@@ -7,8 +7,8 @@ name: PR Checks
 # startup_failure check suite on every PR.
 #
 # `test` runs `npm ci && npm test`, which includes esm-import-check.test.js,
-# boot-smoke and the app-boot ESM graph load; NAOMI's merge requirements name
-# this workflow as the CI gate. Keep `checks` free of `npm install`: it only
+# boot-smoke and the app-boot ESM graph load; the merge gate's CI requirement
+# names this workflow as the CI gate. Keep `checks` free of `npm install`: it only
 # needs the standard library (`node --check` parses without executing, and
 # scripts/check-client-imports.js is a pure-stdlib reader).
 on:
