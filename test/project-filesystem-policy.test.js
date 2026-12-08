@@ -220,6 +220,44 @@ test("single-user mode, no user: project env, files, search, watch, history, dif
   assert.equal(send(owner, rig, { type: "fs_file_at", path: "src/a.txt", hash: HASH }).last.content, "one\ntwo\n");
 });
 
+test("each git history entry carries its first parent hash, empty for a root commit", function () {
+  var rig = build();
+  var gitEntries = send(fakeSocket(null), rig, { type: "fs_file_history", path: "src/a.txt" }).last.entries
+    .filter(function (e) { return e.source === "git"; });
+  var firstHash = git(["rev-list", "--max-parents=0", "HEAD"]).trim();
+  assert.deepEqual(
+    gitEntries.map(function (e) { return [e.hash, e.parent]; }),
+    [[HASH, firstHash], [firstHash, ""]]
+  );
+});
+
+test("across a rename, history entries carry the name the file had at the commit and at its parent", function () {
+  var rig = build();
+  var owner = fakeSocket(null);
+  // A directory of its own: the other tests list and search src/.
+  fs.mkdirSync(path.join(REPO, "ren"), { recursive: true });
+  fs.writeFileSync(path.join(REPO, "ren", "r.txt"), "old name\n");
+  git(["add", "ren/r.txt"]);
+  git(["commit", "-q", "-m", "add r"]);
+  git(["mv", "ren/r.txt", "ren/r2.txt"]);
+  git(["commit", "-q", "-m", "rename r"]);
+  fs.appendFileSync(path.join(REPO, "ren", "r2.txt"), "edited\n");
+  git(["commit", "-q", "-am", "edit r2"]);
+
+  var byMessage = {};
+  send(owner, rig, { type: "fs_file_history", path: "ren/r2.txt" }).last.entries
+    .filter(function (e) { return e.source === "git"; })
+    .forEach(function (e) { byMessage[e.message] = e; });
+
+  assert.deepEqual([byMessage["edit r2"].path, byMessage["edit r2"].parentPath], ["ren/r2.txt", "ren/r2.txt"]);
+  assert.deepEqual([byMessage["rename r"].path, byMessage["rename r"].parentPath], ["ren/r2.txt", "ren/r.txt"]);
+  assert.deepEqual([byMessage["add r"].path, byMessage["add r"].parentPath], ["ren/r.txt", "ren/r.txt"]);
+
+  var rename = byMessage["rename r"];
+  var before = send(owner, rig, { type: "fs_file_at", path: rename.parentPath, hash: rename.parent }).last;
+  assert.equal(before.content, "old name\n", "the rename commit's before side is the file under its old name");
+});
+
 test("multi-user mode, no user: every file, settings and git message is refused and nothing throws", function () {
   var rig = build({ multiUser: true });
   var stranger = fakeSocket(null);

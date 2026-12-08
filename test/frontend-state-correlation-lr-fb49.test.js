@@ -108,8 +108,8 @@ test("filebrowser.js: pendingFileAt carries the requested hash and handleFileAt 
   assert.ok(declIdx !== -1);
 
   var setterIdx = FILEBROWSER_HISTORY_JS.indexOf("pendingFileAt = {");
-  assert.ok(setterIdx !== -1, "resolveEntryContent must set pendingFileAt as an object carrying the requested hash");
-  assert.match(FILEBROWSER_HISTORY_JS.slice(setterIdx, setterIdx + 150), /hash:\s*entry\.hash/);
+  assert.ok(setterIdx !== -1, "resolveFileAtCommit must set pendingFileAt as an object carrying the requested hash");
+  assert.match(FILEBROWSER_HISTORY_JS.slice(setterIdx, setterIdx + 150), /hash:\s*hash/);
 
   var handlerIdx = FILEBROWSER_HISTORY_JS.indexOf("export function handleFileAt");
   assert.ok(handlerIdx !== -1);
