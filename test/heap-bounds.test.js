@@ -72,12 +72,22 @@ var NOTIFICATION_ROWS = [
     assert.ok(JSON.stringify(input).length <= BUDGET);
     assert.deepEqual(notifyInput({ command: "ls" }).meta.toolInput, { command: "ls" });
   } },
-  { name: "many short keys are held to the total and marked truncated, quickly", run: function () {
+  { name: "many short keys are held to the total and marked truncated, in one pass", run: function () {
     var input = {};
     for (var i = 0; i < 100000; i++) input["key" + i] = "v" + i;
-    var started = Date.now();
-    var out = notifyInput(input).meta.toolInput;
-    assert.ok(Date.now() - started < 2000, "took " + (Date.now() - started) + "ms");
+    // Work is counted, not timed: a pass that re-serialized the whole object
+    // per dropped key would make tens of thousands of calls.
+    var realStringify = JSON.stringify;
+    var calls = 0;
+    var out;
+    try {
+      JSON.stringify = function () { calls++; return realStringify.apply(JSON, arguments); };
+      out = notifyInput(input).meta.toolInput;
+    } finally {
+      JSON.stringify = realStringify;
+    }
+    var kept = Object.keys(out).length;
+    assert.ok(calls <= 2 * (kept + 1) + 10, calls + " stringify calls for " + kept + " kept keys");
     assert.ok(JSON.stringify(out).length <= BUDGET, "was " + JSON.stringify(out).length);
     assert.equal(out._truncated, true);
     assert.equal(out.key0, "v0", "leading keys kept");
