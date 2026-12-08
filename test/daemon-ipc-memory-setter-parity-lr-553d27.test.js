@@ -232,23 +232,22 @@ test("lr-553d27: set_tokens_per_mb_headroom accepts in-range numbers and clean n
 });
 
 // ---------------------------------------------------------------------------
-// Source-parity check, supplementary to the behavioral tests above: both the
-// raw IPC cases and the WS/web handlers must call the SAME shared validators
-// so the two contracts cannot silently diverge again.
+// Parity: the raw IPC cases and the WS/web handlers reach the SAME registry
+// entries, which call the shared validators, so the contracts cannot diverge.
 // ---------------------------------------------------------------------------
 
-test("lib/daemon.js: raw IPC cases and WS/web handlers all call the shared memory-setting-validate.js functions", function () {
+test("the registry entries for the two memory keys validate with the shared memory-setting-validate.js functions", function () {
+  var registry = require("../lib/settings-registry");
+  var validate = require("../lib/memory-setting-validate");
+  assert.deepEqual(registry.findSetting("memAvailableMinMB").pick(-5), { ok: false, reason: validate.validateMemAvailableThresholdMB(-5).error });
+  assert.deepEqual(registry.findSetting("tokensPerMbHeadroom").pick(1000), { ok: false, reason: validate.validateTokensPerMbHeadroom(1000).error });
+});
+
+test("lib/daemon.js: the raw IPC cases hold no save logic of their own and route through the generic setter", function () {
   var daemonSrc = fs.readFileSync(DAEMON_SCRIPT, "utf8");
-  assert.match(daemonSrc, /require\(["']\.\/memory-setting-validate["']\)/);
-
-  function body(marker, endMarker) {
-    var start = daemonSrc.indexOf(marker);
-    assert.ok(start !== -1, "expected " + marker + " in lib/daemon.js");
-    return daemonSrc.slice(start, daemonSrc.indexOf(endMarker, start + 1));
-  }
-
-  assert.match(body('case "set_mem_available_threshold"', "case "), /validateMemAvailableThresholdMB\(/);
-  assert.match(body('case "set_tokens_per_mb_headroom"', "case "), /validateTokensPerMbHeadroom\(/);
-  assert.match(body("onSetMemAvailableThreshold: function", "\n  },"), /validateMemAvailableThresholdMB\(/);
-  assert.match(body("onSetTokensPerMbHeadroom: function", "\n  },"), /validateTokensPerMbHeadroom\(/);
+  var start = daemonSrc.indexOf('case "set_mem_available_threshold"');
+  assert.ok(start !== -1, "expected the raw IPC case in lib/daemon.js");
+  var body = daemonSrc.slice(start, daemonSrc.indexOf('case "enable_recovery"', start));
+  assert.match(body, /serverHooks\.onSetSetting\(/);
+  assert.doesNotMatch(body, /saveConfig|validate/);
 });
