@@ -220,6 +220,17 @@ test("single-user mode, no user: project env, files, search, watch, history, dif
   assert.equal(send(owner, rig, { type: "fs_file_at", path: "src/a.txt", hash: HASH }).last.content, "one\ntwo\n");
 });
 
+test("each git history entry carries its first parent hash, empty for a root commit", function () {
+  var rig = build();
+  var gitEntries = send(fakeSocket(null), rig, { type: "fs_file_history", path: "src/a.txt" }).last.entries
+    .filter(function (e) { return e.source === "git"; });
+  var firstHash = git(["rev-list", "--max-parents=0", "HEAD"]).trim();
+  assert.deepEqual(
+    gitEntries.map(function (e) { return [e.hash, e.parent]; }),
+    [[HASH, firstHash], [firstHash, ""]]
+  );
+});
+
 test("multi-user mode, no user: every file, settings and git message is refused and nothing throws", function () {
   var rig = build({ multiUser: true });
   var stranger = fakeSocket(null);
