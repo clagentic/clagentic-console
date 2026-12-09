@@ -77,7 +77,7 @@ test("a forged automation entry naming no known automation is attributed as unre
 
 // The scheduled firing over the real session-input, with a fake session
 // manager and sdk: what the chat records and what the query is told.
-function makeFire() {
+function makeFire(settings) {
   var calls = [];
   var session = { localId: 3, cliSessionId: "vendor-3", history: [], isProcessing: false };
   var live = [];
@@ -90,12 +90,15 @@ function makeFire() {
       sendToSession: function (s, obj) { live.push(obj); },
       broadcastSessionList: function () {},
     },
-    sdk: { startQuery: function (s, text, images, user, initiator) { calls.push({ text: text, initiator: initiator }); } },
+    sdk: { startQuery: function (s, text, images, user, initiator, id, lead, peer) { calls.push({ text: text, initiator: initiator, peer: peer }); } },
     onProcessingChanged: function () {},
     getLinuxUserForSession: function () { return null; },
     ensureProjectAccessForSession: function () { return null; },
   };
-  var input = createSessionInput({ getProject: function (slug) { return slug === "p" ? project : null; } });
+  var input = createSessionInput({
+    getProject: function (slug) { return slug === "p" ? project : null; },
+    getPermissionSettings: settings ? function () { return settings; } : undefined,
+  });
   var fire = function (s, scheduled, initiator) {
     return input.fireScheduled({ projectSlug: "p", sessionId: s.cliSessionId, prompt: scheduled.text, note: scheduled.note, initiator: initiator });
   };
@@ -117,6 +120,15 @@ function makeFire() {
     assert.equal(shown.operator, false);
     assert.equal(shown.name, "Scheduled message");
     assert.equal(shown.label, (initiator === INITIATORS.SCHEDULED ? "scheduled" : "scheduled · sent now") + " · job-hunter daily");
+  });
+});
+
+[INITIATORS.SCHEDULED, INITIATORS.SCHEDULED_NOW].forEach(function (initiator) {
+  test("a " + initiator + " turn names no peer even when the trigger turn origin setting is peer", function () {
+    var w = makeFire({ triggerTurnOrigin: "peer" });
+    w.fire(w.session, { text: "run the job", note: "daily" }, initiator);
+    assert.equal(w.calls[0].initiator, initiator);
+    assert.equal(w.calls[0].peer, undefined);
   });
 });
 
