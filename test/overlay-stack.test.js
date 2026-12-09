@@ -669,7 +669,7 @@ test("stylesheet: the menu chrome is one rule shared with the cards, from tokens
 // checked for hand placement alone.
 var B1_MODULES = [
   { file: "app-header.js", layer: true }, { file: "sidebar-projects.js", layer: true },
-  { file: "sidebar-projects-menus.js", layer: true }, { file: "sidebar-worktree-modal.js", layer: true }, { file: "sidebar-sessions.js", layer: true }, { file: "terminal.js", layer: true },
+  { file: "sidebar-projects-menus.js", layer: true }, { file: "sidebar-worktree-modal.js", layer: true }, { file: "sidebar-project-access.js", layer: true }, { file: "sidebar-sessions.js", layer: true }, { file: "terminal.js", layer: true },
   { file: "sticky-notes.js", layer: false }, { file: "scheduler.js", layer: true },
   { file: "scheduler-config.js", layer: true }, { file: "app-loop-ui.js", layer: true },
   // B2. `clicks` and `keys` are the document listeners the module may still add:
@@ -1481,8 +1481,8 @@ var PHONE_ACTION_ROWS = [
     file: "sidebar-projects-menus.js",
     has: [/if \(canManageProjectAccess\(slug\)\) \{/],
     gone: [] },
-  { name: "AC2 the access gate is exported once, by the project module",
-    file: "sidebar-projects.js",
+  { name: "AC2 the access gate is exported once, by the project access module",
+    file: "sidebar-project-access.js",
     has: [/export function canManageProjectAccess\(slug\)/],
     gone: [/var isProjectOwner = store\.get\('myUserId'\) && store\.get\('currentProjectOwnerId'\) && store\.get\('myUserId'\) === store\.get\('currentProjectOwnerId'\);\s*\n\s*var isAdmin[^\n]*\n\s*if \(isProjectOwner/] },
   { name: "AC3 Set Icon opens the picker at the visible control and saves through it",
