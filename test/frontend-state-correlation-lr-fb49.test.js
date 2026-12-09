@@ -26,6 +26,7 @@ var FILEBROWSER_HISTORY_JS = readMod("lib/public/modules/filebrowser-history.js"
 var SIDEBAR_PROJECTS_JS = readMod("lib/public/modules/sidebar-projects.js");
 var SIDEBAR_PROJECTS_DND_JS = readMod("lib/public/modules/sidebar-projects-dnd.js");
 var SIDEBAR_WORKTREE_MODAL_JS = readMod("lib/public/modules/sidebar-worktree-modal.js");
+var SIDEBAR_PROJECT_ACCESS_JS = readMod("lib/public/modules/sidebar-project-access.js");
 var SIDEBAR_SESSIONS_JS = readMod("lib/public/modules/sidebar-sessions.js");
 var SCHEDULER_JS = readMod("lib/public/modules/scheduler.js");
 var PROJECT_SESSIONS_JS = readMod("lib/project-sessions-projects.js");
@@ -156,13 +157,13 @@ test("sidebar-projects.js: the drop handler's local folder-name variable is no l
 });
 
 // ---------------------------------------------------------------------------
-// D — sidebar-projects: access-control PUTs need ok-check + rollback + toast
+// D — sidebar-project-access: access-control PUTs need ok-check + rollback + toast
 // ---------------------------------------------------------------------------
 
-test("sidebar-projects.js: visibility PUT checks res.ok and rolls back + toasts on failure", function () {
-  var idx = SIDEBAR_PROJECTS_JS.indexOf("/visibility\", {");
+test("sidebar-project-access.js: visibility PUT checks res.ok and rolls back + toasts on failure", function () {
+  var idx = SIDEBAR_PROJECT_ACCESS_JS.indexOf("/visibility\", {");
   assert.ok(idx !== -1);
-  var block = SIDEBAR_PROJECTS_JS.slice(idx, idx + 900);
+  var block = SIDEBAR_PROJECT_ACCESS_JS.slice(idx, idx + 900);
 
   assert.match(block, /if\s*\(!res\.ok\)\s*throw new Error/, "visibility PUT must check res.ok");
   assert.match(block, /\.catch\(function\s*\(\)\s*\{/, "visibility PUT must have a .catch rollback handler");
@@ -170,20 +171,20 @@ test("sidebar-projects.js: visibility PUT checks res.ok and rolls back + toasts 
   assert.match(block, /showToast\(/, "failed visibility PUT must surface a toast");
 });
 
-test("sidebar-projects.js: allowed-users PUT checks res.ok and reverts the checkbox + toasts on failure", function () {
-  var idx = SIDEBAR_PROJECTS_JS.indexOf("/users\", {");
+test("sidebar-project-access.js: allowed-users PUT checks res.ok and reverts the checkbox + toasts on failure", function () {
+  var idx = SIDEBAR_PROJECT_ACCESS_JS.indexOf("/users\", {");
   assert.ok(idx !== -1);
-  var block = SIDEBAR_PROJECTS_JS.slice(idx, idx + 500);
+  var block = SIDEBAR_PROJECT_ACCESS_JS.slice(idx, idx + 500);
 
   assert.match(block, /if\s*\(!res\.ok\)\s*throw new Error/, "allowed-users PUT must check res.ok");
   assert.match(block, /thisCb\.checked\s*=\s*wasChecked;/, "failed allowed-users PUT must revert the checkbox");
   assert.match(block, /showToast\(/, "failed allowed-users PUT must surface a toast");
 });
 
-test("sidebar-projects.js: toast strings added for access-control failures never use bare 'clagentic'", function () {
-  var idx = SIDEBAR_PROJECTS_JS.indexOf("Failed to update project visibility");
+test("sidebar-project-access.js: toast strings added for access-control failures never use bare 'clagentic'", function () {
+  var idx = SIDEBAR_PROJECT_ACCESS_JS.indexOf("Failed to update project visibility");
   assert.ok(idx !== -1);
-  assert.doesNotMatch(SIDEBAR_PROJECTS_JS.slice(idx - 5, idx + 200), /[^-_/@]clagentic(?!-console)/i);
+  assert.doesNotMatch(SIDEBAR_PROJECT_ACCESS_JS.slice(idx - 5, idx + 200), /[^-_/@]clagentic(?!-console)/i);
 });
 
 // ---------------------------------------------------------------------------
