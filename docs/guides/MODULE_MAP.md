@@ -190,6 +190,7 @@ Bootstraps UI, initializes store, wires remaining Tier 3 modules. All business l
 | `sidebar-mates.js` | User icon strip, DM picker, user context menus, icon strip tooltips, sidebar presence, DM badges, user state |
 | `sidebar-mobile.js` | Mobile sheet overlays (projects, sessions, mate profile, search, tools, settings), mobile tab bar, drag-to-dismiss, mobile loop groups, mobile session rendering |
 | `tools-diff.js` | Tool-result diff helpers: the Edit and patch diff widgets (unified/split toggle), diff detection, language and image lookup by file path, line-numbered content parsing; imported by `tools.js`, imports nothing from it |
+| `subagents.js` | Sub-agent (Task tool) log: live activity log, progress line, Stop button, final status; reads the tool map, scroll helper and socket through one configure call from `tools.js`, imports nothing from it, and `app-messages.js` imports it directly |
 | `scheduler.js` | Scheduler coordinator: init, open/close, calendar views (month/week), detail view, crafting mode, sidebar task list, cron utilities |
 | `scheduler-config.js` | Schedule create/edit modal, delete dialog, cron builder, recurrence/interval UI, calendar date picker, preview events |
 | `scheduler-history.js` | Run history rendering, schedule event message handlers (registry updates, run started/finished, loop scheduled) |
