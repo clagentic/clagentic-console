@@ -662,7 +662,7 @@ Exit codes: `0` when the request was acted on (scheduled, listed, deleted), `1` 
 
 ## settings
 
-`settings` reads and changes server-wide settings by key, so an agent needs no browser. Six keys today:
+`settings` reads and changes server-wide settings by key, so an agent needs no browser. Seven keys today:
 
 - `promptExpiryMinutes`: how many minutes an unanswered operator prompt waits before it expires (a whole number from 0, meaning no expiry, up to 35791; default 30). A value applies to the next prompt opened; a prompt already open keeps its deadline.
 - `chatWidth`: the conversation width a person gets until they choose their own in Appearance, one of `compact` (640 px), `comfortable` (820 px, the default), `wide` (1040 px) or `full` (the whole pane). A person's own choice always wins; the width applies above 768 px and a phone is always full width. A value applies the next time a page loads.
@@ -670,6 +670,7 @@ Exit codes: `0` when the request was acted on (scheduled, listed, deleted), `1` 
 - `memAvailableMinMB`: the free-memory floor in MB below which a new query is held (a whole number from 0, where 0 turns the gate off; default 1024).
 - `tokensPerMbHeadroom`: the context tokens counted per MB of cgroup headroom (a whole number from 10 to 500; default 240).
 - `liteAutoEnroll`: whether a project added to the server is enrolled in Clagentic: Lite when Lite is installed (`true` or `false`; default `false`).
+- `triggerTurnOrigin`: the origin the Claude runtime is told for turns from `open-session`, `send-input` and trigger files (`scheduled-trigger`, the default, or `peer`). It changes no permission. See [PERMISSION-SETTINGS.md](./PERMISSION-SETTINGS.md).
 
 ```bash
 clagentic-console settings get <key>

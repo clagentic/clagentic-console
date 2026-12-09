@@ -29,7 +29,7 @@ The console never adds or removes what an agent may do: an agent brings its own 
 | Origin of turns sent by the CLI or a trigger | Server settings, Security | Scheduled trigger | An admin. In single-user mode, the authenticated connection. |
 | Apply to running sessions | The default-mode picker in Server settings and Project settings | Off, for each change | Whoever may change that default. |
 
-The first, third and fifth rows are stored with the other server settings in `daemon.json` as `autoApproveReadOnly`, `openedSessionMode` and `triggerTurnOrigin`. A value equal to its default is not written. They are read at the moment they apply, so a change needs no restart.
+The first, third and fifth rows are stored with the other server settings in `daemon.json` as `autoApproveReadOnly`, `openedSessionMode` and `triggerTurnOrigin`. A value equal to its default is not written. They are read at the moment they apply, so a change needs no restart. `triggerTurnOrigin` can also be set from the command line with `clagentic-console settings set triggerTurnOrigin <scheduled-trigger|peer>`; the value is checked against the same two choices and connected pages are told the new settings.
 
 ## Auto-approve read-only tools
 

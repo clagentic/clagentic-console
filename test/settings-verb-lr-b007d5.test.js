@@ -18,6 +18,7 @@ var registry = require("../lib/settings-registry");
 var { handleSettingsCommand } = require("../lib/settings-ipc");
 var { parseSettingsArgs, parseValue } = require("../lib/cli/settings-subcommands");
 var promptExpirySettings = require("../lib/prompt-expiry-settings");
+var { settingsMessage, readPermissionSettings } = require("../lib/permission-settings");
 
 var ROOT = path.resolve(__dirname, "..");
 var DAEMON_SCRIPT = path.join(ROOT, "lib", "daemon.js");
@@ -28,6 +29,7 @@ var AVATARS_KEY = "sessionListAvatars";
 var MEM_KEY = "memAvailableMinMB";
 var TPM_KEY = "tokensPerMbHeadroom";
 var LITE_KEY = "liteAutoEnroll";
+var ORIGIN_KEY = "triggerTurnOrigin";
 
 // ---------------------------------------------------------------------------
 // Registry
@@ -84,6 +86,11 @@ var PICK_ROWS = [
   [LITE_KEY, "true", false, /true or false/],
   [LITE_KEY, 1, false, /true or false/],
   [LITE_KEY, undefined, false, /true or false/],
+  [ORIGIN_KEY, "scheduled-trigger", true],
+  [ORIGIN_KEY, "peer", true],
+  [ORIGIN_KEY, "Peer", false, /scheduled-trigger, peer/],
+  [ORIGIN_KEY, "", false, /scheduled-trigger, peer/],
+  [ORIGIN_KEY, undefined, false, /scheduled-trigger, peer/],
 ];
 
 test("registry: pick accepts a valid value and refuses the rest with the entry's shared reason", function () {
@@ -109,7 +116,19 @@ test("registry: an unknown key and inherited names are not settings", function (
   assert.equal(registry.findSetting("nope"), null);
   assert.equal(registry.findSetting("constructor"), null);
   assert.equal(registry.findSetting("__proto__"), null);
-  assert.deepEqual(registry.settingKeys(), [KEY, WIDTH_KEY, AVATARS_KEY, MEM_KEY, TPM_KEY, LITE_KEY]);
+  assert.deepEqual(registry.settingKeys(), [KEY, WIDTH_KEY, AVATARS_KEY, MEM_KEY, TPM_KEY, LITE_KEY, ORIGIN_KEY]);
+});
+
+test("registry: triggerTurnOrigin announces the permission settings message and removes the key at the default", function () {
+  var entry = registry.findSetting(ORIGIN_KEY);
+  var cfg = {};
+  assert.deepEqual(registry.changeKeyedSetting(cfg, ORIGIN_KEY, "peer"), { ok: true, value: "peer" });
+  assert.equal(cfg.triggerTurnOrigin, "peer");
+  assert.deepEqual(entry.announce(cfg), settingsMessage(readPermissionSettings(cfg)));
+  assert.equal(entry.announce(cfg).triggerTurnOrigin, "peer");
+  registry.changeKeyedSetting(cfg, ORIGIN_KEY, "scheduled-trigger");
+  assert.equal("triggerTurnOrigin" in cfg, false);
+  assert.deepEqual(entry.announce(cfg), settingsMessage(readPermissionSettings(cfg)));
 });
 
 test("registry: the three keyed settings read the default when unset, store as sent and announce the new state", function () {
@@ -248,6 +267,7 @@ test("handler: an unknown key is unknown-key for get and set; list names the key
     { key: MEM_KEY, value: 1024, default: 1024 },
     { key: TPM_KEY, value: 240, default: 240 },
     { key: LITE_KEY, value: false, default: false },
+    { key: ORIGIN_KEY, value: "scheduled-trigger", default: "scheduled-trigger" },
   ] });
   assert.equal(deps.calls.set.length, 0);
 });
@@ -468,6 +488,7 @@ var CLI_CASES = [
     { key: MEM_KEY, value: 1024, default: 1024 },
     { key: TPM_KEY, value: 240, default: 240 },
     { key: LITE_KEY, value: false, default: false },
+    { key: ORIGIN_KEY, value: "scheduled-trigger", default: "scheduled-trigger" },
   ] }, null],
   [["set", KEY, "abc"], 1, { result: "refused" }, null],
   [["get", "nope"], 1, { result: "unknown-key" }, null],
@@ -489,6 +510,10 @@ var CLI_CASES = [
   [["set", LITE_KEY, "true"], 0, { ok: true, result: "saved", key: LITE_KEY, value: true, default: false }, function (c) { return c.liteAutoEnroll === true; }],
   [["get", LITE_KEY], 0, { ok: true, result: "read", key: LITE_KEY, value: true, default: false }, null],
   [["set", LITE_KEY, "\"true\""], 1, { result: "refused", reason: "liteAutoEnroll must be true or false.", value: true }, function (c) { return c.liteAutoEnroll === true; }],
+  [["set", ORIGIN_KEY, "peer"], 0, { ok: true, result: "saved", key: ORIGIN_KEY, value: "peer", default: "scheduled-trigger" }, function (c) { return c.triggerTurnOrigin === "peer"; }],
+  [["get", ORIGIN_KEY], 0, { ok: true, result: "read", key: ORIGIN_KEY, value: "peer", default: "scheduled-trigger" }, null],
+  [["set", ORIGIN_KEY, "carrier-pigeon"], 1, { result: "refused", reason: "triggerTurnOrigin must be one of: scheduled-trigger, peer.", value: "peer" }, function (c) { return c.triggerTurnOrigin === "peer"; }],
+  [["set", ORIGIN_KEY, "scheduled-trigger"], 0, { ok: true, result: "saved", key: ORIGIN_KEY, value: "scheduled-trigger" }, function (c) { return !("triggerTurnOrigin" in c); }],
 ];
 
 test("cli against the daemon: set, get, list, a refused value and an unknown key behave as the table says, and a default clears the key", function () {
