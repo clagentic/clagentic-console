@@ -10,6 +10,7 @@ The console never adds or removes what an agent may do: an agent brings its own 
 - [Auto-approve read-only tools](#auto-approve-read-only-tools)
 - [Approve tools automatically during this loop](#approve-tools-automatically-during-this-loop)
 - [Mode for sessions opened by the CLI or a trigger](#mode-for-sessions-opened-by-the-cli-or-a-trigger)
+- [Origin of turns sent by the CLI or a trigger](#origin-of-turns-sent-by-the-cli-or-a-trigger)
 - [A session keeps its own mode](#a-session-keeps-its-own-mode)
 - [Changing a default mode](#changing-a-default-mode)
 - [What an "Allow for session" answer covers](#what-an-allow-for-session-answer-covers)
@@ -25,9 +26,10 @@ The console never adds or removes what an agent may do: an agent brings its own 
 | Approve tools automatically during this loop | Each loop and scheduled task (the loop preview, the task's settings, the schedule form) | On | Anyone who can edit the loop or schedule. |
 | Mode for sessions opened by the CLI or a trigger | Server settings, Security | Accept edits | An admin. In single-user mode, the authenticated connection. |
 | `--permission-mode` on `open-session` | The CLI and the daemon IPC request | Not given: the setting above applies | The caller of that one `open-session`. |
+| Origin of turns sent by the CLI or a trigger | Server settings, Security | Scheduled trigger | An admin. In single-user mode, the authenticated connection. |
 | Apply to running sessions | The default-mode picker in Server settings and Project settings | Off, for each change | Whoever may change that default. |
 
-The first, third and fourth rows are stored with the other server settings in `daemon.json` as `autoApproveReadOnly` and `openedSessionMode`. A value equal to its default is not written. They are read at the moment they apply, so a change needs no restart.
+The first, third and fifth rows are stored with the other server settings in `daemon.json` as `autoApproveReadOnly`, `openedSessionMode` and `triggerTurnOrigin`. A value equal to its default is not written. They are read at the moment they apply, so a change needs no restart.
 
 ## Auto-approve read-only tools
 
@@ -81,6 +83,17 @@ clagentic-console open-session --project my-project --agent <agent> \
 ```
 
 An admin changes the server setting in Server settings, Security. The session keeps the mode it opened in (see below); changing the setting does not move sessions already open.
+
+## Origin of turns sent by the CLI or a trigger
+
+Every turn the console delivers to a Claude session names where it came from. For a turn from `clagentic-console open-session`, `clagentic-console send-input` or a trigger file, the console tells Claude one of two things:
+
+- **Scheduled trigger (the default).** The turn is marked as a scheduled trigger, as before this setting existed.
+- **Peer (under evaluation).** The turn is marked as sent by a peer: the name given with `--from` (else `clagentic-console`) and, when the request carried one, the sender's session id from `--from-session`. The mark never says the sender is a person typing.
+
+Why it exists: on Claude Code 2.1.340 a subagent spawned inside a session whose turns are marked as scheduled triggers is shown a copy of those prompts ahead of its own instruction, and a general-purpose subagent can act on them. Whether the peer mark avoids that, and whether it keeps the runtime's framing that the text is not live operator input, is being checked in a real session; the default stays as it is until that is shown.
+
+It applies to these three kinds of turn only. A turn a person types, a scheduled message (sent at its time or with Send now) and a loop iteration keep their own marks, and the console still declares every Claude process as scheduled-run capable. A value other than the two above is refused when set and read as the default when found in `daemon.json`. Only an admin can change it, in Server settings, Security; the change applies to the next turn.
 
 ## A session keeps its own mode
 

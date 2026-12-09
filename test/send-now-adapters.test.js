@@ -247,7 +247,7 @@ test("Claude: steering is declared on only because the SDK documents a mid-turn 
   assert.match(dts, /still_queued/);
   assert.equal(claudeCapabilities().steering, true);
   var src = fs.readFileSync(path.join(__dirname, "..", "lib", "yoke", "adapters", "claude.js"), "utf8");
-  assert.match(src, /pushMessage: function\(text, images, initiator, messageId\) \{\s*messageQueue\.push\(/);
+  assert.match(src, /pushMessage: function\(text, images, initiator, messageId(?:, peer)?\) \{\s*messageQueue\.push\(/);
 });
 
 test("Claude: an agent whose declaration turns steering off stays off", function () {

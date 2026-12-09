@@ -14,8 +14,25 @@ var policy = require("../lib/permission-mode-policy");
 test.before(function () { return require("../lib/prompt-kinds/codecs").load(); });
 
 test("with nothing stored the settings are today's behaviour", function () {
-  assert.deepEqual(settings.readPermissionSettings(null), { autoApproveReadOnly: true, openedSessionMode: "acceptEdits" });
-  assert.deepEqual(settings.readPermissionSettings({}), { autoApproveReadOnly: true, openedSessionMode: "acceptEdits" });
+  var defaults = { autoApproveReadOnly: true, openedSessionMode: "acceptEdits", triggerTurnOrigin: "scheduled-trigger" };
+  assert.deepEqual(settings.readPermissionSettings(null), defaults);
+  assert.deepEqual(settings.readPermissionSettings({}), defaults);
+});
+
+test("the trigger turn origin is peer only when stored as peer; anything else is the default", function () {
+  assert.equal(settings.readPermissionSettings({ triggerTurnOrigin: "peer" }).triggerTurnOrigin, "peer");
+  ["scheduled-trigger", "Peer", "human", "", 7, null, {}].forEach(function (v) {
+    assert.equal(settings.readPermissionSettings({ triggerTurnOrigin: v }).triggerTurnOrigin, "scheduled-trigger", String(v));
+  });
+});
+
+test("a change request accepts only the two trigger turn origins", function () {
+  assert.deepEqual(settings.pickSettingChanges({ triggerTurnOrigin: "peer" }), { values: { triggerTurnOrigin: "peer" }, rejected: [] });
+  assert.deepEqual(settings.pickSettingChanges({ triggerTurnOrigin: "scheduled-trigger" }).rejected, []);
+  ["human", "", 1, true, null].forEach(function (v) {
+    var picked = settings.pickSettingChanges({ triggerTurnOrigin: v });
+    assert.deepEqual(picked, { values: {}, rejected: ["triggerTurnOrigin"] }, String(v));
+  });
 });
 
 test("only an explicit false turns read-only auto-approval off", function () {
@@ -73,7 +90,7 @@ test("opened-session mode: a stored setting that fails the check falls back to a
   assert.match(told[0], /bypassPermissions/);
 });
 
-test("the settings message carries both values", function () {
-  assert.deepEqual(settings.settingsMessage({ autoApproveReadOnly: false, openedSessionMode: "plan" }),
-    { type: "permission_settings", autoApproveReadOnly: false, openedSessionMode: "plan" });
+test("the settings message carries every value", function () {
+  assert.deepEqual(settings.settingsMessage({ autoApproveReadOnly: false, openedSessionMode: "plan", triggerTurnOrigin: "peer" }),
+    { type: "permission_settings", autoApproveReadOnly: false, openedSessionMode: "plan", triggerTurnOrigin: "peer" });
 });

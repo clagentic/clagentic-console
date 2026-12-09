@@ -45,6 +45,135 @@ test("each initiator maps to the Claude SDK origin its contract names", function
     { kind: "task-notification", subkind: "scheduled-trigger", fireReason: "trigger" });
 });
 
+test("a peer origin replaces the trigger turn's origin only, and never carries fromMode", function () {
+  var rows = [
+    { peer: { from: "lane-a", fromSession: "sess-1" }, want: { kind: "peer", from: "lane-a", name: "lane-a", fromSession: "sess-1" } },
+    { peer: { from: undefined, fromSession: undefined }, want: { kind: "peer", from: "clagentic-console", name: "clagentic-console" } },
+    { peer: {}, want: { kind: "peer", from: "clagentic-console", name: "clagentic-console" } },
+  ];
+  rows.forEach(function (row) {
+    assert.deepEqual(turnInitiator.claudeOrigin(INITIATORS.TRIGGER, row.peer), row.want);
+    var message = turnInitiator.stampClaudeUserMessage({}, INITIATORS.TRIGGER, row.peer);
+    assert.deepEqual(message.origin, row.want);
+    assert.equal(message.client_composed, true);
+  });
+  [INITIATORS.HUMAN, INITIATORS.SCHEDULED, INITIATORS.SCHEDULED_NOW, INITIATORS.LOOP].forEach(function (i) {
+    assert.deepEqual(turnInitiator.claudeOrigin(i, { from: "lane-a" }), turnInitiator.claudeOrigin(i), i);
+  });
+  assert.equal(turnInitiator.claudeOrigin(undefined, { from: "lane-a" }), undefined);
+});
+
+// A running console project over the real session-input and the real SDK bridge
+// and Claude adapter (the Agent SDK itself is the recording stand-in), so a
+// request reaches the user message the adapter builds.
+function peerWorld(settings) {
+  var realAdapter = claudeModule.createClaudeAdapter({ cwd: os.tmpdir() });
+  var adapter = {
+    vendor: "claude",
+    createQuery: realAdapter.createQuery,
+    init: function () { return Promise.resolve({ models: [], skills: [] }); },
+    supportedModels: function () { return Promise.resolve([]); },
+  };
+  var modPath = require.resolve("../lib/sdk-bridge");
+  delete require.cache[modPath];
+  var { createSDKBridge } = require("../lib/sdk-bridge");
+  var noop = function () {};
+  var made = 0;
+  function newSession() {
+    made++;
+    return {
+      localId: 9100 + made, queryInstance: null, messageQueue: null, abortController: null, isProcessing: false,
+      cliSessionId: "cli-peer-" + made, history: [], blocks: {}, sentToolResults: {}, pendingPermissions: {}, pendingAskUser: {},
+      pendingElicitations: {}, activeTaskToolIds: {}, singleTurn: false, lastActivityAt: Date.now(),
+      _isCountedLive: false, _adapterWorkerState: null, _workerExitPromise: null,
+    };
+  }
+  var sm = {
+    sessions: new Map(), currentModel: null, currentPermissionMode: null, currentEffort: null, currentBetas: [],
+    modelsByVendor: {}, availableVendors: [], installedVendors: [], defaultVendor: "claude",
+    saveSessionFile: noop, broadcastSessionList: noop, getActiveSession: function () { return null; },
+    setSlashCommandsForVendor: noop, sendAndRecord: noop, sendToSession: noop,
+    appendToSessionFile: noop, recordHistoryEntry: function (s, e) { s.history.push(e); },
+    createSession: function () { var s = newSession(); sm.sessions.set(s.localId, s); return s; },
+  };
+  var bridge = createSDKBridge({
+    cwd: os.tmpdir(), slug: "peer-origin", sessionManager: sm, send: noop,
+    adapter: adapter, adapters: { claude: adapter },
+    onProcessingChanged: noop, getConfig: null,
+  });
+  var project = {
+    cwd: os.tmpdir(), sm: sm, sdk: bridge, onProcessingChanged: noop,
+    getLinuxUserForSession: function () { return null; },
+  };
+  var input = createSessionInput({
+    getProject: function (slug) { return slug === "p" ? project : null; },
+    getPermissionSettings: function () { return settings; },
+  });
+  return { sm: sm, input: input, newSession: newSession };
+}
+
+function sentUserMessages(fromIndex) {
+  var all = (globalThis.__fakeAgentSdkQueries || []).slice(fromIndex);
+  return all.reduce(function (acc, q) { return acc.concat(q.messages); }, []);
+}
+
+var TRIGGER_ORIGIN = { kind: "task-notification", subkind: "scheduled-trigger", fireReason: "trigger" };
+
+[
+  { name: "no setting stored", settings: null, send: TRIGGER_ORIGIN, open: TRIGGER_ORIGIN },
+  { name: "the default", settings: { triggerTurnOrigin: "scheduled-trigger" }, send: TRIGGER_ORIGIN, open: TRIGGER_ORIGIN },
+  { name: "an unknown stored value", settings: { triggerTurnOrigin: "robot" }, send: TRIGGER_ORIGIN, open: TRIGGER_ORIGIN },
+  {
+    name: "peer",
+    settings: { triggerTurnOrigin: "peer" },
+    send: { kind: "peer", from: "lane-a", name: "lane-a", fromSession: "sess-a" },
+    open: { kind: "peer", from: "clagentic-console", name: "clagentic-console" },
+  },
+].forEach(function (row) {
+  test("send-input and open-session reach the Claude user message with the origin the setting names: " + row.name, async function () {
+    var w = peerWorld(row.settings);
+    var sendTarget = w.newSession();
+    w.sm.sessions.set(sendTarget.localId, sendTarget);
+    var base = (globalThis.__fakeAgentSdkQueries || []).length;
+
+    var sent = await w.input.sendInput({ projectSlug: "p", sessionId: sendTarget.cliSessionId, prompt: "ping", from: "lane-a", fromSession: "sess-a" });
+    assert.equal(sent.ok, true, JSON.stringify(sent));
+    await sleep(50);
+    var opened = await w.input.openSession({ projectSlug: "p", prompt: "start" });
+    assert.equal(opened.ok, true, JSON.stringify(opened));
+    await sleep(50);
+
+    var messages = sentUserMessages(base);
+    var byText = {};
+    messages.forEach(function (m) { byText[m.message.content[0].text] = m; });
+    assert.deepEqual(byText.ping.origin, row.send);
+    assert.deepEqual(byText.start.origin, row.open);
+    [byText.ping, byText.start].forEach(function (m) {
+      assert.equal(m.client_composed, true);
+      assert.equal("fromMode" in m.origin, false);
+    });
+    w.sm.sessions.forEach(function (s) { if (s.queryInstance) s.queryInstance.close(); });
+  });
+});
+
+test("a turn pushed into a running query carries the peer origin too", async function () {
+  var w = peerWorld({ triggerTurnOrigin: "peer" });
+  var target = w.newSession();
+  w.sm.sessions.set(target.localId, target);
+  var base = (globalThis.__fakeAgentSdkQueries || []).length;
+  await w.input.sendInput({ projectSlug: "p", sessionId: target.cliSessionId, prompt: "first", from: "lane-a" });
+  await sleep(50);
+  // The stand-in's stream may have ended the turn; the second send either joins
+  // the running query or starts the next, and both paths stamp the same origin.
+  await w.input.sendInput({ projectSlug: "p", sessionId: target.cliSessionId, prompt: "second", from: "lane-b", fromSession: "sess-b" });
+  await sleep(50);
+  var byText = {};
+  sentUserMessages(base).forEach(function (m) { byText[m.message.content[0].text] = m; });
+  assert.deepEqual(byText.first.origin, { kind: "peer", from: "lane-a", name: "lane-a" });
+  assert.deepEqual(byText.second.origin, { kind: "peer", from: "lane-b", name: "lane-b", fromSession: "sess-b" });
+  w.sm.sessions.forEach(function (s) { if (s.queryInstance) s.queryInstance.close(); });
+});
+
 test("a turn that names no initiator, or one nobody defined, is not stamped", function () {
   [undefined, null, "", "robot"].forEach(function (value) {
     assert.equal(turnInitiator.claudeOrigin(value), undefined);

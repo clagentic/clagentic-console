@@ -1268,6 +1268,14 @@
               <div class="settings-hint">The mode a session starts in when it is opened by <code>clagentic-console open-session</code> or a trigger file. The default is Accept edits. An open-session call can name its own mode with <code>--permission-mode</code>. Only an admin can change this.</div>
               <div id="ss-opened-mode-list" class="settings-model-list"></div>
             </div>
+            <div class="settings-field">
+              <label class="settings-label" for="ss-trigger-turn-origin">Origin of turns sent by the CLI or a trigger</label>
+              <div class="settings-hint">What Clagentic: Console tells a Claude session about a turn it receives from <code>clagentic-console open-session</code>, <code>clagentic-console send-input</code> or a trigger file. Scheduled trigger (the default): the turn is marked as a scheduled trigger. Peer (under evaluation): the turn is marked as sent by another session; its effect on subagents and on how the agent treats the text is still being evaluated. Scheduled messages and loops are not affected. Only an admin can change this.</div>
+              <select id="ss-trigger-turn-origin" class="settings-select">
+                <option value="scheduled-trigger">Scheduled trigger (default)</option>
+                <option value="peer">Peer (under evaluation)</option>
+              </select>
+            </div>
           </div>
         </div>
         <div class="server-settings-section" data-section="notifications">

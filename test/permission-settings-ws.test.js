@@ -13,7 +13,7 @@ var { createProjectAccess } = require("../lib/project-access");
 var client = world.client;
 
 function setup(server) {
-  var stored = { autoApproveReadOnly: true, openedSessionMode: "acceptEdits" };
+  var stored = { autoApproveReadOnly: true, openedSessionMode: "acceptEdits", triggerTurnOrigin: "scheduled-trigger" };
   var sets = [];
   var announced = [];
   var access = createProjectAccess({
@@ -54,13 +54,15 @@ test("only an admin may change the permission settings; the project owner and a 
       [{ id: "owner-1", role: "user" }, { id: "u9", role: "user" }, null].forEach(function (user) {
         var c = who(server, user);
         s.handlers.handleSessionsMessage(c.ws, { type: "set_permission_settings", autoApproveReadOnly: false });
-        assert.equal(errors(c).length, 1, JSON.stringify(user));
+        s.handlers.handleSessionsMessage(c.ws, { type: "set_permission_settings", triggerTurnOrigin: "peer" });
+        assert.equal(errors(c).length, 2, JSON.stringify(user));
       });
     } finally {
       console.warn = warn;
     }
     assert.deepEqual(s.sets, []);
     assert.equal(s.stored.autoApproveReadOnly, true);
+    assert.equal(s.stored.triggerTurnOrigin, "scheduled-trigger");
   } finally {
     server.shutdown();
     world.removeHome(server.home);
@@ -74,8 +76,10 @@ test("an admin's change is stored and announced to every client with both values
     var admin = who(server, { id: "a1", role: "admin" });
     s.handlers.handleSessionsMessage(admin.ws, { type: "set_permission_settings", autoApproveReadOnly: false });
     s.handlers.handleSessionsMessage(admin.ws, { type: "set_permission_settings", openedSessionMode: "plan" });
-    assert.deepEqual(s.sets, [{ autoApproveReadOnly: false }, { openedSessionMode: "plan" }]);
-    assert.deepEqual(s.announced[s.announced.length - 1], { type: "permission_settings", autoApproveReadOnly: false, openedSessionMode: "plan" });
+    s.handlers.handleSessionsMessage(admin.ws, { type: "set_permission_settings", triggerTurnOrigin: "peer" });
+    assert.deepEqual(s.sets, [{ autoApproveReadOnly: false }, { openedSessionMode: "plan" }, { triggerTurnOrigin: "peer" }]);
+    assert.deepEqual(s.announced[s.announced.length - 1],
+      { type: "permission_settings", autoApproveReadOnly: false, openedSessionMode: "plan", triggerTurnOrigin: "peer" });
     assert.equal(errors(admin).length, 0);
   } finally {
     server.shutdown();
@@ -97,6 +101,8 @@ test("an unknown setting, a wrong type, or a mode the shared check refuses chang
         { openedSessionMode: 5 },
         { openedSessionMode: "bypassPermissions" },
         { openedSessionMode: "nonsense" },
+        { triggerTurnOrigin: "human" },
+        { triggerTurnOrigin: true },
       ].forEach(function (body) {
         s.handlers.handleSessionsMessage(admin.ws, Object.assign({ type: "set_permission_settings" }, body));
       });
@@ -104,7 +110,7 @@ test("an unknown setting, a wrong type, or a mode the shared check refuses chang
       console.warn = warn;
     }
     assert.deepEqual(s.sets, []);
-    assert.equal(errors(admin).length, 5);
+    assert.equal(errors(admin).length, 7);
     assert.deepEqual(s.announced, []);
   } finally {
     server.shutdown();
