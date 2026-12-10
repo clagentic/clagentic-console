@@ -455,7 +455,11 @@ test("desktop Settings, the phone Appearance flow and the CLI registry each show
   assert.match(settings, /applyServerSessionListAvatars\(\{ sessionListAvatars: data\.sessionListAvatars \}\)/);
 
   assert.ok(registry.settingKeys().indexOf("sessionListAvatars") !== -1);
-  assert.match(read("bin/cli.js"), /known keys: promptExpiryMinutes, chatWidth, sessionListAvatars\)/);
+  var usage = require("child_process").spawnSync(process.execPath, [path.join(ROOT, "bin", "cli.js"), "--help"], { encoding: "utf8" });
+  var getLine = usage.stdout.split("\n").filter(function (l) { return /settings get <key>/.test(l); })[0];
+  assert.ok(getLine, "usage has the settings get line");
+  registry.settingKeys().forEach(function (k) { assert.ok(getLine.indexOf(k) !== -1, k + " listed on the settings get line"); });
+  assert.ok(getLine.indexOf("known keys: " + registry.settingKeys().join(", ") + ")") !== -1, "keys in registry order");
   var daemon = read("lib/daemon.js");
   assert.match(daemon, /sessionListAvatars: \{\s*set: serverHooks\.onSetSessionListAvatarsDefault,\s*announce: serverHooks\.onGetSessionListAvatarsDefault,/);
   assert.match(daemon, /sessionListAvatars: sessionListAvatarsSetting\.read\(config\)/);

@@ -438,7 +438,7 @@ test("the CLI settings registry offers the width default and no layout", functio
   assert.ok(registry.settingKeys().indexOf("chatWidth") !== -1);
   assert.deepEqual(registry.settingKeys().filter(function (k) { return /layout|bubble|channel/i.test(k); }), []);
   var cli = fs.readFileSync(path.join(ROOT, "bin", "cli.js"), "utf8");
-  assert.match(cli, /known keys: promptExpiryMinutes, chatWidth/);
+  assert.match(cli, /known keys: " \+ require\("\.\.\/lib\/settings-registry"\)\.settingKeys\(\)\.join\(", "\)/);
   assert.doesNotMatch(cli, /chatLayout|chat-layout/);
 });
 
