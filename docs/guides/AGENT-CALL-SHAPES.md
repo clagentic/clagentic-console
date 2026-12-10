@@ -14,7 +14,7 @@ Examples use the generic project `my-project`, the placeholder `<agent>` for an 
 
 ## Find a session
 
-Without `--state`, `list-sessions` lists live and idle sessions, newest first, one compact row each, plus one reaped row for each agent lane that has no live or idle session: the lane's newest reaped session, with `state` `reaped` and its `lastActivity`. A lane is a project and a named agent; a plain session with no agent has no lane. A project with hundreds of reaped sessions and one running lane returns one row.
+Without `--state`, `list-sessions` lists live and idle sessions, newest first, one compact row each, plus every reaped agent session that `end-session` did not stand down and that was active in the last 7 days, with `state` `reaped`, `ended` `null` and its `lastActivity`: an unloaded lane that may hold work. A reaped session that `end-session` stood down has `ended` `{ by, at }` and is left out, unless it is the newest session of an agent lane that has no live or idle session. A lane is a project and a named agent; a plain session with no agent has no lane. Input to a stood-down session clears `ended`.
 
 ```bash
 clagentic-console list-sessions --project my-project
@@ -47,7 +47,7 @@ clagentic-console list-sessions --project my-project --verbose
 | `--project` | a project slug | |
 | `--agent` | an agent name | compared by slug |
 | `--vendor` | a vendor id | |
-| `--state` | `live`, `idle`, `reaped`, `any`, or a comma list | default: live and idle, plus each agent lane's newest reaped session when the lane has none live or idle |
+| `--state` | `live`, `idle`, `reaped`, `any`, or a comma list | default: live and idle, plus reaped agent sessions with no end record active in the last 7 days, plus the newest reaped session of an agent lane with no live or idle session |
 | `--limit` | a whole number, 1 or more | the newest rows, after the filters |
 | `--verbose` | nothing | the full record and `host` |
 

@@ -26,9 +26,17 @@ var ROOT = path.join(__dirname, "..");
 var CLI = path.join(ROOT, "bin", "cli.js");
 var NOW = 1700000100000;
 
+var ENDED_AT = new Date(1700000050000).toISOString();
+// A reaped session that end-session did not stand down (an unloaded lane).
+var OPEN = { endedBy: undefined, endedAt: undefined };
+
 // A session as the manager holds it. runtime: "running" | "idle" | "reaped".
+// A reaped one has been stood down by end-session unless extra says OPEN, so the
+// rows below that predate the end record keep their meaning.
 function session(localId, runtime, extra) {
   return Object.assign({
+    endedBy: runtime === "reaped" ? "user" : undefined,
+    endedAt: runtime === "reaped" ? ENDED_AT : undefined,
     localId: localId,
     cliSessionId: "cli-" + localId,
     agentName: "agent-a",
@@ -128,6 +136,22 @@ function plain(localId, runtime) { return session(localId, runtime, { agentName:
   { name: "limit applies after the lane rule and total counts the shown rows",
     pairs: [["p1", session(1, "reaped")], ["p1", session(2, "reaped")], ["p2", session(3, "reaped", { lastActivity: 1700000900000 })], ["p3", session(4, "idle")]],
     filter: { limit: 2 }, ids: ["3", "4"], total: 3 },
+  { name: "an unloaded session with no end record shows beside the lane's newer ended one",
+    pairs: [["p1", session(1, "reaped", OPEN)], ["p1", session(2, "reaped", { lastActivity: 1700000900000 })]], filter: {}, ids: ["2", "1"], total: 2 },
+  { name: "every unloaded session with no end record shows, not just the newest",
+    pairs: [["p1", session(1, "reaped", OPEN)], ["p1", session(2, "reaped", OPEN)], ["p1", session(3, "reaped")]], filter: {}, ids: ["3", "2", "1"], total: 3 },
+  { name: "an unloaded session with no end record shows beside a live session of its lane",
+    pairs: [["p1", session(1, "reaped", OPEN)], ["p1", session(2, "running")]], filter: {}, ids: ["2", "1"], total: 2 },
+  { name: "an unloaded session older than the window is hidden when it is not its lane's newest",
+    pairs: [["p1", session(1, "reaped", Object.assign({ lastActivity: NOW - directory.REAPED_LANE_WINDOW_MS - 1000 }, OPEN))], ["p1", session(2, "reaped")]], filter: {}, ids: ["2"], total: 1 },
+  { name: "an unloaded session older than the window shows when it is its lane's only session",
+    pairs: [["p1", session(1, "reaped", Object.assign({ lastActivity: NOW - directory.REAPED_LANE_WINDOW_MS - 1000 }, OPEN))]], filter: {}, ids: ["1"], total: 1 },
+  { name: "an unloaded session just inside the window shows",
+    pairs: [["p1", session(1, "reaped", Object.assign({ lastActivity: NOW - directory.REAPED_LANE_WINDOW_MS }, OPEN))], ["p1", session(2, "reaped")]], filter: {}, ids: ["2", "1"], total: 2 },
+  { name: "a plain session with no end record keeps the live and idle default",
+    pairs: [["p1", session(1, "reaped", Object.assign({ agentName: null }, OPEN))], ["p1", plain(2, "idle")]], filter: {}, ids: ["2"], total: 1 },
+  { name: "an explicit state ignores the end record",
+    pairs: [["p1", session(1, "reaped", OPEN)], ["p1", session(2, "reaped")], ["p1", session(3, "running")]], filter: { state: "live,idle" }, ids: ["3"], total: 1 },
   { name: "state reaped is the exact match",
     pairs: [["p1", session(1, "reaped")], ["p1", session(2, "reaped")], ["p1", session(3, "running")]], filter: { state: "reaped" }, ids: ["2", "1"], total: 2 },
   { name: "state live,idle is the exact match",
@@ -158,6 +182,20 @@ function inputFor(sessions, extra) {
     listProjects: function () { return projects; },
   }, extra || {}));
 }
+
+test("list-sessions: an unloaded lane and a stood-down one both list, each with its ended field, compact and verbose", function () {
+  var unloaded = session(1, "reaped", Object.assign({ lastActivity: Date.now() - 20000 }, OPEN));
+  var stoodDown = session(2, "reaped", { endedBy: "caller:coordinator", endedAt: ENDED_AT, lastActivity: Date.now() - 10000 });
+  [false, true].forEach(function (verbose) {
+    var out = inputFor([unloaded, stoodDown]).listSessions({ verbose: verbose });
+    assert.deepEqual(out.sessions.map(function (r) { return [r.consoleSessionId, r.state, r.ended]; }), [
+      ["2", "reaped", { by: "caller:coordinator", at: ENDED_AT }],
+      ["1", "reaped", null],
+    ]);
+    var row = compact.compactSessions(out).sessions[0];
+    assert.deepEqual(row.ended, { by: "caller:coordinator", at: ENDED_AT });
+  });
+});
 
 var INJECTED = {
   type: "user_message", text: "hi", initiator: "trigger", entryFormat: 1, senderKind: "extracted",
@@ -291,7 +329,7 @@ var SCHEDULED_RESULT = {
 test("compact: list-sessions drops what the label and state already say, and keeps what a next call needs", function () {
   var row = compact.compactSessions(SESSION_RESULT).sessions[0];
   ["agent", "vendor", "title", "turnCount"].forEach(function (k) { assert.equal(k in row, false, k); });
-  ["consoleSessionId", "sessionId", "label", "state", "pendingPrompts"].forEach(function (k) { assert.equal(k in row, true, k); });
+  ["consoleSessionId", "sessionId", "label", "state", "ended", "pendingPrompts"].forEach(function (k) { assert.equal(k in row, true, k); });
 });
 
 test("compact: list-outbound keeps the prompt and the target address, counts what it leaves out", function () {
