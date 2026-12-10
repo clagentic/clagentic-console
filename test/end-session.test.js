@@ -36,7 +36,7 @@ function makeWorld(sessions, opts) {
   opts = opts || {};
   var sent = [];
   var broadcasts = [];
-  var sm = {
+  var sm = opts.sm || {
     sessions: new Map(),
     sessionsDir: opts.sessionsDir,
     defaultVendor: "claude",
@@ -48,7 +48,7 @@ function makeWorld(sessions, opts) {
   var project = {
     cwd: "/unused",
     sm: sm,
-    sdk: {},
+    sdk: opts.sdk || {},
     send: function (m) { broadcasts.push(m); },
     onProcessingChanged: function () {},
     getLinuxUserForSession: function () { return null; },
@@ -288,6 +288,98 @@ test("a throwing announcement is reported and the later steps still run", functi
   assert.equal(promptsFor(w.sm).lookup(opened.requestId), null);
   assert.equal(s.abortController.aborted, 1);
   assert.equal(s.queryInstance.closed, 1);
+});
+
+// ---- the end record: written on the meta line, restored at load, cleared by input ----
+
+var { createSDKBridge } = require("../lib/sdk-bridge");
+
+// A real session store under a scratch home, and a bridge on it. A session of an
+// unregistered vendor lets startQuery stop at its first refusal, with no runtime.
+function storeWorld(home) {
+  ["../lib/config", "../lib/sessions", "../lib/utils"].forEach(function (m) {
+    delete require.cache[require.resolve(m)];
+  });
+  var previous = process.env.CLAGENTIC_CONSOLE_HOME;
+  process.env.CLAGENTIC_CONSOLE_HOME = home;
+  var sm;
+  try {
+    sm = require("../lib/sessions").createSessionManager({ cwd: home, send: function () {}, sendTo: function () {}, sendEach: function () {} });
+  } finally {
+    if (previous === undefined) delete process.env.CLAGENTIC_CONSOLE_HOME;
+    else process.env.CLAGENTIC_CONSOLE_HOME = previous;
+  }
+  var bridge = createSDKBridge({ cwd: home, slug: "p", sessionManager: sm, send: function () {}, adapter: { vendor: "claude" }, adapters: {} });
+  return Object.assign(makeWorld([], { sm: sm, sdk: bridge }), { store: sm, bridge: bridge });
+}
+
+function storedSession(sm, cliSessionId) {
+  var s = sm.createSessionRaw({});
+  s.cliSessionId = cliSessionId;
+  s.agentName = "agent-a";
+  s.vendor = "no-such-vendor";
+  sm.sendAndRecord(s, { type: "user_message", text: "hello" });
+  sm.saveSessionFile(s);
+  return s;
+}
+
+function metaOf(sm, cliSessionId) {
+  return JSON.parse(fs.readFileSync(path.join(sm.sessionsDir, cliSessionId + ".jsonl"), "utf8").split("\n")[0]);
+}
+
+function reloaded(home) {
+  var w = storeWorld(home);
+  return Array.from(w.store.sessions.values());
+}
+
+test("end record: ending a live session records who and when, on the meta line, and a reload restores it", function () {
+  var home = fs.mkdtempSync(path.join(os.tmpdir(), "end-record-"));
+  try {
+    var w = storeWorld(home);
+    var s = storedSession(w.store, "sess-live");
+    s.queryInstance = { close: function () {} };
+    var r = w.input.endSession({ projectSlug: "p", sessionId: String(s.localId), from: "x" });
+    assert.equal(r.result, "ended");
+    assert.equal(s.endedBy, "caller:x");
+    assert.ok(!isNaN(Date.parse(s.endedAt)));
+    var meta = metaOf(w.store, "sess-live");
+    assert.equal(meta.endedBy, "caller:x");
+    assert.equal(meta.endedAt, s.endedAt);
+    var back = reloaded(home).find(function (x) { return x.cliSessionId === "sess-live"; });
+    assert.equal(back.endedBy, "caller:x");
+    assert.equal(back.endedAt, s.endedAt);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("end record: an in-memory session with no runtime is already-ended and now carries the record", function () {
+  var home = fs.mkdtempSync(path.join(os.tmpdir(), "end-record-"));
+  try {
+    var w = storeWorld(home);
+    var s = storedSession(w.store, "sess-unloaded");
+    assert.equal(w.input.endSession({ projectSlug: "p", sessionId: String(s.localId) }).result, "already-ended");
+    assert.equal(s.endedBy, "user");
+    assert.equal(metaOf(w.store, "sess-unloaded").endedBy, "user");
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("end record: send-input to an ended session resumes it and clears the record on the meta line", async function () {
+  var home = fs.mkdtempSync(path.join(os.tmpdir(), "end-record-"));
+  try {
+    var w = storeWorld(home);
+    var s = storedSession(w.store, "sess-resume");
+    w.input.endSession({ projectSlug: "p", sessionId: String(s.localId) });
+    assert.equal(metaOf(w.store, "sess-resume").endedBy, "user");
+    await w.input.sendInput({ projectSlug: "p", sessionId: String(s.localId), prompt: "back to work" });
+    assert.equal(s.endedBy, undefined);
+    assert.equal(s.endedAt, undefined);
+    assert.equal("endedBy" in metaOf(w.store, "sess-resume"), false);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test("the IPC handler passes the end_session fields through", function () {
