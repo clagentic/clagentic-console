@@ -827,6 +827,13 @@
   flex-shrink: 0;
 }
 
+.slash-item .slash-hint {
+  color: var(--text-muted);
+  font-size: var(--font-size-md);
+  font-family: "Roboto Mono", monospace;
+  flex-shrink: 0;
+}
+
 .slash-item .slash-desc {
   color: var(--text-muted);
   font-size: var(--font-size-md);

@@ -156,3 +156,59 @@ test("(9) no fns argument — module-level defaults used without throwing", func
   assert.ok(found, "builtin-a should be present");
   assert.equal(found.type, "builtin");
 });
+
+// What the agent reports for a built-in reaches the palette entry; a missing
+// field stays absent; a plain name keeps an earlier report's details; the
+// declared terminal-only set is dropped; skills and workflows keep priority.
+var REPORTED_ROWS = [
+  {
+    label: "(10) object entry carries description, argumentHint and aliases",
+    cli: [{ name: "usage", description: "Show usage", argumentHint: "<range>", aliases: ["cost", "stats"], builtin: true }],
+    want: [{ name: "usage", desc: "Show usage", type: "builtin", argumentHint: "<range>", aliases: ["cost", "stats"] }],
+  },
+  {
+    label: "(11) object entry with no description shows none and no hint or aliases",
+    cli: [{ name: "bare", description: "", argumentHint: "", builtin: true }],
+    want: [{ name: "bare", desc: "", type: "builtin" }],
+  },
+  {
+    label: "(12) plain name keeps the details an earlier report gave",
+    cli: ["usage", "other"],
+    known: [{ name: "usage", desc: "Show usage", type: "builtin", argumentHint: "<range>", aliases: ["cost"] }],
+    want: [
+      { name: "usage", desc: "Show usage", type: "builtin", argumentHint: "<range>", aliases: ["cost"] },
+      { name: "other", desc: "", type: "builtin" },
+    ],
+  },
+  {
+    label: "(13) declared terminal-only built-ins are dropped, others kept",
+    cli: [{ name: "tui-only", description: "x", builtin: true }, "tui-plain", { name: "keep", description: "k", builtin: true }],
+    hidden: ["tui-only", "tui-plain"],
+    want: [{ name: "keep", desc: "k", type: "builtin" }],
+  },
+  {
+    label: "(14) a declared name that is not the agent's own built-in stays",
+    cli: [{ name: "tui-only", description: "user defined" }],
+    hidden: ["tui-only"],
+    want: [{ name: "tui-only", desc: "user defined", type: "builtin" }],
+  },
+  {
+    label: "(15) skill and workflow priority holds over an object built-in",
+    cli: [{ name: "shared", description: "From CLI", builtin: true }, { name: "wf", description: "From CLI", builtin: true }],
+    skills: [{ name: "shared", description: "From skill", type: "skill" }],
+    workflows: [{ name: "wf", description: "From workflow", type: "workflow" }],
+    want: [
+      { name: "shared", desc: "From skill", type: "skill" },
+      { name: "wf", desc: "From workflow", type: "workflow" },
+    ],
+  },
+];
+
+REPORTED_ROWS.forEach(function (row) {
+  test(row.label, function () {
+    var fns = makeFns(row.skills || [], row.workflows || []);
+    fns.hiddenBuiltins = row.hidden;
+    fns.known = row.known;
+    assert.deepEqual(buildEnrichedSlashCommands(row.cli, "/fake/cwd", fns), row.want);
+  });
+});
