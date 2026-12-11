@@ -274,8 +274,20 @@
     display: flex;
     align-items: center;
     justify-content: flex-end;
+    gap: var(--space-2);
     padding: 0 var(--space-6) var(--space-2);
   }
+  .mobile-projects-mark-read-btn {
+    border: none;
+    background: none;
+    border-radius: var(--radius-4);
+    color: var(--text-dimmer);
+    cursor: pointer;
+    font: inherit;
+    padding: var(--space-2) var(--space-4);
+    -webkit-tap-highlight-color: transparent;
+  }
+  .mobile-projects-mark-read-btn:active { background: rgba(var(--overlay-rgb), 0.08); }
   .mobile-projects-add-btn {
     display: flex;
     align-items: center;
