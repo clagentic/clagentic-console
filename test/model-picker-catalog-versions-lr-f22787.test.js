@@ -190,6 +190,30 @@ test('lr-d3817f: renderModelList no longer recognizes isRetired at all — a mod
   assert.deepEqual(clicked, ['claude-1.0']);
 });
 
+test('renderModelList shows the vendor description on a row and nothing when the vendor sent none', async function () {
+  var mod = await import('../lib/public/modules/settings-defaults.js');
+  var byId = installFakeDom();
+
+  mod.renderModelList('ps', {
+    models: [
+      { value: 'vendor-model-a', displayName: 'Model A', isLatest: true, description: 'Vendor-reported text' },
+      { value: 'vendor-model-b', displayName: 'Model B', isLatest: true },
+    ],
+    currentModel: 'vendor-model-a',
+    sendMsg: function () {},
+    modelMsgType: 'set_project_default_model',
+  });
+
+  var rows = byId['ps-model-list'].children;
+  function descOf(value) {
+    var row = rows.filter(function (c) { return c.dataset && c.dataset.model === value; })[0];
+    return row.children.filter(function (c) { return c.className === 'settings-model-desc'; });
+  }
+  assert.equal(descOf('vendor-model-a').length, 1);
+  assert.equal(descOf('vendor-model-a')[0].textContent, 'Vendor-reported text');
+  assert.equal(descOf('vendor-model-b').length, 0, 'no description, nothing shown');
+});
+
 test('lr-f22787: renderModelList marks a deprecated (still-runnable) row with a Deprecated badge and leaves it clickable', async function () {
   var mod = await import('../lib/public/modules/settings-defaults.js');
   var byId = installFakeDom();
