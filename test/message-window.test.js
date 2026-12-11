@@ -389,25 +389,32 @@ test("pane: a session switch clears the eviction state and the prepend anchor", 
   }
 });
 
-// A pane whose oldest nodes (a tool group holding a finished and a running
-// tool) were evicted by live arrivals, through the real client path.
-function paneWithEvictedTools() {
+function toolGroupNodes() {
+  return messagesEl.children.filter(function (el) { return String(el.className).indexOf("tool-group") !== -1; });
+}
+
+// A pane whose oldest node is a tool group, followed by live arrivals past the
+// cap, through the real client path. `finish` ends the group's tool first.
+function paneWithToolGroup(finish) {
   mods.projects.resetClientState();
   mods.store.store.set({ dmMode: false, loadingMore: false, replayingHistory: false });
   mods.rendering.setIsUserScrolledUp(false);
   var h = mods.handlers;
-  h.processMessage({ type: "tool_start", id: "done-tool", name: "Bash", _hidx: 0 });
-  h.processMessage({ type: "tool_executing", id: "done-tool", name: "Bash", input: { command: "ls" }, _hidx: 1 });
-  h.processMessage({ type: "tool_result", id: "done-tool", content: "ok", is_error: false, _hidx: 2 });
-  h.processMessage({ type: "tool_start", id: "run-tool", name: "Bash", _hidx: 3 });
+  h.processMessage({ type: "tool_start", id: "the-tool", name: "Bash", _hidx: 0 });
+  h.processMessage({ type: "tool_executing", id: "the-tool", name: "Bash", input: { command: "ls" }, _hidx: 1 });
+  if (finish) h.processMessage({ type: "tool_result", id: "the-tool", content: "ok", is_error: false, _hidx: 2 });
   // The fake DOM does not nest the tool cards in their group; give the group the
   // cards a browser would find inside it.
-  var group = messagesEl.children.filter(function (el) { return String(el.className).indexOf("tool-group") !== -1; })[0];
-  group.querySelectorAll = function (sel) {
+  toolGroupNodes()[0].querySelectorAll = function (sel) {
     return sel === "[data-tool-id]" ? created.filter(function (el) { return el.dataset && el.dataset.toolId; }) : [];
   };
   for (var i = 0; i < mods.win.MESSAGE_NODE_CAP + 50; i++) h.processMessage({ type: "user_message", text: "u" + i, _hidx: 4 + i });
-  assert.ok(!messagesEl.children.some(function (el) { return String(el.className).indexOf("tool-group") !== -1; }), "the oldest node, the tool group, was evicted");
+}
+
+// The pane the readers run against: the tool group (its tool finished) evicted.
+function paneWithEvictedTools() {
+  paneWithToolGroup(true);
+  assert.equal(toolGroupNodes().length, 0, "the oldest node, the tool group, was evicted");
   assert.equal(mods.store.store.get("historyFromEvicted"), true);
 }
 
@@ -419,13 +426,28 @@ var READER_ROWS = [
     name: "tool records: a result for an evicted tool",
     run: function () {
       var before = messagesEl.children.length;
-      assert.equal(mods.tools.getTools()["done-tool"], undefined, "the finished tool's record was released with its card");
-      assert.ok(mods.tools.getTools()["run-tool"], "a tool still running keeps its record so its result has somewhere to land");
+      assert.equal(mods.tools.getTools()["the-tool"], undefined, "the finished tool's record was released with its card");
       assert.doesNotThrow(function () {
-        mods.handlers.processMessage({ type: "tool_result", id: "done-tool", content: "late" });
-        mods.handlers.processMessage({ type: "tool_result", id: "run-tool", content: "late" });
+        mods.handlers.processMessage({ type: "tool_result", id: "the-tool", content: "late" });
       });
       assert.equal(messagesEl.children.length, before, "a result for an evicted card draws nothing new");
+    },
+  },
+  {
+    name: "running tool: its node is not evicted, its result renders into the attached card, then it can go",
+    build: function () { paneWithToolGroup(false); },
+    run: function () {
+      var group = toolGroupNodes()[0];
+      assert.ok(group, "the group holding a running tool survived eviction");
+      assert.ok(messageNodes().length > mods.win.MESSAGE_NODE_CAP, "eviction waited rather than dropping it");
+      var card = mods.tools.getTools()["the-tool"].el;
+      var shown = card.children.length;
+      mods.handlers.processMessage({ type: "tool_result", id: "the-tool", content: "finished", is_error: false, _hidx: 2 });
+      assert.ok(card.children.length > shown, "the result was drawn into the card");
+      assert.ok(card.parentNode !== null || toolGroupNodes()[0] === group, "the card is still in the pane");
+      mods.handlers.processMessage({ type: "user_message", text: "after", _hidx: 9999 });
+      assert.equal(toolGroupNodes().length, 0, "once its tool finished the node is evictable");
+      assert.ok(messageNodes().length <= mods.win.MESSAGE_NODE_CAP);
     },
   },
   {
@@ -507,7 +529,7 @@ var READER_ROWS = [
       var realRaf = global.requestAnimationFrame;
       global.requestAnimationFrame = function (fn) { fn(); return 1; };
       try {
-        mods.nav.setPendingNavigate({ toolId: "done-tool", assistantUuid: "gone-uuid" });
+        mods.nav.setPendingNavigate({ toolId: "the-tool", assistantUuid: "gone-uuid" });
         assert.doesNotThrow(function () { mods.handlers.processMessage({ type: "history_done" }); });
       } finally {
         global.requestAnimationFrame = realRaf;
@@ -519,7 +541,7 @@ var READER_ROWS = [
 
 READER_ROWS.forEach(function (row) {
   test("reader after eviction: " + row.name, function () {
-    paneWithEvictedTools();
+    (row.build || paneWithEvictedTools)();
     row.run();
   });
 });
