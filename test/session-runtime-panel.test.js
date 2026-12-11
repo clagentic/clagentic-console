@@ -189,7 +189,7 @@ var mcpRows = [
       var remote = servers[1];
       assert.equal(remote.status, "failed");
       assert.equal(remote.error, "connect ECONNREFUSED", "a server that failed shows failed with its error");
-      assert.equal(remote.endpoint, "https://mcp.example.com/api", "no credentials or query string in the endpoint");
+      assert.equal(remote.endpoint, "https://mcp.example.com", "the endpoint is the origin only: no credentials, path or query string");
       var wire = JSON.stringify(t.c.inbox);
       SECRETS.forEach(function (s) { assert.equal(wire.indexOf(s), -1, s + " reached the client"); });
       assert.equal(out[0].servers.every(function (s) { return s.sessionScoped === false; }), true);
