@@ -112,6 +112,80 @@ test("--at with an impossible date-time is refused before anything is sent to th
   assert.equal(ok.request.at, local(2026, 12, 1, 20, 59));
 });
 
+// The host zone is fixed at UTC-5 (no daylight saving) so a local/UTC mix-up in the
+// resolver or its output changes a row's result.
+process.env.TZ = "Etc/GMT+5";
+
+test("a date-time with Z or an offset is one exact instant, whatever the host zone", function () {
+  var now = Date.UTC(2026, 11, 8, 0, 0, 0);
+  var inst = Date.UTC(2026, 11, 8, 1, 0, 0);
+  assert.equal(new Date(2026, 0, 1, 12).getTimezoneOffset(), 300, "the table runs in a non-UTC zone");
+  [
+    ["2026-12-08T01:00:00Z", inst],
+    ["2026-12-08T01:00Z", inst],
+    ["2026-12-08T03:00:00+02:00", inst],
+    ["2026-12-07T20:00:00-05:00", inst],
+    ["2026-12-08T03:00:00+0200", inst],
+    ["2026-12-07T20:00:00-0500", inst],
+    ["2026-12-08T05:30+0430", inst],
+    ["2026-12-08T01:00:30Z", inst + 30000],
+    ["2026-12-08T01:00:00.250Z", inst + 250],
+    ["2026-12-08 01:00:00Z", inst],
+  ].forEach(function (row) {
+    var out = resolveClockTime(row[0], now);
+    assert.equal(out.ms, row[1], row[0]);
+    assert.equal(out.tomorrow, false);
+  });
+});
+
+test("a date-time with an offset and a bad field, or in the past, is refused naming the forms", function () {
+  var now = Date.UTC(2026, 11, 8, 0, 0, 0);
+  [
+    ["2026-12-08T01:99:00Z", /not a date and time/],
+    ["2026-12-08T24:00:00Z", /not a date and time/],
+    ["2026-12-08T01:00:60Z", /not a date and time/],
+    ["2026-02-30T01:00:00Z", /not a date and time/],
+    ["2026-13-08T01:00:00+02:00", /not a date and time/],
+    ["2026-12-08T01:00:00+24:00", /not a date and time/],
+    ["2026-12-08T01:00:00+02:60", /not a date and time/],
+    ["2026-12-07T23:59:59Z", /already passed/],
+    ["2026-12-08T00:00:00Z", /already passed/],
+    ["2026-12-08T03:00:00+05:00", /already passed/],
+    ["2026-12-08T01:00:00+2", /use HH:MM.*Z or an offset/],
+    ["2026-12-08T01:00:00 UTC", /use HH:MM.*Z or an offset/],
+  ].forEach(function (row) {
+    var out = resolveClockTime(row[0], now);
+    assert.match(out.error || "", row[1], row[0]);
+    assert.equal(out.ms, undefined, row[0]);
+  });
+});
+
+test("create sends the offset instant and prints the UTC form beside every local one", function () {
+  var { parseScheduleArgs } = require("../lib/cli/schedule-input-subcommands");
+  var now = Date.UTC(2026, 11, 8, 0, 0, 0);
+  var base = ["--session", "s1", "--project", "p", "--prompt", "go"];
+  var until = parseScheduleArgs("create", base.concat(["--every", "20m", "--until", "2026-12-08T01:00:00Z"]), now, {});
+  assert.equal(until.error, undefined);
+  assert.equal(until.request.until, Date.UTC(2026, 11, 8, 1, 0, 0));
+  assert.equal(until.resolved.untilUtc, "2026-12-08T01:00:00Z");
+  assert.equal(until.resolved.untilLocal, "2026-12-07 20:00");
+  assert.equal(until.resolved.firstAtUtc, "2026-12-08T00:20:00Z");
+  assert.equal(until.resolved.firstAtLocal, "2026-12-07 19:20");
+  var at = parseScheduleArgs("create", base.concat(["--at", "2026-12-08T03:00:00+02:00"]), now, {});
+  assert.equal(at.request.at, Date.UTC(2026, 11, 8, 1, 0, 0));
+  assert.equal(at.resolved.atUtc, "2026-12-08T01:00:00Z");
+  assert.equal(at.resolved.atLocal, "2026-12-07 20:00");
+  var clock = parseScheduleArgs("create", base.concat(["--at", "20:30"]), now, {});
+  assert.equal(clock.request.at, local(2026, 12, 7, 20, 30), "HH:MM keeps its local instant");
+  assert.equal(clock.resolved.atUtc, "2026-12-08T01:30:00Z");
+  var full = parseScheduleArgs("create", base.concat(["--at", "2026-12-07T21:00"]), now, {});
+  assert.equal(full.request.at, local(2026, 12, 7, 21, 0), "a local date-time keeps its local instant");
+  assert.equal(full.resolved.atUtc, "2026-12-08T02:00:00Z");
+  var past = parseScheduleArgs("create", base.concat(["--every", "20m", "--until", "2026-12-07T23:00:00Z"]), now, {});
+  assert.match(past.error, /--until: that date and time has already passed/);
+  assert.equal(past.request, undefined);
+});
+
 test("formatLocal prints the unambiguous absolute local form", function () {
   assert.equal(formatLocal(local(2026, 3, 1, 9, 5)), "2026-03-01 09:05");
 });
