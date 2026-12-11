@@ -1256,6 +1256,37 @@
               <div class="settings-hint" id="ss-prompt-expiry-problem" role="alert"></div>
             </div>
           </div>
+          <div class="settings-card settings-admin-only">
+            <div class="settings-field">
+              <label class="settings-toggle-row">
+                <div>
+                  <span class="settings-label" data-keywords="reminder reminders remind prompt prompts unanswered waiting notification repeat schedule">Remind about unanswered prompts</span>
+                  <div class="settings-hint">On (the default): a prompt nobody has answered raises a reminder after each interval below, then repeats. Off: no reminders are sent. A single session can still be switched off from its menu. A change applies at the next check. Only an admin can change this.</div>
+                </div>
+                <input type="checkbox" id="ss-reminders-enabled" checked>
+                <span class="toggle-track"><span class="toggle-thumb"></span></span>
+              </label>
+            </div>
+            <div class="settings-field">
+              <label class="settings-label" for="ss-reminders-schedule" data-keywords="reminder reminders schedule minutes interval prompt unanswered">Reminder schedule (minutes)</label>
+              <div class="settings-hint">Minutes after a prompt opens, separated by commas, each at least 1. The default is 5, 15, 30.</div>
+              <input type="text" id="ss-reminders-schedule" class="settings-budget-input" value="5, 15, 30" autocomplete="off">
+            </div>
+            <div class="settings-field">
+              <label class="settings-label" for="ss-reminders-repeat" data-keywords="reminder reminders repeat every minutes interval prompt unanswered">Then repeat every (minutes)</label>
+              <div class="settings-hint">At least 1. The default is 60.</div>
+              <input type="number" id="ss-reminders-repeat" class="settings-budget-input" min="1" step="1" value="60">
+              <div class="settings-hint" id="ss-reminders-problem" role="alert"></div>
+            </div>
+          </div>
+          <div class="settings-card settings-admin-only">
+            <div class="settings-field">
+              <label class="settings-label" for="ss-outbound-retention" data-keywords="outbound ledger retention days history sent send-input open-session prune keep">Keep the outbound record for (days)</label>
+              <div class="settings-hint">Whole days, 0 to 3650. The record lists what sessions sent with <code>clagentic-console open-session</code> and <code>clagentic-console send-input</code>, prompt text included. Older entries are removed. 0 turns the record off and deletes what is kept at the next clean-up. The default is 30. Only an admin can change this.</div>
+              <input type="number" id="ss-outbound-retention" class="settings-budget-input" min="0" max="3650" step="1" value="30">
+              <div class="settings-hint" id="ss-outbound-retention-problem" role="alert"></div>
+            </div>
+          </div>
           <div class="settings-card">
             <div class="settings-field">
               <label class="settings-label">Mode for sessions opened by the CLI or a trigger</label>
