@@ -206,7 +206,7 @@ test("the ledger's keys are defined once, each with a kind and a one-line reason
     assert.ok(def.kind === "flag" || def.kind === "list", key);
     assert.ok(typeof def.reason === "string" && def.reason.length > 0 && def.reason.indexOf("\n") === -1, key);
   });
-  ["effort", "permissionModes", "fork", "rewind", "rollback", "sessionList", "sessionRename", "sessionArchive", "mcpPanel", "backgroundTasks", "contextCompacting", "steering"].forEach(function (key) {
+  ["effort", "permissionModes", "fork", "rewind", "rollback", "sessionList", "sessionRename", "sessionArchive", "mcpPanel", "backgroundTasks", "mcpRuntime", "extensibility", "contextCompacting", "steering"].forEach(function (key) {
     assert.ok(iface.isCapabilityKey(key), key + " is a ledger key");
   });
   assert.equal(iface.isCapabilityKey("constructor"), false);
@@ -298,7 +298,7 @@ test("the vendor-keyed instruction table is gone: a fake vendor's native files c
 test("the interface lists what the console really consumes: endInput is required, the rest is declared optional", function () {
   assert.equal(iface.INTERFACE_VERSION, "0.6.0");
   assert.ok(iface.QUERY_HANDLE_METHODS.indexOf("endInput") !== -1);
-  assert.deepEqual(iface.QUERY_HANDLE_OPTIONAL_METHODS.slice().sort(), ["getSubagentMessages", "listSubagents", "rewindFiles", "runUserShellCommand", "setPermissionMode"]);
+  assert.deepEqual(iface.QUERY_HANDLE_OPTIONAL_METHODS.slice().sort(), ["getSubagentMessages", "listSubagents", "mcpServerStatus", "outputStyles", "readHooks", "reconnectMcpServer", "reloadOutputStyles", "reloadPlugins", "rewindFiles", "runUserShellCommand", "setMcpServers", "setOutputStyle", "setPermissionMode", "toggleMcpServer"]);
   ["rollbackThread", "shutdown", "forkSession"].forEach(function (m) {
     assert.ok(iface.ADAPTER_OPTIONAL_METHODS.indexOf(m) !== -1, m);
   });
