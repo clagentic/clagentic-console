@@ -720,17 +720,10 @@
           </div>
           <!-- Instructions -->
           <div class="ps-section" data-section="instructions">
-            <h2>CLAUDE.md</h2>
-            <p class="ps-section-desc">Edit the CLAUDE.md file for this project. These instructions are passed to Claude at the start of every session.</p>
+            <h2>Instructions</h2>
+            <p class="ps-section-desc">The instruction files this project's agent loads: project, user and imported files, and the agent's auto-memory. Review the diff before saving.</p>
             <div class="settings-card">
-              <div class="settings-field">
-                <div id="ps-instructions-status" class="settings-hint"></div>
-                <textarea class="ps-textarea" id="ps-instructions-editor" rows="20" spellcheck="false" placeholder="# Project Instructions&#10;&#10;Write instructions for Claude here..."></textarea>
-                <div class="ps-textarea-actions">
-                  <button class="settings-btn-sm" id="ps-instructions-save">Save</button>
-                  <span class="ps-save-status" id="ps-instructions-save-status"></span>
-                </div>
-              </div>
+              <div class="settings-field" id="ps-instructions-root"></div>
             </div>
           </div>
           <!-- Clagentic: Lite -->

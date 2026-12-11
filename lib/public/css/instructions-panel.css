@@ -1,0 +1,59 @@
+/* Project Settings > Instructions: the file list, the editor and the diff shown
+   before a save. Colour, type, spacing and radius come from the theme tokens. */
+
+.instr-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-bottom: var(--space-6);
+}
+
+.instr-file {
+  display: block;
+  width: 100%;
+  min-height: 36px;
+  padding: var(--space-4) var(--space-6);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-3);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--font-size-md);
+  text-align: left;
+  cursor: pointer;
+}
+.instr-file:hover { border-color: var(--accent); }
+.instr-file.active { border-color: var(--accent); background: rgba(var(--overlay-rgb), 0.06); }
+.instr-file-blocked { color: var(--text-dimmer); cursor: default; border-style: dashed; }
+.instr-file-blocked:hover { border-color: var(--border); }
+
+.instr-path {
+  margin-bottom: var(--space-3);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-sm);
+  color: var(--text-dimmer);
+}
+
+.instr-note { margin-top: 0; }
+
+.instr-diff {
+  margin-top: var(--space-6);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-3);
+  padding: var(--space-4);
+}
+.instr-diff-body {
+  max-height: 320px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-sm);
+  line-height: 1.5;
+}
+.instr-diff-line { white-space: pre-wrap; word-break: break-word; padding: 0 var(--space-3); }
+.instr-diff-add { background: var(--success-12); }
+.instr-diff-del { background: var(--error-12); }
+.instr-diff-skip, .instr-diff-note { color: var(--text-dimmer); font-style: italic; }
+
+@media (max-width: 768px) {
+  .instr-file { min-height: 44px; }
+}

@@ -82,6 +82,7 @@ var REGISTRY_CALL_SITES = [
   "lib/public/modules/filebrowser.js",
   "lib/public/modules/filebrowser-history.js",
   "lib/public/modules/server-settings.js",
+  "lib/public/modules/instructions-panel.js",
 ];
 
 // ws-schema.js's `handler` field for a client-side message type names

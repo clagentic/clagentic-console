@@ -96,7 +96,7 @@ FakeElement.prototype.contains = function (c) {
   for (var n = c; n; n = n._parent) if (n === this) return true;
   return false;
 };
-Object.defineProperty(FakeElement.prototype, "children", { get: function () { return this._children; } });
+Object.defineProperty(FakeElement.prototype, "children", { configurable: true, get: function () { return this._children; } });
 Object.defineProperty(FakeElement.prototype, "firstChild", { get: function () { return this._children[0] || null; } });
 Object.defineProperty(FakeElement.prototype, "lastElementChild", {
   get: function () { return this._children[this._children.length - 1] || null; },

@@ -132,6 +132,8 @@ var ORIGINAL_CASE_LABELS = [
   // The answers to the image-retention select, the terminal controls and the
   // loop Re-run button.
   "set_image_retention_result", "term_error", "loop_rerun_started",
+  // The Instructions panel's answers: the file list, one file, a save.
+  "instructions_list_result", "instructions_read_result", "instructions_write_result",
 ];
 
 var REGISTRY_FILES = [
@@ -139,6 +141,7 @@ var REGISTRY_FILES = [
   path.join(__dirname, "..", "lib", "public", "modules", "filebrowser.js"),
   path.join(__dirname, "..", "lib", "public", "modules", "server-settings.js"),
   path.join(__dirname, "..", "lib", "public", "modules", "filebrowser-history.js"),
+  path.join(__dirname, "..", "lib", "public", "modules", "instructions-panel.js"),
 ];
 
 // Extracts every TOP-LEVEL key passed to registerHandlers({...}) calls in a
