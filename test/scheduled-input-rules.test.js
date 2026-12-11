@@ -130,6 +130,7 @@ test("a date-time with Z or an offset is one exact instant, whatever the host zo
     ["2026-12-08T05:30+0430", inst],
     ["2026-12-08T01:00:30Z", inst + 30000],
     ["2026-12-08T01:00:00.250Z", inst + 250],
+    ["2026-12-08T01:00:00.9999Z", inst + 999],
     ["2026-12-08 01:00:00Z", inst],
   ].forEach(function (row) {
     var out = resolveClockTime(row[0], now);
@@ -141,16 +142,16 @@ test("a date-time with Z or an offset is one exact instant, whatever the host zo
 test("a date-time with an offset and a bad field, or in the past, is refused naming the forms", function () {
   var now = Date.UTC(2026, 11, 8, 0, 0, 0);
   [
-    ["2026-12-08T01:99:00Z", /not a date and time/],
-    ["2026-12-08T24:00:00Z", /not a date and time/],
-    ["2026-12-08T01:00:60Z", /not a date and time/],
-    ["2026-02-30T01:00:00Z", /not a date and time/],
-    ["2026-13-08T01:00:00+02:00", /not a date and time/],
-    ["2026-12-08T01:00:00+24:00", /not a date and time/],
-    ["2026-12-08T01:00:00+02:60", /not a date and time/],
-    ["2026-12-07T23:59:59Z", /already passed/],
-    ["2026-12-08T00:00:00Z", /already passed/],
-    ["2026-12-08T03:00:00+05:00", /already passed/],
+    ["2026-12-08T01:99:00Z", /not a date and time.*use HH:MM.*Z or an offset/],
+    ["2026-12-08T24:00:00Z", /not a date and time.*use HH:MM.*Z or an offset/],
+    ["2026-12-08T01:00:60Z", /not a date and time.*use HH:MM.*Z or an offset/],
+    ["2026-02-30T01:00:00Z", /not a date and time.*use HH:MM.*Z or an offset/],
+    ["2026-13-08T01:00:00+02:00", /not a date and time.*use HH:MM.*Z or an offset/],
+    ["2026-12-08T01:00:00+24:00", /not a date and time.*use HH:MM.*Z or an offset/],
+    ["2026-12-08T01:00:00+02:60", /not a date and time.*use HH:MM.*Z or an offset/],
+    ["2026-12-07T23:59:59Z", /already passed.*use HH:MM.*Z or an offset/],
+    ["2026-12-08T00:00:00Z", /already passed.*use HH:MM.*Z or an offset/],
+    ["2026-12-08T03:00:00+05:00", /already passed.*use HH:MM.*Z or an offset/],
     ["2026-12-08T01:00:00+2", /use HH:MM.*Z or an offset/],
     ["2026-12-08T01:00:00 UTC", /use HH:MM.*Z or an offset/],
   ].forEach(function (row) {
