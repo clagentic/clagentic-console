@@ -265,3 +265,65 @@ test("state: the server's answer is kept for the session on screen only; an erro
   env.panel.resetSessionRuntime();
   assert.equal(env.store.get("sessionMcp"), null, "a session switch starts empty");
 });
+
+// The open dialog: the module draws into the body of the modal the page holds.
+async function openDialog(t) {
+  var env = await load(t, claude());
+  var modal = new dom.FakeElement("div");
+  var body = new dom.FakeElement("div");
+  body.className = "srt-body";
+  modal.appendChild(body);
+  global.document.getElementById = function (id) { return id === "session-runtime-modal" ? modal : null; };
+  env.body = body;
+  env.mcp = function (msg) { env.panel.handleSessionMcpState(Object.assign({ sessionId: 3 }, msg)); };
+  env.mcp({ servers: [server("files", "connected")] });
+  env.sent = function () { return env.wire.filter(function (m) { return m.action !== "status" && m.action !== "state"; }); };
+  return env;
+}
+
+function controlsOff(body) {
+  return body.querySelectorAll(".srt-reconnect, .srt-toggle, .srt-add-submit").every(function (b) { return b.disabled; });
+}
+
+test("pending is per change: an answer that is not ours leaves the controls off, ours turns them on", async function (t) {
+  var env = await openDialog(t);
+  env.body.querySelector(".srt-reconnect").click();
+  var sent = env.sent();
+  assert.equal(sent.length, 1);
+  assert.equal(typeof sent[0].requestId, "string");
+  assert.equal(controlsOff(env.body), true);
+
+  env.mcp({ servers: [server("files", "connected")] });
+  assert.equal(controlsOff(env.body), true, "a refresh another client caused does not end the wait");
+  env.panel.handleSessionExtensibilityState({ sessionId: 3, live: true, plugins: [], pluginErrors: [], outputStyle: null, styles: [], hooks: null });
+  assert.equal(controlsOff(env.body), true, "the other panel's answer does not either");
+
+  env.mcp({ servers: [server("files", "connected")], requestId: sent[0].requestId });
+  assert.equal(controlsOff(env.body), false, "the answer to the request does");
+});
+
+test("the add form keeps its contents across redraws and after a failed add, and is emptied by an accepted one", async function (t) {
+  var env = await openDialog(t);
+  function fill() {
+    env.body.querySelector(".srt-add-name").value = "docs";
+    env.body.querySelector(".srt-add-command").value = "npx";
+    env.body.querySelector(".srt-add-env").value = "TOKEN=abc";
+  }
+  fill();
+  env.mcp({ servers: [server("files", "connected")] });
+  assert.equal(env.body.querySelector(".srt-add-name").value, "docs", "a redraw keeps what was typed");
+  assert.equal(env.body.querySelector(".srt-add-env").value, "TOKEN=abc");
+
+  env.body.querySelector(".srt-add-submit").click();
+  var id = env.sent()[0].requestId;
+  env.mcp({ servers: [server("files", "connected")], error: "That server failed to start", requestId: id });
+  assert.equal(env.body.querySelector(".srt-add-name").value, "docs", "a failed add keeps the form");
+  assert.equal(env.body.querySelector(".srt-add-command").value, "npx");
+  assert.match(env.body.textContent, /failed to start/);
+
+  env.body.querySelector(".srt-add-submit").click();
+  var again = env.sent()[1].requestId;
+  env.mcp({ servers: [server("files", "connected"), server("docs", "connected", { sessionScoped: true })], requestId: again });
+  assert.equal(env.body.querySelector(".srt-add-name").value, "", "an accepted add empties it");
+  assert.equal(env.body.querySelector(".srt-add-env").value, "");
+});
