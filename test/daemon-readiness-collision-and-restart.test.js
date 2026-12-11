@@ -133,6 +133,23 @@ test("a timeout says the daemon never bound; an exit says it exited; both carry 
   );
 });
 
+test("startWhen starts the bound at the condition, not at the call", async function () {
+  var proc = spawn(process.execPath, ["-e", "setTimeout(function () { console.log('late line'); }, 800); setInterval(function () {}, 1000);"], { stdio: ["ignore", "pipe", "pipe"] });
+  var cap = captureLog(proc);
+  try {
+    await assert.rejects(
+      waitForDaemonListening(proc, cap.getLog, 300, { startWhen: function () { return /late line/.test(cap.getLog()); } }),
+      function (err) {
+        assert.match(err.message, /never bound/);
+        assert.match(err.message, /late line/, "the bound expired after the condition, with the line in the log");
+        return true;
+      }
+    );
+  } finally {
+    await killAndWait(proc);
+  }
+});
+
 test("a request to a server that accepts and never responds rejects naming its step and bound", async function () {
   var sockets = [];
   var silent = http.createServer(function () { /* accept, never respond */ });
@@ -228,6 +245,15 @@ function recorderScript(dir, behavior) {
   return script;
 }
 
+// True once the recorder script has written a complete record. Used as startWhen
+// so the short readiness bound counts from the script's first line, not from
+// spawn, which a loaded host can delay past the bound.
+function recordWritten(file) {
+  return function () {
+    try { JSON.parse(fs.readFileSync(file, "utf8")); return true; } catch (e) { return false; }
+  };
+}
+
 ["hang", "exit"].forEach(function (behavior) {
   test("fixture: a boot that rejects (" + behavior + ") leaves no child and no temp home", { timeout: 30000 }, async function () {
     var tmp = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-failed-boot-"));
@@ -236,7 +262,7 @@ function recorderScript(dir, behavior) {
     var rec = null;
     try {
       await assert.rejects(
-        bootDaemon({ script: script, readyMs: 1000, env: { RECORD_FILE: record } }),
+        bootDaemon({ script: script, readyMs: 1000, startWhen: recordWritten(record), env: { RECORD_FILE: record } }),
         behavior === "hang" ? /never bound/ : /exited with code 1/
       );
       rec = JSON.parse(fs.readFileSync(record, "utf8"));
@@ -257,7 +283,7 @@ test("fixture: a respawn that rejects leaves no child it spawned", { timeout: 60
   var d = await bootDaemon({ env: { RECORD_FILE: record } });
   var first = d.proc;
   try {
-    await assert.rejects(d.respawn(script, 1000), /never bound/);
+    await assert.rejects(d.respawn(script, 1000, recordWritten(record)), /never bound/);
     var rec = JSON.parse(fs.readFileSync(record, "utf8"));
     assert.equal(pidAlive(rec.pid), false, "the restart's child is dead");
   } finally {
