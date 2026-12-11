@@ -186,6 +186,35 @@ var ROWS = [
     },
   },
   {
+    name: "a wide import fan-out is cut off at the list cap, with a bounded number of files read",
+    run: function (f, r, ws) {
+      var top = [];
+      for (var i = 0; i < 10; i++) {
+        var inner = [];
+        for (var j = 0; j < 20; j++) {
+          inner.push("@leaf" + i + "-" + j + ".md");
+          fs.writeFileSync(path.join(f.project, "leaf" + i + "-" + j + ".md"), "leaf");
+        }
+        fs.writeFileSync(path.join(f.project, "mid" + i + ".md"), inner.join("\n"));
+        top.push("@mid" + i + ".md");
+      }
+      fs.writeFileSync(path.join(f.project, "CLAUDE.md"), top.join("\n"));
+      var reads = [];
+      var realRead = fs.readFileSync;
+      fs.readFileSync = function (p) { reads.push(String(p)); return realRead.apply(fs, arguments); };
+      var list;
+      try {
+        list = r.list(ws);
+      } finally {
+        fs.readFileSync = realRead;
+      }
+      assert.equal(list.files.length, 80);
+      assert.equal(list.truncated, true);
+      var projectReads = reads.filter(function (p) { return p.indexOf(f.project) === 0; });
+      assert.ok(projectReads.length <= 80, "read " + projectReads.length + " files for a 210-file fan-out");
+    },
+  },
+  {
     name: "AC2 a save writes the file, returns the new hash, and a stale base is then refused",
     files: { "project/CLAUDE.md": "one\n" },
     run: function (f, r, ws) {

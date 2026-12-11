@@ -23,11 +23,12 @@ async function mount() {
   var mod = await load("instructions-panel.js");
   var root = new dom.FakeElement("div");
   var sent = [];
-  var panel = mod.createInstructionsPanel(root, {
-    send: function (msg) { sent.push(msg); return true; },
+  var m = { connected: true, sent: sent, root: root, mod: mod };
+  m.panel = mod.createInstructionsPanel(root, {
+    send: function (msg) { sent.push(msg); return m.connected; },
     vendor: function () { return "claude"; },
   });
-  return { mod: mod, panel: panel, root: root, sent: sent };
+  return m;
 }
 
 function openWithFiles(m, files) {
@@ -162,6 +163,29 @@ var ROWS = [
     assert.equal(m.panel.editor.disabled, true);
     m.panel.buttons.back.click();
     assert.deepEqual([m.panel.state.reviewing, m.panel.editor.disabled, m.panel.editor.value], [false, false, "b\n"]);
+  }],
+  ["a select or a save that cannot be sent shows the error and leaves the controls usable", async function (m) {
+    openWithFiles(m);
+    m.panel.onRead({ ok: true, id: "project:CLAUDE.md", exists: true, content: "a\n", hash: "h1", writable: true });
+    m.connected = false;
+    m.panel.list.children[1].click();
+    assert.deepEqual([m.panel.state.loading, m.panel.status.textContent, m.panel.editor.value], [false, "Not connected", ""]);
+    assert.equal(m.panel.status.classList.contains("ps-save-status-error"), true);
+    assert.equal(m.panel.buttons.reload.disabled, false, "Reload can retry");
+    m.connected = true;
+    m.panel.list.children[0].click();
+    m.panel.onRead({ ok: true, id: "project:CLAUDE.md", exists: true, content: "a\n", hash: "h1", writable: true });
+    m.panel.editor.value = "b\n";
+    m.panel.buttons.review.click();
+    m.connected = false;
+    m.panel.buttons.save.click();
+    assert.deepEqual([m.panel.result.textContent, m.panel.buttons.save.disabled, m.panel.state.reviewing], ["Not connected", false, true]);
+  }],
+  ["a truncated list says so", async function (m) {
+    m.panel.open();
+    m.panel.onList({ ok: true, truncated: true, files: FILES });
+    var rows = m.panel.list.children;
+    assert.match(rows[rows.length - 1].textContent, /list is cut off/);
   }],
   ["file names and contents are set as text, never as markup", async function (m) {
     openWithFiles(m, [{ id: "project:CLAUDE.md", label: "<img src=x onerror=1>", scope: "project", path: "x", exists: true, accessible: true, writable: true }]);
