@@ -36,6 +36,22 @@ test("the picker offers the three base modes always, and Don't ask and Auto only
   assert.equal(labels.bypassPermissions, "Bypass permissions");
 });
 
+test("Auto is hidden only when the selected model reports supportsAutoMode false", async function () {
+  var { modeOptions } = await modeOptionsModule();
+  var caps = claudeCapabilities();
+  [
+    { model: { value: "m", supportsAutoMode: false }, auto: false },
+    { model: { value: "m", supportsAutoMode: true }, auto: true },
+    { model: { value: "m" }, auto: true },
+    { model: { value: "m", supportsAutoMode: "false" }, auto: true },
+    { model: null, auto: true },
+  ].forEach(function (row) {
+    var offered = values(modeOptions(caps, false, row.model));
+    assert.equal(offered.indexOf("auto") !== -1, row.auto, JSON.stringify(row.model));
+    assert.equal(offered.indexOf("dontAsk") !== -1, true, "Don't ask is unaffected");
+  });
+});
+
 test("each mode value has one pinned label and hint", async function () {
   var { modeOptions } = await modeOptionsModule();
   var pinned = {

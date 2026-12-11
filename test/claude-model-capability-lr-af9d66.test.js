@@ -178,3 +178,23 @@ test("lr-af9d66: supportedEffortLevels that is an empty array is rejected, falls
   var enriched = enrichClaudeModel({ value: "sonnet", supportedEffortLevels: [] });
   assert.deepEqual(enriched.supportedEffortLevels, CLAUDE_EFFORT_LEVELS_FALLBACK);
 });
+
+// Vendor description and supportsFastMode / supportsAutoMode ride through
+// enrichment; vendor silence (absent or non-boolean / non-string) omits the key.
+[
+  { name: "description carried", input: { description: "Sonnet 4.6" }, key: "description", want: "Sonnet 4.6" },
+  { name: "description absent", input: {}, key: "description", want: undefined },
+  { name: "description non-string", input: { description: 7 }, key: "description", want: undefined },
+  { name: "supportsAutoMode true", input: { supportsAutoMode: true }, key: "supportsAutoMode", want: true },
+  { name: "supportsAutoMode false", input: { supportsAutoMode: false }, key: "supportsAutoMode", want: false },
+  { name: "supportsAutoMode non-boolean", input: { supportsAutoMode: "false" }, key: "supportsAutoMode", want: undefined },
+  { name: "supportsFastMode true", input: { supportsFastMode: true }, key: "supportsFastMode", want: true },
+  { name: "supportsFastMode false", input: { supportsFastMode: false }, key: "supportsFastMode", want: false },
+  { name: "supportsFastMode non-boolean", input: { supportsFastMode: 1 }, key: "supportsFastMode", want: undefined },
+].forEach(function (row) {
+  test("vendor description and fast/auto flags: " + row.name, function () {
+    var enriched = enrichClaudeModel(Object.assign({ value: "sonnet" }, row.input));
+    assert.equal(enriched[row.key], row.want);
+    if (row.want === undefined) assert.equal(Object.prototype.hasOwnProperty.call(enriched, row.key), false, "omitted, not set to undefined");
+  });
+});
