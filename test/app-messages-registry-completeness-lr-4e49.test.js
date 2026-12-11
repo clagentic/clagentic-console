@@ -97,6 +97,8 @@ var ORIGINAL_CASE_LABELS = [
   "vendor_registry",
   // A session's Allow for session grants, for the revoke list.
   "session_grants",
+  // A session's background tasks (the whole current list) and its subagents.
+  "background_tasks", "subagent_list", "subagent_transcript",
   // The user's per-type notification preferences, from the server.
   "notification_prefs",
   // Withdraws a source's diagnostics once their condition has cleared.

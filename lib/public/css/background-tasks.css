@@ -1,0 +1,137 @@
+/* The background tasks panel (background-tasks-panel.js) and the subagent
+   list and read-only transcript view (subagent-view.js). */
+
+#bg-tasks-panel {
+  flex-shrink: 0;
+  max-width: var(--content-width);
+  width: 100%;
+  margin: 0 auto var(--space-4);
+  padding: var(--space-3) var(--space-6);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-5);
+  background: var(--bg-alt);
+  font-size: var(--font-size-sm);
+}
+#bg-tasks-panel.hidden { display: none; }
+
+.bgt-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+.bgt-title { font-weight: 600; color: var(--text-secondary); }
+.bgt-count { color: var(--text-muted); font-family: "Roboto Mono", monospace; flex: 1; }
+
+.bgt-subagents,
+.bgt-stop-all,
+.bgt-stop {
+  flex-shrink: 0;
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-3);
+  color: var(--text);
+  cursor: pointer;
+  padding: var(--space-2) var(--space-5);
+  font-size: var(--font-size-xs);
+}
+.bgt-stop-all { border-color: var(--warning); }
+.bgt-subagents:hover,
+.bgt-stop-all:hover,
+.bgt-stop:hover { background: rgba(var(--overlay-rgb), 0.05); }
+.bgt-stop:disabled { opacity: 0.5; cursor: default; }
+
+.bgt-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+  max-height: 30vh;
+  overflow-y: auto;
+}
+.bgt-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  padding: var(--space-2) 0;
+}
+.bgt-type {
+  flex-shrink: 0;
+  min-width: 64px;
+  color: var(--accent);
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+}
+.bgt-label {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bgt-elapsed {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-family: "Roboto Mono", monospace;
+  font-size: var(--font-size-xs);
+}
+
+/* The Task and Agent tool card's link to the subagent's transcript, beside its Stop */
+.subagent-transcript-btn {
+  margin-left: auto;
+  padding: var(--space-1) var(--space-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-3);
+  background: var(--bg-alt);
+  color: var(--text-muted);
+  font-size: var(--font-size-xs);
+  font-family: inherit;
+  cursor: pointer;
+}
+.subagent-transcript-btn:hover { color: var(--text); }
+.subagent-transcript-btn + .subagent-stop-btn { margin-left: var(--space-3); }
+
+/* Subagent list and transcript view */
+.subagent-view-dialog { max-width: 720px; }
+.subagent-view-title { font-weight: 600; font-size: var(--font-size-xl); margin-bottom: var(--space-6); color: var(--text); overflow-wrap: anywhere; }
+.subagent-view-body { display: flex; flex-direction: column; gap: var(--space-4); margin-bottom: var(--space-8); max-height: 60vh; overflow-y: auto; }
+.subagent-view-note { font-size: var(--font-size-md); color: var(--text-muted); }
+.subagent-view-error { color: var(--error); }
+
+.subagent-view-list { display: flex; flex-direction: column; gap: var(--space-4); }
+.subagent-view-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-4);
+  background: rgba(var(--overlay-rgb), 0.05);
+}
+.subagent-view-running { border-color: var(--accent); }
+.subagent-view-id { font-family: "Roboto Mono", monospace; font-size: var(--font-size-xs); color: var(--text); }
+.subagent-view-label { flex: 1; min-width: 0; font-size: var(--font-size-md); color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.subagent-view-state { font-size: var(--font-size-xs); color: var(--text-muted); }
+.subagent-view-open,
+.subagent-view-more {
+  align-self: flex-start;
+  flex-shrink: 0;
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-3);
+  color: var(--text);
+  cursor: pointer;
+  padding: var(--space-2) var(--space-5);
+  font-size: var(--font-size-sm);
+}
+.subagent-view-more:disabled { opacity: 0.5; cursor: default; }
+
+.subagent-view-thread { display: flex; flex-direction: column; gap: var(--space-5); }
+.subagent-view-message { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4) var(--space-6); border-radius: var(--radius-4); border: 1px solid var(--border); }
+.subagent-view-assistant { background: rgba(var(--overlay-rgb), 0.03); }
+.subagent-view-nested { font-size: var(--font-size-xs); color: var(--text-muted); }
+.subagent-view-text { font-size: var(--font-size-md); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.subagent-view-tool { display: flex; gap: var(--space-4); font-size: var(--font-size-xs); }
+.subagent-view-tool-name { color: var(--accent); font-weight: 600; flex-shrink: 0; }
+.subagent-view-tool-input { color: var(--text-muted); font-family: "Roboto Mono", monospace; overflow-wrap: anywhere; }
+.subagent-view-result { margin: 0; max-height: 200px; overflow: auto; font-family: "Roboto Mono", monospace; font-size: var(--font-size-xs); color: var(--text-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }

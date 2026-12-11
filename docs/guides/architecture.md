@@ -965,6 +965,14 @@ registerTeamSection({
 - The mobile Team tab calls `renderTeamSections(listEl)`, so a section registered once appears on desktop and phone with no per-surface code.
 - A section registers from its own module and knows nothing of the others. Agent Teams (`team-panel.js`) is the first: it handles `team_state`, `team_member_update`, `team_task_update`, `team_message` and `team_gone`, opens the view on `team_state`, and is available while a team is active.
 
+## Background tasks and subagents
+
+A session's live background tasks (a background command, a Monitor, a subagent, a workflow) are one state, `session.liveBackgroundTasks` (`lib/session-background-tasks.js`): `{ type, label, started, status }` per task id, fed by the SDK's `background_tasks_changed` and the Bash launch and notification fallback, cleared when the query ends. The idle reaper, the memory-reclaim notice and the tasks panel all read it. The panel is drawn from that state and never from the events that changed it: `lib/session-task-panel.js` sends every client of the session the whole current list as `background_tasks` after each change that alters it, and `sm.buildBackgroundTasksMessage` sends it to a client that starts viewing the session (a session switch and a reconnect), so a second client and a reconnecting one hold the same list as the first and a task that ended while no page was open is not in it. Only an agent with the `backgroundTasks` capability is told anything; a Codex session gets no message and no panel.
+
+`stop_task {taskId}` calls `stopTask(taskId)` on the session's query handle and nothing else: the session keeps running. Ending the session is its own action, `stop_all_tasks`, which aborts it as `stop` does and is the only panel path that does. An agent without the capability has no per-task stop, so for it a stop request keeps ending the turn, as it did before the panel.
+
+`list_subagents` and `get_subagent_messages` read a session's subagent transcripts through the query handle (`listSubagents`, `getSubagentMessages`; the worker answers over an IPC request/response pair, as the transcript files are its user's), or through the agent's adapter for a session with no live query. They apply the session-read rule, read only an id the session lists, and are read-only. `lib/project-team.js` keeps its file watches: the SDK reads are point-in-time and carry no change notification, so the live team activity (peer messages, current tool, liveness) still comes from tailing the per-teammate transcript files.
+
 ## Key Design Decisions
 
 | Decision | Rationale |
