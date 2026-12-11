@@ -582,6 +582,7 @@ var DRIFTED_RICH = [
   { name: 'memoryFiles entries mistyped', rich: { maxTokens: 200000, totalTokens: 10, memoryFiles: [{ path: 5, tokens: 1 }, null, { path: 'a/b' }] }, absent: ['Memory Files'] },
   { name: 'auto-compact fields mistyped', rich: { maxTokens: 200000, totalTokens: 10, isAutoCompactEnabled: 'yes', autoCompactThreshold: 'x' }, absent: ['Auto-compact'] },
   { name: 'totalTokens absent', rich: { maxTokens: 200000 }, absent: ['0%', '0 / '] },
+  { name: 'a category color holding a double quote', rich: { maxTokens: 200000, totalTokens: 10, categories: [{ name: 'A', tokens: 10, color: 'red" onmouseover="x' }] }, absent: ['red" onmouseover'], present: ['background:red&quot; onmouseover=&quot;x"'] },
 ];
 
 for (var dr = 0; dr < DRIFTED_RICH.length; dr++) {
@@ -590,6 +591,7 @@ for (var dr = 0; dr < DRIFTED_RICH.length; dr++) {
       var html = renderPopover(c.rich);
       assert.notEqual(html, 'untouched', 'the popover was rendered');
       c.absent.forEach(function (s) { assert.ok(html.indexOf(s) === -1, 'omitted: ' + s); });
+      (c.present || []).forEach(function (s) { assert.ok(html.indexOf(s) !== -1, 'kept: ' + s); });
     });
   })(DRIFTED_RICH[dr]);
 }
