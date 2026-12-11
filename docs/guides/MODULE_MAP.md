@@ -27,7 +27,8 @@ Wires all modules, sets up session manager and SDK bridge, dispatches messages.
 
 | Module | Message types | Concern |
 |--------|--------------|---------|
-| `project-sessions.js` | `new_session`, `switch_session`, `delete_session`, `bulk_delete_sessions`, `rename_session`, `resume_session`, `fork_session`, `rewind_*`, `stop`, `stop_task`, `push_subscribe`, `load_more_history`, `search_sessions`, `search_session_content`, `list_cli_sessions`, `mark_cross_project_read` | Session lifecycle, history, rewind and fork; `handleSessionsMessage` chains the modules below |
+| `project-sessions.js` | `new_session`, `switch_session`, `delete_session`, `bulk_delete_sessions`, `rename_session`, `resume_session`, `fork_session`, `rewind_*`, `stop`, `push_subscribe`, `load_more_history`, `search_sessions`, `search_session_content`, `list_cli_sessions`, `mark_cross_project_read` | Session lifecycle, history, rewind and fork; `handleSessionsMessage` chains the modules below |
+| `project-session-tasks.js` | `stop_task`, `stop_all_tasks`, `list_subagents`, `get_subagent_messages` | A session's background tasks and subagents: stop one task (the session runs on), Stop all (the session abort), list the subagents a session spawned and read one's transcript under the session-read rule |
 | `project-sessions-config.js` | `set_model`, `set_vendor`, `recheck_vendors`, `set_permission_mode`, `set_effort`, `set_server_default_*` and `set_project_default_*` for model, mode and effort | Model, vendor, permission mode and effort, with the saved-default helpers the tuning module shares |
 | `project-sessions-tuning.js` | `set_betas`, `set_thinking`, `set_codex_*`, and the server and project default tiers of each | Betas, thinking and Codex approval, sandbox and web search |
 | `project-sessions-agents.js` | `list_agents`, `refresh_agents`, `get_agents`, `toggle_agent_favorite`, `set_session_agent` | Agent picker: catalog, favorites, recents, the agent bound to a session |
@@ -72,6 +73,10 @@ Wires all modules, sets up session manager and SDK bridge, dispatches messages.
 | `project-user-shell.js` | `shell`, `set_user_shell_settings` and the `stop` that interrupts a command: the `!` command line. Applies the refusals in order, gates the command as a Bash call, holds the session busy until the `shell_result` is recorded |
 | `user-shell-settings.js` | The `!` command line's settings (on or off, timeout, output cap): defaults, ranges, which request fields are accepted |
 | `sdk-skill-discovery.js` | Skill directory scanning, shell segment splitting, SDK/filesystem skill merging |
+| `session-background-tasks.js` | A session's live background tasks (id, type, label, start time, status), fed by `background_tasks_changed` and the Bash launch fallback; the one state the idle reaper, the reclaim notice and the tasks panel read |
+| `session-task-panel.js` | What the tasks panel is told: the whole current list on every change and when a client starts viewing the session, only for an agent with the `backgroundTasks` capability |
+| `sdk-subagents.js` | The bridge's reads of a session's subagents: through the live query handle, else the agent's adapter |
+| `subagent-transcript.js` | A subagent's messages as the read-only view draws them: bounded text, one-line tool call summaries, the page asked for |
 | `sdk-message-queue.js` | Async iterable message queue for streaming input to SDK |
 | `sdk-message-processor.js` | SDK stream event processing (message_start, content_block_*), sub-agent message routing |
 | `codex-defaults.js` | Codex-specific default values (sandbox, approval, web search) and `getCodexConfig(session, sm)`: a session's own value, else the saved default, else these. **Single source of truth** - do not duplicate elsewhere |
@@ -103,6 +108,7 @@ YOKE is the vendor-agnostic interface layer. Each adapter implements the same co
 | `yoke/adapters/claude.js` | Claude adapter using `@anthropic-ai/claude-agent-sdk`. In-process + worker (OS user isolation) paths |
 | `yoke/adapters/permission-relay.js` | The wire shape of a tool-permission ask between a Claude worker and the daemon, including the SDK's presentation hints (`suppressAlwaysAllowRule`, `defaultToNo`, `matchedAskRule`); both sides build and read it here |
 | `yoke/adapters/effort-control.js` | Changing a running Claude session's effort through `applyFlagSettings({effortLevel})`; shared by the in-process handle and the worker |
+| `yoke/adapters/claude-task-control.js` | Stopping one task and reading a session's subagents (`listSubagents`, `getSubagentMessages`), shared by the in-process query handle and the OS-user worker, with the request/response table the worker handle uses; stopping a task never aborts the query |
 | `yoke/adapters/claude-capabilities.js` | What a Claude session can do, sent to the client (including the `permissionModes` the mode picker offers) |
 | `yoke/adapters/codex.js` | Codex adapter using `codex app-server` JSON-RPC protocol. Handles approval events, skill injection, MCP bridge config |
 | `yoke/codex-app-server.js` | Codex `app-server` child process manager. JSON-RPC 2.0 over stdin/stdout, request ID tracking, event routing |
@@ -191,6 +197,8 @@ Bootstraps UI, initializes store, wires remaining Tier 3 modules. All business l
 | `sidebar-mobile.js` | Mobile sheet overlays (projects, sessions, mate profile, search, tools, settings), mobile tab bar, drag-to-dismiss, mobile loop groups, mobile session rendering |
 | `tools-diff.js` | Tool-result diff helpers: the Edit and patch diff widgets (unified/split toggle), diff detection, language and image lookup by file path, line-numbered content parsing; imported by `tools.js`, imports nothing from it |
 | `subagents.js` | Sub-agent (Task tool) log: live activity log, progress line, Stop button, final status; reads the tool map, scroll helper and socket through one configure call from `tools.js`, imports nothing from it, and `app-messages.js` imports it directly |
+| `background-tasks-panel.js` | The background tasks panel above the composer: drawn from the list in the store (`background_tasks`, the whole current list the server sends), a Stop per task (`stop_task`) and Stop all (`stop_all_tasks`, the one action that ends the session); imports `subagent-view.js` for its Subagents button |
+| `subagent-view.js` | The subagent list and the read-only transcript of one subagent (`list_subagents`, `get_subagent_messages`); the Task tool card's Transcript link opens it |
 | `scheduler.js` | Scheduler coordinator: init, open/close, calendar views (month/week), detail view, crafting mode, sidebar task list, cron utilities |
 | `scheduler-config.js` | Schedule create/edit modal, delete dialog, cron builder, recurrence/interval UI, calendar date picker, preview events |
 | `scheduler-history.js` | Run history rendering, schedule event message handlers (registry updates, run started/finished, loop scheduled) |
