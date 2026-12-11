@@ -234,6 +234,23 @@ test("(7) CLI string[] input (legacy) is handled without throwing", function () 
   });
 });
 
+test("(9) a commands_changed push replaces the list with the reported details", function () {
+  var ctx = makeCtx({ skillMeta: [], workflowMeta: [] });
+  var session = makeSession();
+  fireInit(ctx.processor, session, { slashCommands: ["usage"] });
+  ctx.processor.processSDKMessage(session, {
+    yokeType: "commands_changed",
+    commands: [{ name: "usage", description: "Show usage", argumentHint: "<range>", aliases: ["cost"], builtin: true }],
+  });
+  var last = ctx.sent.filter(function (m) { return m.type === "slash_commands"; }).pop();
+  assert.deepEqual(last.commands, [
+    { name: "usage", desc: "Show usage", type: "builtin", argumentHint: "<range>", aliases: ["cost"] },
+  ]);
+  // A later init with plain names keeps those details.
+  fireInit(ctx.processor, session, { slashCommands: ["usage"] });
+  assert.equal(ctx.sm.slashCommands[0].desc, "Show usage");
+});
+
 test("(8) sm.slashCommands is updated to the enriched array after init", function () {
   var ctx = makeCtx({
     skillMeta: [{ name: "sk", description: "A skill", type: "skill" }],
