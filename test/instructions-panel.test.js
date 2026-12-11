@@ -8,6 +8,25 @@ var test = require("node:test");
 var assert = require("node:assert/strict");
 var dom = require("./fake-dom-prompt-cards");
 
+// A browser's children is an HTMLCollection: indexed, with length and item(),
+// but no forEach, map or filter. The shared fake hands out a plain array, which
+// hides calls to those; this file's fake does not.
+function HtmlCollectionLike(items) {
+  var self = this;
+  items.forEach(function (n, i) { self[i] = n; });
+  Object.defineProperty(this, "length", { value: items.length });
+}
+HtmlCollectionLike.prototype.item = function (i) { return this[i] || null; };
+HtmlCollectionLike.prototype[Symbol.iterator] = function () { return Array.prototype[Symbol.iterator].call(this); };
+Object.defineProperty(dom.FakeElement.prototype, "children", {
+  configurable: true,
+  get: function () { return new HtmlCollectionLike(this._children); },
+});
+
+function texts(collection) {
+  return Array.from(collection).map(function (n) { return n.textContent; });
+}
+
 async function load(name) {
   dom.setupGlobals();
   return import(dom.moduleUrl(name));
@@ -61,7 +80,7 @@ var ROWS = [
     assert.deepEqual(lastSent(m), { type: "instructions_list", vendor: "claude" });
     m.panel.onList({ ok: true, files: FILES });
     var rows = m.panel.list.children;
-    assert.deepEqual(rows.map(function (r) { return r.textContent; }), [
+    assert.deepEqual(texts(rows), [
       "CLAUDE.md (Project)", "CLAUDE.local.md (Project) - not created yet", "../outside.md (Imported) - not accessible",
     ]);
     assert.equal(rows[2].tagName, "DIV", "a not accessible name is not a control");
@@ -94,7 +113,7 @@ var ROWS = [
     var before = m.sent.length;
     m.panel.buttons.review.click();
     assert.equal(m.sent.length, before, "reviewing sends nothing");
-    assert.deepEqual(m.panel.diffBody.children.map(function (d) { return d.textContent; }), ["  one", "- two", "+ 2", "  three"]);
+    assert.deepEqual(texts(m.panel.diffBody.children), ["  one", "- two", "+ 2", "  three"]);
     assert.equal(m.panel.state.reviewing, true);
     m.panel.editor.value = "changed after review";
     m.panel.buttons.save.click();
@@ -195,7 +214,7 @@ var ROWS = [
     assert.equal(m.panel.state.original, "b\n");
     m.panel.editor.value = "c\n";
     m.panel.buttons.review.click();
-    assert.deepEqual(m.panel.diffBody.children.map(function (d) { return d.textContent; }), ["- b", "+ c"]);
+    assert.deepEqual(texts(m.panel.diffBody.children), ["- b", "+ c"]);
   }],
   ["a select or a save that cannot be sent shows the error and leaves the controls usable", async function (m) {
     openWithFiles(m);
@@ -263,7 +282,7 @@ var ROWS = [
   }],
   ["every control is disabled while a list, a read or a save is in flight, and freed by its answer", async function (m) {
     function controls() {
-      var rows = m.panel.list.children.filter(function (r) { return r.tagName === "BUTTON"; });
+      var rows = Array.from(m.panel.list.children).filter(function (r) { return r.tagName === "BUTTON"; });
       return rows.map(function (r) { return r.disabled; }).concat([m.panel.editor.disabled, m.panel.buttons.review.disabled,
         m.panel.buttons.reload.disabled, m.panel.buttons.save.disabled, m.panel.buttons.back.disabled]);
     }
@@ -324,6 +343,19 @@ var ROWS = [
     assert.match(m.panel.status.textContent, /Connection lost/);
     m.panel.open();
     assert.equal(m.panel.state.pending.kind, "list");
+  }],
+  ["a list refresh that drops the open file, with a draft and the discard declined, leaves the editor and list usable", async function (m) {
+    openWithFiles(m);
+    m.panel.onRead({ ok: true, id: "project:CLAUDE.md", exists: true, content: "a\n", hash: "h1", writable: true });
+    m.panel.editor.value = "draft\n";
+    m.confirmAnswer = false;
+    var before = m.sent.length;
+    m.panel.open();
+    m.panel.onList({ ok: true, files: [FILES[1]] });
+    assert.equal(m.confirms.length, 1);
+    assert.equal(m.sent.length, before + 1, "only the list was requested");
+    assert.deepEqual([m.panel.state.pending, m.panel.state.selected, m.panel.editor.value], [null, "project:CLAUDE.md", "draft\n"]);
+    assert.deepEqual([m.panel.editor.disabled, m.panel.buttons.review.disabled, m.panel.buttons.reload.disabled, m.panel.list.children[0].disabled], [false, false, false, false]);
   }],
   ["opening the panel again keeps the file and the edits already in the editor", async function (m) {
     openWithFiles(m);
