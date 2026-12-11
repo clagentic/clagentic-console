@@ -97,6 +97,28 @@
   margin-top: var(--space-1);
 }
 
+/* A user's Linux account: a field and a Save button under the user's name. */
+.admin-linux-user-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  margin-top: var(--space-3);
+}
+
+.admin-linux-user-label {
+  font-size: var(--font-size-sm);
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.admin-linux-user-input {
+  max-width: 180px;
+}
+
+.admin-linux-user-error {
+  padding: 0;
+}
+
 .admin-badge {
   font-size: var(--font-size-2xs);
   font-weight: 700;
