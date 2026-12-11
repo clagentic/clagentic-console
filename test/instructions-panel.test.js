@@ -23,10 +23,26 @@ async function mount() {
   var mod = await load("instructions-panel.js");
   var root = new dom.FakeElement("div");
   var sent = [];
-  var m = { connected: true, sent: sent, root: root, mod: mod };
+  var m = { connected: true, sent: sent, rids: [], confirms: [], confirmAnswer: true, root: root, mod: mod };
   m.panel = mod.createInstructionsPanel(root, {
-    send: function (msg) { sent.push(msg); return m.connected; },
+    // `sent` holds each message without its request id; `rids` the ids.
+    send: function (msg) {
+      var plain = Object.assign({}, msg);
+      delete plain.rid;
+      sent.push(plain);
+      m.rids.push(msg.rid);
+      return m.connected;
+    },
     vendor: function () { return "claude"; },
+    confirm: function (text) { m.confirms.push(text); return m.confirmAnswer; },
+  });
+  // A reply answers the request in flight unless the row names another rid.
+  ["onList", "onRead", "onWrite"].forEach(function (name) {
+    var handler = m.panel[name];
+    m.panel[name] = function (msg) {
+      var p = m.panel.state.pending;
+      return handler(Object.assign({ rid: p && p.rid }, msg));
+    };
   });
   return m;
 }
@@ -67,8 +83,9 @@ var ROWS = [
     openWithFiles(m);
     m.panel.onRead({ ok: true, id: "project:CLAUDE.md", exists: true, content: "first", hash: "h1", writable: true });
     m.panel.list.children[1].click();
-    m.panel.onRead({ ok: true, id: "project:CLAUDE.md", exists: true, content: "stale", hash: "h1", writable: true });
-    assert.equal(m.panel.editor.value, "first");
+    m.panel.onRead({ rid: m.rids[0], ok: true, id: "project:CLAUDE.md", exists: true, content: "stale", hash: "h1", writable: true });
+    assert.equal(m.panel.editor.value, "");
+    assert.notEqual(m.panel.state.pending, null, "the read still in flight is not satisfied by another request's reply");
   }],
   ["Review shows the diff before anything is sent, and Save sends exactly the reviewed text with the base hash", async function (m) {
     openWithFiles(m);
@@ -100,6 +117,7 @@ var ROWS = [
   }],
   ["a new file is saved with no base and reported as created", async function (m) {
     openWithFiles(m);
+    m.panel.onRead({ ok: true, id: "project:CLAUDE.md", exists: true, content: "a", hash: "h1", writable: true });
     m.panel.list.children[1].click();
     m.panel.onRead({ ok: true, id: "project:CLAUDE.local.md", exists: false, content: "", hash: null, writable: true });
     m.panel.editor.value = "local\n";
@@ -184,7 +202,7 @@ var ROWS = [
     m.panel.onRead({ ok: true, id: "project:CLAUDE.md", exists: true, content: "a\n", hash: "h1", writable: true });
     m.connected = false;
     m.panel.list.children[1].click();
-    assert.deepEqual([m.panel.state.loading, m.panel.status.textContent, m.panel.editor.value], [false, "Not connected", ""]);
+    assert.deepEqual([m.panel.state.pending, m.panel.status.textContent, m.panel.editor.value], [null, "Not connected", ""]);
     assert.equal(m.panel.status.classList.contains("ps-save-status-error"), true);
     assert.equal(m.panel.buttons.reload.disabled, false, "Reload can retry");
     m.connected = true;
@@ -206,6 +224,115 @@ var ROWS = [
     openWithFiles(m, [{ id: "project:CLAUDE.md", label: "<img src=x onerror=1>", scope: "project", path: "x", exists: true, accessible: true, writable: true }]);
     assert.equal(m.panel.list.children[0].textContent.indexOf("<img"), 0);
     assert.equal(m.panel.list.children[0].children.length, 0);
+  }],
+  ["switching file or Reload with an unsaved draft asks first: cancel keeps the draft, OK loads the other file", async function (m) {
+    openWithFiles(m);
+    m.panel.onRead({ ok: true, id: "project:CLAUDE.md", exists: true, content: "a\n", hash: "h1", writable: true });
+    m.panel.editor.value = "draft\n";
+    var before = m.sent.length;
+    m.confirmAnswer = false;
+    m.panel.list.children[1].click();
+    m.panel.buttons.reload.click();
+    assert.equal(m.confirms.length, 2);
+    assert.equal(m.sent.length, before, "nothing is requested when the user cancels");
+    assert.deepEqual([m.panel.editor.value, m.panel.state.selected, m.panel.state.pending], ["draft\n", "project:CLAUDE.md", null]);
+    m.confirmAnswer = true;
+    m.panel.list.children[1].click();
+    assert.deepEqual(lastSent(m), { type: "instructions_read", vendor: "claude", id: "project:CLAUDE.local.md" });
+    m.panel.onRead({ ok: true, id: "project:CLAUDE.local.md", exists: true, content: "other\n", hash: "h2", writable: true });
+    assert.deepEqual([m.panel.editor.value, m.panel.state.selected], ["other\n", "project:CLAUDE.local.md"]);
+  }],
+  ["a file with no edits is switched or reloaded without asking", async function (m) {
+    openWithFiles(m);
+    m.panel.onRead({ ok: true, id: "project:CLAUDE.md", exists: true, content: "a\n", hash: "h1", writable: true });
+    m.panel.buttons.reload.click();
+    assert.equal(m.confirms.length, 0);
+    assert.equal(lastSent(m).type, "instructions_read");
+  }],
+  ["a reply that is not for the request in flight is ignored, whatever its kind", async function (m) {
+    openWithFiles(m);
+    m.panel.onRead({ rid: "old", ok: true, id: "project:CLAUDE.md", exists: true, content: "stale", hash: "h0", writable: true });
+    assert.deepEqual([m.panel.editor.value, m.panel.state.base, m.panel.state.pending.kind], ["", null, "read"]);
+    m.panel.onWrite({ ok: true, id: "project:CLAUDE.md", hash: "h9" });
+    m.panel.onList({ ok: true, files: [] });
+    assert.equal(m.panel.state.pending.kind, "read");
+    m.panel.onRead({ ok: true, id: "project:CLAUDE.md", exists: true, content: "fresh", hash: "h1", writable: true });
+    assert.deepEqual([m.panel.editor.value, m.panel.state.pending], ["fresh", null]);
+    m.panel.onRead({ ok: true, id: "project:CLAUDE.md", exists: true, content: "late", hash: "h2", writable: true });
+    assert.equal(m.panel.editor.value, "fresh", "a repeated reply finds nothing in flight");
+  }],
+  ["every control is disabled while a list, a read or a save is in flight, and freed by its answer", async function (m) {
+    function controls() {
+      var rows = m.panel.list.children.filter(function (r) { return r.tagName === "BUTTON"; });
+      return rows.map(function (r) { return r.disabled; }).concat([m.panel.editor.disabled, m.panel.buttons.review.disabled,
+        m.panel.buttons.reload.disabled, m.panel.buttons.save.disabled, m.panel.buttons.back.disabled]);
+    }
+    m.panel.open();
+    assert.equal(m.panel.state.pending.kind, "list");
+    assert.equal(m.panel.buttons.reload.disabled, true);
+    assert.equal(m.panel.editor.disabled, true);
+    m.panel.onList({ ok: true, files: FILES });
+    assert.equal(m.panel.state.pending.kind, "read");
+    assert.deepEqual(controls().slice(0, 2), [true, true], "file rows");
+    assert.deepEqual(controls().slice(2, 6), [true, true, true, true]);
+    m.panel.onRead({ ok: true, id: "project:CLAUDE.md", exists: true, content: "a\n", hash: "h1", writable: true });
+    assert.deepEqual(controls().slice(0, 4), [false, false, false, false], "rows and editor are free once the read is answered");
+    m.panel.editor.value = "b\n";
+    m.panel.buttons.review.click();
+    m.panel.buttons.save.click();
+    assert.equal(m.panel.state.pending.kind, "save");
+    assert.deepEqual(controls().slice(0, 2), [true, true], "file rows");
+    assert.deepEqual([m.panel.buttons.reload.disabled, m.panel.buttons.save.disabled, m.panel.buttons.back.disabled], [true, true, true]);
+    var before = m.sent.length;
+    m.panel.list.children[1].click();
+    m.panel.buttons.reload.click();
+    m.panel.buttons.save.click();
+    assert.equal(m.sent.length, before, "nothing else is sent while the save is in flight");
+    m.panel.onWrite({ ok: true, id: "project:CLAUDE.md", hash: "h2" });
+    assert.deepEqual([m.panel.buttons.reload.disabled, m.panel.list.children[0].disabled, m.panel.list.children[1].disabled], [false, false, false]);
+  }],
+  ["a connection lost mid-save resets the request, says so, and frees the controls to retry", async function (m) {
+    openWithFiles(m);
+    m.panel.onRead({ ok: true, id: "project:CLAUDE.md", exists: true, content: "a\n", hash: "h1", writable: true });
+    m.panel.editor.value = "b\n";
+    m.panel.buttons.review.click();
+    m.panel.buttons.save.click();
+    var saveRid = m.rids[m.rids.length - 1];
+    m.panel.connectionLost();
+    assert.equal(m.panel.state.pending, null);
+    assert.match(m.panel.result.textContent, /Connection lost/);
+    assert.deepEqual([m.panel.buttons.save.disabled, m.panel.buttons.back.disabled, m.panel.buttons.reload.disabled, m.panel.state.reviewing], [false, false, false, true]);
+    m.panel.onWrite({ rid: saveRid, ok: true, id: "project:CLAUDE.md", hash: "h2" });
+    assert.equal(m.panel.state.base, "h1", "the answer to the dropped save is ignored");
+    m.panel.buttons.save.click();
+    assert.equal(lastSent(m).type, "instructions_write");
+    assert.equal(lastSent(m).base, "h1");
+  }],
+  ["a connection lost mid-read or mid-list shows a note and Reload retries; with nothing in flight it changes nothing", async function (m) {
+    openWithFiles(m);
+    m.panel.connectionLost();
+    assert.match(m.panel.status.textContent, /Connection lost/);
+    assert.equal(m.panel.status.classList.contains("ps-save-status-error"), true);
+    assert.equal(m.panel.buttons.reload.disabled, false);
+    m.panel.buttons.reload.click();
+    m.panel.onRead({ ok: true, id: "project:CLAUDE.md", exists: true, content: "a\n", hash: "h1", writable: true });
+    assert.equal(m.panel.editor.value, "a\n");
+    m.panel.connectionLost();
+    assert.equal(m.panel.status.textContent, "");
+    m.panel.open();
+    m.panel.connectionLost();
+    assert.match(m.panel.status.textContent, /Connection lost/);
+    m.panel.open();
+    assert.equal(m.panel.state.pending.kind, "list");
+  }],
+  ["opening the panel again keeps the file and the edits already in the editor", async function (m) {
+    openWithFiles(m);
+    m.panel.onRead({ ok: true, id: "project:CLAUDE.md", exists: true, content: "a\n", hash: "h1", writable: true });
+    m.panel.editor.value = "draft\n";
+    var before = m.sent.length;
+    openWithFiles(m);
+    assert.equal(m.sent.length, before + 1, "only the list is requested");
+    assert.deepEqual([m.panel.editor.value, m.panel.state.pending], ["draft\n", null]);
   }],
 ];
 

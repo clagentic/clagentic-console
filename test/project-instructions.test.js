@@ -151,6 +151,18 @@ var CLAUDE_MD = "# Project\n@docs/style.md\n@../outside.md\n@/etc/hostname\nExam
 //   run(f, r, ws)  the steps and assertions
 var ROWS = [
   {
+    name: "every answer, refusals included, carries the request id the page sent; none is added when none was sent",
+    files: { "project/CLAUDE.md": "a" },
+    run: function (f, r, ws) {
+      assert.equal(r.call(ws, { type: "instructions_list", rid: "r1" }).rid, "r1");
+      assert.equal(r.call(ws, { type: "instructions_read", id: "project:CLAUDE.md", rid: "r2" }).rid, "r2");
+      assert.equal(r.call(ws, { type: "instructions_read", id: "nope", rid: "r3" }).rid, "r3");
+      assert.equal(r.call(ws, { type: "instructions_write", id: "project:CLAUDE.md", content: "b", base: "stale", rid: "r4" }).rid, "r4");
+      assert.equal(r.call(ws, { type: "instructions_write", id: "project:CLAUDE.md", content: "b", base: sha("a"), rid: "r5" }).rid, "r5");
+      assert.equal("rid" in r.list(ws), false);
+    },
+  },
+  {
     name: "AC1 lists each file with its scope; an outside import is named, not accessible, and never read",
     files: {
       "project/CLAUDE.md": CLAUDE_MD, "project/CLAUDE.local.md": "local", "project/docs/style.md": "style",
