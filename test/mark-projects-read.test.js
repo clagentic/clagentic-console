@@ -7,8 +7,6 @@
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
-var fs = require("fs");
-var path = require("path");
 
 var dom = require("./fake-dom-prompt-cards");
 var harness = require("./access-harness");
@@ -81,6 +79,9 @@ var MENU_ROWS = [
   { name: "folder with no unread members: no item",
     open: function (b) { b.menus.showFolderCtxMenu(b.anchor, "idle"); },
     label: "Mark folder as read", shown: false },
+  { name: "closed connection: item shown, a click sends nothing (the guard the other menu items use)",
+    open: function (b) { b.menus.showProjectCtxMenu(b.anchor, "alpha", "Alpha", null, "right"); },
+    label: "Mark as read", shown: true, connected: false, sends: [] },
 ];
 
 test("the mark-as-read menu items appear only for unread, and a click sends one message per affected project", async function (t) {
@@ -93,44 +94,73 @@ test("the mark-as-read menu items appear only for unread, and a click sends one 
     assert.equal(!!item, row.shown, row.name);
     if (!row.shown) continue;
     assert.deepEqual(b.sent, [], row.name + ": nothing is sent before the click");
+    if (row.connected === false) b.store.set({ connected: false });
     b.press(item);
     assert.deepEqual(b.sent, row.sends, row.name);
   }
 });
 
-test("the mark-as-read send is guarded like the other menu items: a closed connection sends nothing", async function (t) {
-  var b = await browser(t, LIST, "home");
-  b.menus.showProjectCtxMenu(b.anchor, "alpha", "Alpha", null, "right");
-  b.store.set({ connected: false });
-  b.press(b.item("Mark as read"));
-  assert.deepEqual(b.sent, []);
-});
-
-// The mobile pieces: the Projects sheet is built by sidebar-mobile.js, which
-// cannot be imported under node:test, so its wiring is pinned by source and the
-// shared helper it calls is driven for real.
-test("mobile: the Projects tab offers Mark all as read only when its total is above 0, through the shared helper", async function (t) {
-  var src = fs.readFileSync(path.join(__dirname, "..", "lib", "public", "modules", "sidebar-mobile.js"), "utf8");
-  assert.match(src, /var unreadAll = unreadSlugs\(projectsOverride \|\| getCachedProjectList\(\)\);\s*if \(unreadAll\.length > 0\) \{/);
-  assert.match(src, /textContent = "Mark all as read"/);
-  assert.match(src, /markProjectsRead\(unreadAll\)/);
-  assert.match(src, /renderSheetProjects\(listEl, projects\)/, "an open sheet repaints from the broadcast");
-  var projectMenuCalls = src.match(/showProjectCtxMenu\(/g) || [];
-  assert.ok(projectMenuCalls.length >= 2, "the phone rows open the shared project menu");
-  assert.doesNotMatch(src, /mark_cross_project_read/, "the message is built in the helper only");
-
+// The phone Projects sheet: the real sidebar-mobile.js and its real imports run
+// over the fake DOM. Only the page nodes the sheet needs are stubbed: the sheet
+// with its title and list, and the Projects tab badge.
+test("mobile: the Projects sheet offers Mark all as read only above 0, a click sends one message per project, and the next list update repaints it", async function (t) {
   await dom.setupToolsEnv(t);
-  var helper = await import(dom.moduleUrl("project-unread.js"));
+  global.requestAnimationFrame = function (fn) { fn(); return 0; };
   var storeMod = await import(dom.moduleUrl("store.js"));
-  var wsRef = await import(dom.moduleUrl("ws-ref.js"));
+  storeMod.store.set({ currentSlug: "home", connected: true });
   var sent = [];
-  storeMod.store.set({ connected: true });
+  var wsRef = await import(dom.moduleUrl("ws-ref.js"));
   wsRef.setWs({ readyState: 1, send: function (raw) { sent.push(JSON.parse(raw)); } });
-  assert.deepEqual(helper.unreadSlugs(LIST), ["alpha", "gamma", "home"], "the tab total counts every project with unread");
-  assert.deepEqual(helper.unreadSlugs([{ slug: "a", unread: 0 }]), [], "total 0: no control");
-  assert.equal(helper.markProjectsRead(helper.unreadSlugs(LIST)), 3);
-  assert.deepEqual(sent.map(function (m) { return m.slug; }), ["alpha", "gamma", "home"]);
-  assert.ok(sent.every(function (m) { return m.type === "mark_cross_project_read"; }));
+  var sidebarProjects = await import(dom.moduleUrl("sidebar-projects.js"));
+  var mobile = await import(dom.moduleUrl("sidebar-mobile.js"));
+
+  var sheet = new dom.FakeElement("div");
+  var title = new dom.FakeElement("div");
+  title.className = "mobile-sheet-title";
+  var listEl = new dom.FakeElement("div");
+  listEl.className = "mobile-sheet-list";
+  var backdrop = new dom.FakeElement("div");
+  backdrop.className = "overlay-modal-backdrop";
+  var dialog = new dom.FakeElement("div");
+  dialog.className = "overlay-modal-dialog";
+  [title, listEl, backdrop, dialog].forEach(function (el) { sheet.appendChild(el); });
+  var tabBadge = new dom.FakeElement("span");
+  global.document.getElementById = function (id) { return id === "mobile-sheet" ? sheet : null; };
+  global.document.querySelector = function (sel) {
+    if (sel === "#mobile-sheet .mobile-sheet-list") return listEl;
+    if (sel === "#mob-tab-projects .mobile-tab-projects-badge") return tabBadge;
+    return null;
+  };
+  var markAll = function () { return listEl.querySelectorAll(".mobile-projects-mark-read-btn"); };
+  var badgeTexts = function () { return listEl.querySelectorAll(".mobile-project-unread").map(function (b) { return b.textContent; }); };
+
+  sidebarProjects.renderIconStrip(LIST, "home", {});
+  mobile.openMobileSheet("projects");
+  assert.equal(title.textContent, "Projects");
+  assert.equal(markAll().length, 1, "total above 0: the control is shown");
+  assert.equal(markAll()[0].textContent, "Mark all as read");
+  assert.ok(badgeTexts().indexOf("3") !== -1 && badgeTexts().indexOf("2") !== -1, "the rows show their counts");
+
+  assert.deepEqual(sent, [], "nothing is sent before the click");
+  markAll()[0].click();
+  assert.deepEqual(sent, [
+    { type: "mark_cross_project_read", slug: "alpha" },
+    { type: "mark_cross_project_read", slug: "gamma" },
+    { type: "mark_cross_project_read", slug: "home" },
+  ], "one message per project with unread");
+
+  // The server re-broadcast: the open sheet repaints from it, without the cleared badges.
+  var cleared = LIST.map(function (p) { return Object.assign({}, p, { unread: 0 }); });
+  mobile.updateMobileProjectsTabBadge(cleared);
+  assert.deepEqual(badgeTexts(), [], "the cleared badges are gone");
+  assert.equal(markAll().length, 0, "total 0: the control is gone");
+  assert.ok(tabBadge.classList.contains("hidden"), "the tab badge hides with it");
+  assert.equal(sent.length, 3, "the repaint sends nothing");
+
+  var partial = LIST.map(function (p) { return Object.assign({}, p, { unread: p.slug === "gamma" ? 2 : 0 }); });
+  mobile.updateMobileProjectsTabBadge(partial);
+  assert.ok(badgeTexts().indexOf("2") !== -1 && badgeTexts().indexOf("3") === -1, "an uncleared project keeps its badge");
+  assert.equal(markAll().length, 1);
 });
 
 test("a mark clears that slug for that client only, and the re-broadcast list shows it at 0 with the others unchanged", async function (t) {
