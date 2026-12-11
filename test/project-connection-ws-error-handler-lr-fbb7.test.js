@@ -64,6 +64,7 @@ function makeCtx(overrides) {
       modelsByVendor: {},
       currentModel: null,
       slashCommands: null,
+      slashCommandsFor: function () { return null; },
       capabilitiesByVendor: {},
       createSession: function (opts, ws) {
         var s = makeSession(1);
