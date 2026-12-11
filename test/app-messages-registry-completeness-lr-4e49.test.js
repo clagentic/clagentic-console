@@ -138,6 +138,8 @@ var ORIGINAL_CASE_LABELS = [
   "set_image_retention_result", "term_error", "loop_rerun_started",
   // The Instructions panel's answers: the file list, one file, a save.
   "instructions_list_result", "instructions_read_result", "instructions_write_result",
+  // The live context occupancy a Codex turn reports while it runs.
+  "context_live",
 ];
 
 var REGISTRY_FILES = [
