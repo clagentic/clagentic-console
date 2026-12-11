@@ -1137,6 +1137,27 @@ longer compacting (see the `status` handler in
 `lib/sdk-message-processor.js`) — the meter does not wait for the next
 turn's `result` event to reflect the provider's post-compaction accounting.
 
+### Live Codex figure (lr-0087f7)
+
+While a Codex turn runs, each `thread/tokenUsage/updated` also yields a
+`context_live` yoke event (`lib/yoke/adapters/codex.js`) carrying the same
+input-token figure the turn-end result will report and the vendor's own
+`modelContextWindow` only when it is positive. `lib/sdk-message-processor.js`
+passes it to a per-session trailing-edge throttle (`lib/live-context.js`):
+the first figure of a window starts a timer, later ones replace the pending
+figure, and the timer sends the newest as a `context_live` message with
+`sendToSession` (live only, never recorded). One constant,
+`LIVE_CONTEXT_INTERVAL_MS` (2000 ms), sets the cadence, so a session sends at
+most one per interval. The pending push is cancelled when the turn's `result`
+is processed (before any early return in that handler) and when the query
+ends. The browser handler (`app-messages.js` -> `applyLiveContext` in
+`app-panels.js`) writes the same `contextData` the result writes, so the
+header meter, context panel and clear-context label agree; it is ignored
+during history replay, and a missing or non-positive window leaves the window
+unknown. **The turn-end `result` figure remains authoritative** and overwrites
+the live one. Codex only: the Claude meter is unchanged (it moves at the
+turn's result and on the post-turn `getContextUsage()` read).
+
 ### The getContextUsage() dependency (lr-be51e4)
 
 The Claude window size and the rich popover data come only from the SDK's

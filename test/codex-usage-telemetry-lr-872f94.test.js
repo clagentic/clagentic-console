@@ -260,3 +260,50 @@ test("lr-872f94: account/rateLimits/updated still emits utilization (0-1 fractio
 
   handle.close();
 });
+
+// lr-0087f7: thread/tokenUsage/updated during an active turn also emits the
+// live context event. One table drives the real flattener through the handle.
+// The window is the vendor's own or absent; there is no default.
+var LIVE_CONTEXT_ROWS = [
+  { name: "active turn + positive window", started: true, window: 272000, live: [{ used: 1200, contextWindow: 272000 }] },
+  { name: "active turn + null window", started: true, window: null, live: [{ used: 1200 }] },
+  { name: "active turn + zero window", started: true, window: 0, live: [{ used: 1200 }] },
+  { name: "active turn + absent window", started: true, window: undefined, live: [{ used: 1200 }] },
+  { name: "no active turn", started: false, window: 272000, live: [] },
+];
+
+LIVE_CONTEXT_ROWS.forEach(function (row) {
+  test("lr-0087f7: live context event: " + row.name, async function () {
+    var fake = buildFakeAppServer();
+    var handle = createCodexQueryHandle(fake.appServer, { model: "gpt-5.5" });
+
+    handle.pushMessage("hello");
+    await new Promise(function (r) { setImmediate(r); });
+
+    if (row.started) {
+      fake.dispatch({ method: "turn/started", params: { threadId: "test-thread-1", turn: { id: "turn-1" } } });
+    }
+    var tokenUsage = {
+      total: { inputTokens: 1200, outputTokens: 340, cachedInputTokens: 500, reasoningOutputTokens: 220, totalTokens: 2260 },
+      last: { inputTokens: 1200, outputTokens: 340, cachedInputTokens: 500, reasoningOutputTokens: 220, totalTokens: 2260 },
+    };
+    if (row.window !== undefined) tokenUsage.modelContextWindow = row.window;
+    fake.dispatch({ method: "thread/tokenUsage/updated", params: { threadId: "test-thread-1", turnId: "turn-1", tokenUsage: tokenUsage } });
+    fake.dispatch({ method: "turn/completed", params: { threadId: "test-thread-1", turn: { id: "turn-1", status: "completed" } } });
+
+    var events = await collectUntilResult(handle);
+    var live = events.filter(function (e) { return e.yokeType === "context_live"; }).map(function (e) {
+      var o = { used: e.used };
+      if ("contextWindow" in e) o.contextWindow = e.contextWindow;
+      return o;
+    });
+    assert.deepEqual(live, row.live);
+
+    // The turn-end result keeps its shape: figure and window as before.
+    var result = events.filter(function (e) { return e.yokeType === "result"; })[0];
+    assert.equal(result.lastStreamInputTokens, 1200);
+    assert.equal(result.modelUsage["gpt-5.5"].contextWindow, row.window > 0 ? row.window : null);
+
+    handle.close();
+  });
+});
