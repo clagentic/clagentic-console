@@ -351,6 +351,212 @@ test("sendIPCCommand resolves {ok:false, error:'timeout'} when old daemon never 
   }
 });
 
+// ─── an unanswered legacy socket is unknown, not gone ───────────────────────
+
+var childProcess = require("child_process");
+
+// A listening legacy socket that never answers. A listener in this process
+// would accept at once, so the listener is a child that blocks its event loop
+// right after listen(); fillers then occupy its one-slot accept queue, and the
+// probe's connect gets no answer (timeout) or an immediate EAGAIN (error): both
+// are the "unresponsive" state. Nothing here depends on a clock the load could
+// move: the queue is kernel state, and the child's own exit is only a backstop
+// set well above the longest a test can run, so it never ends the block early.
+var CLI_TIMEOUT_MS = 30000;
+var WARN_WAIT_MS = 10000;
+// Worst case of one test: the warn wait plus two CLI runs, each at its timeout.
+var TEST_WORST_CASE_MS = WARN_WAIT_MS + 2 * CLI_TIMEOUT_MS;
+var LISTENER_SELF_EXIT_MS = 3 * TEST_WORST_CASE_MS;
+var BLOCKED_LISTENER = [
+  "var net = require('net');",
+  "var s = net.createServer();",
+  "s.listen({ path: process.argv[1], backlog: 1 }, function () {",
+  "  process.stdout.write('ready\\n');",
+  "  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, " + LISTENER_SELF_EXIT_MS + ");",
+  "  process.exit(0);",
+  "});",
+].join("\n");
+
+async function startUnansweredOldDaemon(sockPath) {
+  try { fs.unlinkSync(sockPath); } catch (e) {}
+  var child = childProcess.spawn(process.execPath, ["-e", BLOCKED_LISTENER, sockPath], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  var exited = new Promise(function (resolve) { child.once("exit", resolve); });
+  await new Promise(function (resolve, reject) {
+    child.once("error", reject);
+    exited.then(function () { reject(new Error("blocked listener exited before ready")); });
+    child.stdout.once("data", resolve);
+  });
+  var fillers = [];
+  await Promise.all([0, 1, 2, 3].map(function () {
+    return new Promise(function (resolve) {
+      var c = net.connect(sockPath);
+      fillers.push(c);
+      c.on("connect", resolve);
+      c.on("error", resolve);
+    });
+  }));
+  return {
+    close: async function () {
+      fillers.forEach(function (c) { try { c.destroy(); } catch (e) {} });
+      child.kill("SIGKILL");
+      await exited;
+      try { fs.unlinkSync(sockPath); } catch (e) {}
+    },
+  };
+}
+
+// A node child against the same CLAGENTIC home, never a real install.
+function runNode(nodeArgs, extraEnv) {
+  var env = Object.assign({}, process.env, { CLAGENTIC_CONSOLE_HOME: tmpHome }, extraEnv || {});
+  delete env.CLAGENTIC_HOME;
+  return new Promise(function (resolve) {
+    childProcess.execFile(process.execPath, nodeArgs,
+      { env: env, timeout: CLI_TIMEOUT_MS },
+      function (err, stdout, stderr) {
+        resolve({ code: err ? err.code : 0, stdout: stdout, stderr: stderr });
+      });
+  });
+}
+
+// The CLI verb through the real entry point.
+function runCliVerb(args) {
+  return runNode([path.join(__dirname, "..", "bin", "cli.js")].concat(args));
+}
+
+// Waits for fn() to hold, polling, bounded; the probe is not on a fixed clock.
+async function waitFor(fn, ms) {
+  var deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (fn()) return true;
+    await new Promise(function (r) { setTimeout(r, 50); });
+  }
+  return fn();
+}
+
+test("unanswered legacy socket: probe is unresponsive, ensureConfigDir and the verbs leave it and do not say no daemon", async function () {
+  if (process.platform === "win32") return;
+
+  var oldSock = config.oldSocketPath();
+  var daemon = await startUnansweredOldDaemon(oldSock);
+  var warnings = [];
+  var origWarn = console.warn;
+  console.warn = function () { warnings.push([].slice.call(arguments).join(" ")); };
+
+  try {
+    // AC1: the probe exposes the state; ensureConfigDir does not unlink.
+    var result = await config.checkOldDaemon();
+    assert.strictEqual(result.alive, false);
+    assert.strictEqual(result.denied, null);
+    assert.ok(result.state === "timeout" || result.state === "error", "state: " + result.state);
+    assert.ok(/did not answer/.test(result.unresponsive), "unresponsive: " + result.unresponsive);
+
+    config.ensureConfigDir();
+    assert.ok(await waitFor(function () {
+      return warnings.some(function (w) { return w.indexOf("did not answer") !== -1; });
+    }, WARN_WAIT_MS), "ensureConfigDir must warn that the legacy socket did not answer: " + JSON.stringify(warnings));
+    assert.ok(fs.existsSync(oldSock), "an unanswered legacy socket must not be unlinked");
+    assert.ok(!warnings.some(function (w) { return w.indexOf("Removed") !== -1; }));
+    console.warn = origWarn;
+
+    // AC2: --shutdown and --restart report unknown state and exit 1.
+    var verbs = [
+      { args: ["--shutdown"], text: function (r) { return r.stderr; } },
+      { args: ["--restart", "--json"], text: function (r) { return r.stdout; } },
+    ];
+    for (var i = 0; i < verbs.length; i++) {
+      var r = await runCliVerb(verbs[i].args);
+      var out = verbs[i].text(r);
+      assert.strictEqual(r.code, 1, verbs[i].args.join(" ") + " exit code: " + JSON.stringify(r));
+      assert.ok(/did not answer/.test(out), verbs[i].args.join(" ") + ": " + JSON.stringify(r));
+      assert.ok(!/No running daemon found|no-daemon/.test(r.stdout + r.stderr), JSON.stringify(r));
+    }
+    assert.ok(fs.existsSync(oldSock), "the verbs must not unlink the legacy socket");
+  } finally {
+    console.warn = origWarn;
+    await daemon.close();
+  }
+});
+
+// A start over an unanswered legacy socket stops at the port check: the socket
+// is left, nothing is spawned. Dev mode has no non-interactive entry through
+// bin/cli.js (a start without a live daemon opens the wizard, which needs a
+// TTY), so its row calls the real devMode export in a child.
+var DEV_START = "require(process.argv[1]).devMode('multi', false, null, false, " +
+  "{ port: Number(process.argv[2]), cwd: process.argv[3] });";
+var daemonLaunchPath = path.join(__dirname, "..", "lib", "cli", "daemon-launch.js");
+
+var START_ROWS = [
+  {
+    name: "production start (bin/cli.js --yes)",
+    sock: function () { return config.oldSocketPath(); },
+    run: function (port) {
+      return runCliVerb(["--yes", "--no-update", "--no-https", "-p", String(port)]);
+    },
+  },
+  {
+    name: "dev-mode start (devMode)",
+    sock: function () { return path.join(tmpHome, "daemon-dev.sock"); },
+    run: function (port) {
+      return runNode(["-e", DEV_START, daemonLaunchPath, String(port), tmpHome],
+        { CLAGENTIC_CONSOLE_DEV: "1" });
+    },
+  },
+];
+
+START_ROWS.forEach(function (row) {
+  test("unanswered legacy socket, port held: " + row.name + " stops at the port check and leaves the socket", async function () {
+    if (process.platform === "win32") return;
+
+    var sock = row.sock();
+    var daemon = await startUnansweredOldDaemon(sock);
+    var holder = net.createServer();
+    await new Promise(function (resolve) { holder.listen(0, resolve); });
+    try {
+      var r = await row.run(holder.address().port);
+      var out = r.stdout + r.stderr;
+      assert.strictEqual(r.code, 1, "exit code: " + JSON.stringify(r));
+      assert.ok(/did not answer/.test(out), "must report the legacy socket did not answer: " + JSON.stringify(r));
+      assert.ok(/already in use/.test(out), "must stop at the port check: " + JSON.stringify(r));
+      assert.ok(fs.existsSync(sock), "the legacy socket must remain");
+      ["daemon.sock", "daemon-dev.sock", "daemon.json", "daemon-dev.json"].forEach(function (name) {
+        assert.ok(!fs.existsSync(path.join(config.CONFIG_DIR, name)), "no daemon may start: " + name + " exists");
+      });
+    } finally {
+      await new Promise(function (resolve) { holder.close(resolve); });
+      await daemon.close();
+    }
+  });
+});
+
+test("refused legacy socket: probe says refused, ensureConfigDir unlinks it, --shutdown says no daemon", async function () {
+  if (process.platform === "win32") return;
+
+  var oldSock = config.oldSocketPath();
+  try { fs.unlinkSync(oldSock); } catch (e) {}
+  fs.writeFileSync(oldSock, "");
+
+  var origWarn = console.warn;
+  console.warn = function () {};
+  try {
+    var result = await config.checkOldDaemon();
+    assert.strictEqual(result.state, "refused");
+    assert.strictEqual(result.unresponsive, null);
+
+    config.ensureConfigDir();
+    assert.ok(await waitFor(function () { return !fs.existsSync(oldSock); }, 10000),
+      "a refused legacy socket is proven gone and is unlinked");
+  } finally {
+    console.warn = origWarn;
+    try { fs.unlinkSync(oldSock); } catch (e) {}
+  }
+
+  var r = await runCliVerb(["--shutdown"]);
+  assert.strictEqual(r.code, 1);
+  assert.ok(/No running daemon found\./.test(r.stderr), JSON.stringify(r));
+});
+
 // ─── NIT 3 regression: ensureConfigDir() must not unlink a live old socket ───
 
 test("ensureConfigDir() does NOT immediately unlink a live old socket (defers to liveness probe)", async function () {
