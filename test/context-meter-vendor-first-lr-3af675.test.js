@@ -381,3 +381,222 @@ test('lr-3af675: no compaction was in progress -> no extra context_usage re-read
 
   assert.equal(getContextUsageCalls, 0, 'getContextUsage must only be re-read on a genuine compacting -> not-compacting transition');
 });
+
+// ---------------------------------------------------------------------------
+// (E2) degradation: getContextUsage() is undocumented upstream, so an unusable
+//      result must leave the meter in its unknown state (lr-be51e4). One table
+//      drives the real processSDKMessage entry point for the turn result and
+//      the post-compaction read alike.
+// ---------------------------------------------------------------------------
+
+var GOOD_USAGE = { totalTokens: 1000, maxTokens: 200000, percentage: 0.5, model: 'm', categories: [], memoryFiles: [], isAutoCompactEnabled: true };
+var PRIOR_USAGE = { totalTokens: 5, maxTokens: 100000 };
+
+var USAGE_CASES = [
+  { name: 'usable result', handle: function () { return { getContextUsage: function () { return Promise.resolve(GOOD_USAGE); } }; }, stored: true },
+  { name: 'rejects', handle: function () { return { getContextUsage: function () { return Promise.reject(new Error('boom')); } }; } },
+  { name: 'throws synchronously', handle: function () { return { getContextUsage: function () { throw new Error('boom'); } }; } },
+  { name: 'method absent', handle: function () { return {}; } },
+  { name: 'no query handle', handle: function () { return null; } },
+  { name: 'resolves null', handle: function () { return { getContextUsage: function () { return Promise.resolve(null); } }; } },
+  { name: 'resolves a non-object', handle: function () { return { getContextUsage: function () { return Promise.resolve('x'); } }; } },
+  { name: 'maxTokens missing', handle: function () { return { getContextUsage: function () { return Promise.resolve({ totalTokens: 9 }); } }; } },
+  { name: 'maxTokens zero', handle: function () { return { getContextUsage: function () { return Promise.resolve({ totalTokens: 9, maxTokens: 0 }); } }; } },
+  { name: 'maxTokens negative', handle: function () { return { getContextUsage: function () { return Promise.resolve({ totalTokens: 9, maxTokens: -5 }); } }; } },
+  { name: 'maxTokens NaN', handle: function () { return { getContextUsage: function () { return Promise.resolve({ totalTokens: 9, maxTokens: NaN }); } }; } },
+  { name: 'maxTokens a string', handle: function () { return { getContextUsage: function () { return Promise.resolve({ totalTokens: 9, maxTokens: '200000' }); } }; } },
+  { name: 'usable window, optional sections wrong-typed', handle: function () { return { getContextUsage: function () { return Promise.resolve({ maxTokens: 200000, categories: 'x', memoryFiles: 7, messageBreakdown: 'y' }); } }; }, stored: true },
+];
+
+async function drive(handleFactory, event) {
+  var { attachMessageProcessor } = await import('../lib/sdk-message-processor.js');
+  var sent = [];
+  var sm = {
+    skillMeta: [], workflowMeta: [], skillNames: [], slashCommands: null,
+    currentModel: null, _savedDefaultModel: null,
+    sendAndRecord: function (session, obj) { sent.push(obj); },
+    sendToSession: function (session, obj) { sent.push(obj); },
+    saveSessionFile: function () {}, broadcastSessionList: function () {},
+    modelsByVendor: {}, availableModels: [], availableVendors: [], installedVendors: [],
+  };
+  var processor = attachMessageProcessor({
+    sm: sm, send: function (obj) { sent.push(obj); },
+    slug: 'test-slug', cwd: '/tmp', pushModule: null,
+    getNotificationsModule: function () { return null; },
+    adapter: { vendor: 'claude' },
+    onProcessingChanged: function () {}, onTurnDone: null, onAutoTitle: null, opts: {},
+    discoverSkillDirs: function () { return []; }, mergeSkills: function () { return []; },
+    discoverWorkflows: function () { return []; }, discoverSkillsWithMeta: function () { return []; },
+    mergeSkillsWithMeta: function () { return []; }, getSDK: null,
+  });
+  var session = {
+    localId: 's-' + Math.random(), cliSessionId: null, vendor: 'claude', history: [],
+    messageUUIDs: [], blocks: {}, sentToolResults: {}, pendingPermissions: {},
+    pendingElicitations: {}, pendingAskUser: {}, activeTaskToolIds: {},
+    taskIdMap: {}, streamedText: false, responsePreview: '', isProcessing: false,
+    loop: null, compacting: event.yokeType === 'status', lastContextUsage: PRIOR_USAGE,
+    queryInstance: handleFactory(),
+  };
+  var errors = [];
+  var origError = console.error;
+  console.error = function () { errors.push(Array.prototype.join.call(arguments, ' ')); };
+  try {
+    processor.processSDKMessage(session, event);
+    await new Promise(function (r) { setImmediate(r); });
+  } finally {
+    console.error = origError;
+  }
+  return { sent: sent, session: session, errors: errors, processor: processor };
+}
+
+var USAGE_EVENTS = [
+  { label: 'turn result', event: function () { return { yokeType: 'result', cost: 0.01, duration: 1, usage: null, modelUsage: null }; }, ack: 'done' },
+  { label: 'post-compaction', event: function () { return { yokeType: 'status', status: 'idle' }; }, ack: 'compacting' },
+];
+
+for (var ue = 0; ue < USAGE_EVENTS.length; ue++) {
+  for (var uc = 0; uc < USAGE_CASES.length; uc++) {
+    (function (evt, c) {
+      test('lr-be51e4: ' + evt.label + ' with getContextUsage ' + c.name + ' ' + (c.stored ? 'stores and sends it once' : 'keeps the meter unknown without throwing'), async function () {
+        var r = await drive(c.handle, evt.event());
+        var ctxMsgs = r.sent.filter(function (m) { return m.type === 'context_usage'; });
+        assert.ok(r.sent.some(function (m) { return m.type === evt.ack; }), 'the ' + evt.ack + ' message is still sent');
+        assert.equal(r.sent.filter(function (m) { return m.type === 'toast' || (m.type === 'error' && /context/i.test(m.text || '')); }).length, 0, 'no user-facing error');
+        if (c.stored) {
+          assert.equal(ctxMsgs.length, 1);
+          assert.notEqual(r.session.lastContextUsage, PRIOR_USAGE);
+          assert.equal(r.session.lastContextUsage, ctxMsgs[0].data);
+        } else {
+          assert.equal(ctxMsgs.length, 0, 'no context_usage message carries an unusable result');
+          assert.equal(r.session.lastContextUsage, PRIOR_USAGE, 'the unusable result does not replace the last good one');
+        }
+      });
+    })(USAGE_EVENTS[ue], USAGE_CASES[uc]);
+  }
+}
+
+test('lr-be51e4: a drifted shape logs one line per session naming the fields, however many results arrive', async function () {
+  var drifted = { maxTokens: 200000, totalTokens: 'lots', categories: 'x' };
+  var r = await drive(function () { return { getContextUsage: function () { return Promise.resolve(drifted); } }; },
+    { yokeType: 'result', cost: 0.01, duration: 1, usage: null, modelUsage: null });
+  var origError = console.error;
+  var lines = [];
+  console.error = function () { lines.push(Array.prototype.join.call(arguments, ' ')); };
+  try {
+    r.processor.processSDKMessage(r.session, { yokeType: 'result', cost: 0.01, duration: 1, usage: null, modelUsage: null });
+    r.processor.processSDKMessage(r.session, { yokeType: 'result', cost: 0.01, duration: 1, usage: null, modelUsage: null });
+    await new Promise(function (res) { setImmediate(res); });
+  } finally {
+    console.error = origError;
+  }
+  var drift = r.errors.concat(lines).filter(function (l) { return l.indexOf('[clagentic-console]') !== -1 && l.indexOf('shape') !== -1; });
+  assert.equal(drift.length, 1, 'exactly one drift line for the session: ' + JSON.stringify(drift));
+  assert.match(drift[0], /totalTokens \(expected number, got string\)/);
+  assert.match(drift[0], /categories \(expected array, got string\)/);
+  assert.match(drift[0], /percentage \(missing\)/);
+  assert.doesNotMatch(drift[0], /autoCompactThreshold|messageBreakdown/, 'fields the SDK declares optional are not reported when absent');
+});
+
+test('lr-be51e4: a sender-side-unusable worker context_usage meta event is dropped by the bridge, a usable one stored', async function () {
+  var { createSDKBridge } = await import('../lib/sdk-bridge.js');
+  var cases = [
+    { data: { maxTokens: 0 }, stored: false },
+    { data: { maxTokens: 'x' }, stored: false },
+    { data: null, stored: false },
+    { data: GOOD_USAGE, stored: true },
+  ];
+  for (var i = 0; i < cases.length; i++) {
+    var messages = [];
+    var sm = {
+      sessions: new Map(), currentModel: null, currentPermissionMode: null, currentEffort: null,
+      currentBetas: [], modelsByVendor: {}, availableVendors: [], installedVendors: [], defaultVendor: 'claude',
+      saveSessionFile: function () {}, broadcastSessionList: function () {},
+      getActiveSession: function () { return null; }, setSlashCommandsForVendor: function () {},
+      sendAndRecord: function (s, o) { messages.push(o); },
+      sendToSession: function (s, o) { messages.push(o); },
+    };
+    var events = [{ type: '_worker_meta', subtype: 'context_usage', data: { type: 'context_usage', data: cases[i].data } }];
+    var handle = {
+      _adapterState: null,
+      [Symbol.asyncIterator]: function () {
+        var idx = 0;
+        return { next: function () { return Promise.resolve(idx < events.length ? { value: events[idx++], done: false } : { value: undefined, done: true }); } };
+      },
+      pushMessage: function () {}, close: function () {}, endInput: function () {}, abort: function () {},
+    };
+    var adapter = {
+      vendor: 'claude', createQuery: async function () { return handle; },
+      init: function () { return Promise.resolve({ models: [], skills: [] }); },
+      supportedModels: function () { return Promise.resolve([]); },
+      generateTitle: null, renameSession: null, forkSession: null,
+    };
+    var bridge = createSDKBridge({
+      cwd: '/tmp/test-project', slug: 'test-project', sessionManager: sm,
+      send: function (m) { messages.push(m); }, adapter: adapter, adapters: { claude: adapter },
+      onProcessingChanged: function () {}, getConfig: null,
+    });
+    var session = {
+      localId: 9000 + i, queryInstance: null, messageQueue: null, abortController: null, isProcessing: true,
+      cliSessionId: null, history: [], blocks: {}, sentToolResults: {}, pendingPermissions: {},
+      pendingAskUser: {}, pendingElicitations: {}, activeTaskToolIds: {}, singleTurn: false,
+      lastActivityAt: Date.now(), _isCountedLive: false, _adapterWorkerState: null, _workerExitPromise: null,
+      lastStreamInputTokens: 0, model: null, lastContextUsage: PRIOR_USAGE,
+    };
+    sm.sessions.set(session.localId, session);
+    await bridge.startQuery(session, 'hello', null, null);
+    await new Promise(function (r) { setImmediate(r); });
+    var ctxMsgs = messages.filter(function (m) { return m.type === 'context_usage'; });
+    if (cases[i].stored) {
+      assert.equal(ctxMsgs.length, 1);
+      assert.equal(session.lastContextUsage, cases[i].data);
+    } else {
+      assert.equal(ctxMsgs.length, 0, 'case ' + i + ': no context_usage for an unusable payload');
+      assert.equal(session.lastContextUsage, PRIOR_USAGE);
+    }
+  }
+});
+
+// ---------------------------------------------------------------------------
+// (F) client renderers tolerate a drifted rich object (lr-be51e4)
+// ---------------------------------------------------------------------------
+
+var popoverEl = null;
+function renderPopover(rich) {
+  createStore({ replayingHistory: false, richContextUsage: rich });
+  if (!popoverEl) {
+    var orig = global.document.createElement;
+    global.document.createElement = function (tag) { var e = orig(tag); if (!popoverEl) popoverEl = e; return e; };
+    try { appPanels.ensureCtxPopover(); } finally { global.document.createElement = orig; }
+  }
+  popoverEl.innerHTML = 'untouched';
+  appPanels.renderCtxPopover();
+  return popoverEl.innerHTML;
+}
+
+var DRIFTED_RICH = [
+  { name: 'only the window', rich: { maxTokens: 200000 }, absent: ['Messages', 'Memory Files', 'Auto-compact'] },
+  { name: 'categories not an array', rich: { maxTokens: 200000, totalTokens: 10, categories: 'x' }, absent: ['ctx-cat-bar'] },
+  { name: 'category entries mistyped', rich: { maxTokens: 200000, totalTokens: 10, categories: [null, 3, { name: 'A', tokens: 'many' }] }, absent: ['ctx-cat-bar'] },
+  { name: 'messageBreakdown a string', rich: { maxTokens: 200000, totalTokens: 10, messageBreakdown: 'x' }, absent: ['Messages'] },
+  { name: 'messageBreakdown fields mistyped', rich: { maxTokens: 200000, totalTokens: 10, messageBreakdown: { userMessageTokens: 'a', toolCallTokens: null } }, absent: ['User', 'Tool calls'] },
+  { name: 'memoryFiles entries mistyped', rich: { maxTokens: 200000, totalTokens: 10, memoryFiles: [{ path: 5, tokens: 1 }, null, { path: 'a/b' }] }, absent: ['Memory Files'] },
+  { name: 'auto-compact fields mistyped', rich: { maxTokens: 200000, totalTokens: 10, isAutoCompactEnabled: 'yes', autoCompactThreshold: 'x' }, absent: ['Auto-compact'] },
+  { name: 'totalTokens absent', rich: { maxTokens: 200000 }, absent: ['0%', '0 / '] },
+];
+
+for (var dr = 0; dr < DRIFTED_RICH.length; dr++) {
+  (function (c) {
+    test('lr-be51e4: popover renders a rich usage with ' + c.name + ' without throwing or fabricating zeros', function () {
+      var html = renderPopover(c.rich);
+      assert.notEqual(html, 'untouched', 'the popover was rendered');
+      c.absent.forEach(function (s) { assert.ok(html.indexOf(s) === -1, 'omitted: ' + s); });
+    });
+  })(DRIFTED_RICH[dr]);
+}
+
+test('lr-be51e4: the meter fill comes from totalTokens/maxTokens when every optional section is absent', function () {
+  createStore({ replayingHistory: false, richContextUsage: { totalTokens: 400, maxTokens: 1000 } });
+  var fill = getEffectiveContextFill();
+  assert.equal(fill.used, 400);
+  assert.equal(fill.win, 1000);
+});

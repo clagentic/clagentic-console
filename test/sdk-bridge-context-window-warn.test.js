@@ -343,6 +343,30 @@ test("lr-3af675 (6): a small vendor-reported window is honored even though sm.cu
 });
 
 // ---------------------------------------------------------------------------
+// (6b) lr-be51e4: a session whose last getContextUsage() result was rejected
+//      by the validator holds no usable window (never stored, or a leftover
+//      mistyped one) -> the warn is skipped, as when no window is known.
+// ---------------------------------------------------------------------------
+
+[
+  { name: "null", usage: null },
+  { name: "maxTokens 0", usage: { maxTokens: 0 } },
+  { name: "maxTokens NaN", usage: { maxTokens: NaN } },
+  { name: "maxTokens a string", usage: { maxTokens: "10000" } },
+].forEach(function (c) {
+  test("lr-be51e4: window warn is skipped when the last usage has " + c.name, async function () {
+    var { bridge, sm, messages } = makeBridge(async function () { return makeEmptyHandle(); }, null);
+    var session = makeSession({ lastStreamInputTokens: 9500, lastContextUsage: c.usage });
+    sm.sessions.set(session.localId, session);
+
+    await bridge.startQuery(session, "hello", null, null);
+    await new Promise(function (r) { setImmediate(r); });
+
+    assert.equal(windowWarnToasts(messages).length, 0, "no window warn without a usable vendor window");
+  });
+});
+
+// ---------------------------------------------------------------------------
 // (7) cgroupWarnFraction: 0 disables the cgroup warn
 //      The cgroup HARD gate (lr-2d91, separate scope from this task) reads
 //      real /sys/fs/cgroup state and its ceiling varies by host -- a very
