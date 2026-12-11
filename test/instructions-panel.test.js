@@ -164,6 +164,21 @@ var ROWS = [
     m.panel.buttons.back.click();
     assert.deepEqual([m.panel.state.reviewing, m.panel.editor.disabled, m.panel.editor.value], [false, false, "b\n"]);
   }],
+  ["Keep editing during a save changes nothing, and the next Review diffs against the saved text", async function (m) {
+    openWithFiles(m);
+    m.panel.onRead({ ok: true, id: "project:CLAUDE.md", exists: true, content: "a\n", hash: "h1", writable: true });
+    m.panel.editor.value = "b\n";
+    m.panel.buttons.review.click();
+    m.panel.buttons.save.click();
+    assert.equal(m.panel.buttons.back.disabled, true);
+    m.panel.buttons.back.click();
+    assert.equal(m.panel.state.reviewing, true, "the review is not left while the save is in flight");
+    m.panel.onWrite({ ok: true, id: "project:CLAUDE.md", hash: "h2", created: false });
+    assert.equal(m.panel.state.original, "b\n");
+    m.panel.editor.value = "c\n";
+    m.panel.buttons.review.click();
+    assert.deepEqual(m.panel.diffBody.children.map(function (d) { return d.textContent; }), ["- b", "+ c"]);
+  }],
   ["a select or a save that cannot be sent shows the error and leaves the controls usable", async function (m) {
     openWithFiles(m);
     m.panel.onRead({ ok: true, id: "project:CLAUDE.md", exists: true, content: "a\n", hash: "h1", writable: true });
