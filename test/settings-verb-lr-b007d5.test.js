@@ -30,6 +30,10 @@ var MEM_KEY = "memAvailableMinMB";
 var TPM_KEY = "tokensPerMbHeadroom";
 var LITE_KEY = "liteAutoEnroll";
 var ORIGIN_KEY = "triggerTurnOrigin";
+var REMINDERS_KEY = "promptReminders";
+var RETENTION_KEY = "outboundRetentionDays";
+var REMINDERS_DEFAULT = { enabled: true, scheduleMinutes: [5, 15, 30], repeatMinutes: 60 };
+var RETENTION_REASON = /whole number of days from 0 to 3650/;
 
 // ---------------------------------------------------------------------------
 // Registry
@@ -91,7 +95,98 @@ var PICK_ROWS = [
   [ORIGIN_KEY, "Peer", false, /scheduled-trigger, peer/],
   [ORIGIN_KEY, "", false, /scheduled-trigger, peer/],
   [ORIGIN_KEY, undefined, false, /scheduled-trigger, peer/],
+  [RETENTION_KEY, 0, true],
+  [RETENTION_KEY, 30, true],
+  [RETENTION_KEY, 3650, true],
+  [RETENTION_KEY, 3651, false, RETENTION_REASON],
+  [RETENTION_KEY, -1, false, RETENTION_REASON],
+  [RETENTION_KEY, 1.5, false, RETENTION_REASON],
+  [RETENTION_KEY, "30", false, RETENTION_REASON],
+  [RETENTION_KEY, null, false, RETENTION_REASON],
+  [RETENTION_KEY, undefined, false, RETENTION_REASON],
 ];
+
+// promptReminders takes an object, so its accepted rows compare the stored value
+// (a field left out is the default, the schedule is put in increasing order) and
+// not the value as sent. Each row: the value sent, then the outcome.
+var REMINDER_ROWS = [
+  [{}, { ok: true, value: REMINDERS_DEFAULT }],
+  [{ enabled: false }, { ok: true, value: { enabled: false, scheduleMinutes: [5, 15, 30], repeatMinutes: 60 } }],
+  [{ enabled: true, scheduleMinutes: [30, 1.5, 10], repeatMinutes: 1 }, { ok: true, value: { enabled: true, scheduleMinutes: [1.5, 10, 30], repeatMinutes: 1 } }],
+  [{ scheduleMinutes: [0.5] }, { ok: false, reason: /scheduleMinutes must be a list of one or more numbers, each at least 1 minute/ }],
+  [{ scheduleMinutes: [5, 0] }, { ok: false, reason: /scheduleMinutes must be a list/ }],
+  [{ scheduleMinutes: [] }, { ok: false, reason: /scheduleMinutes must be a list/ }],
+  [{ scheduleMinutes: "5,15" }, { ok: false, reason: /scheduleMinutes must be a list/ }],
+  [{ scheduleMinutes: [5, null] }, { ok: false, reason: /scheduleMinutes must be a list/ }],
+  [{ repeatMinutes: 0.9 }, { ok: false, reason: /repeatMinutes must be a number of at least 1 minute/ }],
+  [{ repeatMinutes: "60" }, { ok: false, reason: /repeatMinutes must be a number of at least 1 minute/ }],
+  [{ enabled: "yes" }, { ok: false, reason: /enabled must be true or false/ }],
+  [{ tickSeconds: 1 }, { ok: false, reason: /no field tickSeconds/ }],
+  [[5, 15], { ok: false, reason: /must be an object/ }],
+  [null, { ok: false, reason: /must be an object/ }],
+  ["60", { ok: false, reason: /must be an object/ }],
+  [undefined, { ok: false, reason: /must be an object/ }],
+];
+
+test("registry: promptReminders pick stores the whole value, fills what is left out and refuses with the shared reason", function () {
+  REMINDER_ROWS.forEach(function (row) {
+    var label = JSON.stringify(row[0]);
+    var picked = registry.findSetting(REMINDERS_KEY).pick(row[0]);
+    assert.equal(picked.ok, row[1].ok, label);
+    if (row[1].ok) assert.deepEqual(picked.value, row[1].value, label);
+    else assert.match(picked.reason, row[1].reason, label);
+  });
+});
+
+test("registry: promptReminders and outboundRetentionDays read the default when unset, store a change, announce it and remove the key at the default", function () {
+  var cfg = {};
+  var reminders = registry.findSetting(REMINDERS_KEY);
+  var retention = registry.findSetting(RETENTION_KEY);
+  assert.deepEqual(reminders.default, REMINDERS_DEFAULT);
+  assert.deepEqual(reminders.read(cfg), REMINDERS_DEFAULT);
+  assert.equal(retention.default, 30);
+  assert.equal(retention.read(cfg), 30);
+
+  var changed = { enabled: false, scheduleMinutes: [2, 4], repeatMinutes: 10 };
+  assert.deepEqual(registry.changeKeyedSetting(cfg, REMINDERS_KEY, changed), { ok: true, value: changed });
+  assert.deepEqual(cfg.promptReminders, changed);
+  assert.deepEqual(reminders.announce(cfg), { type: "prompt_reminders_changed", promptReminders: changed });
+  assert.deepEqual(registry.changeKeyedSetting(cfg, RETENTION_KEY, 7), { ok: true, value: 7 });
+  assert.equal(cfg.outboundRetentionDays, 7);
+  assert.deepEqual(retention.announce(cfg), { type: "outbound_retention_changed", outboundRetentionDays: 7 });
+
+  registry.changeKeyedSetting(cfg, REMINDERS_KEY, {});
+  registry.changeKeyedSetting(cfg, RETENTION_KEY, 30);
+  assert.deepEqual(cfg, {}, "a value equal to the default removes the key");
+
+  var stale = { promptReminders: { scheduleMinutes: [0] }, outboundRetentionDays: "x" };
+  assert.deepEqual(reminders.read(stale), REMINDERS_DEFAULT, "a stored value the sweep would ignore reads as what it runs with");
+  assert.equal(retention.read(stale), 30);
+});
+
+test("registry: a refused promptReminders or outboundRetentionDays change applies nothing and keeps the value in effect", function () {
+  var cfg = { promptReminders: { enabled: false }, outboundRetentionDays: 9 };
+  var before = JSON.stringify(cfg);
+  var refusedReminders = registry.changeKeyedSetting(cfg, REMINDERS_KEY, { scheduleMinutes: [] });
+  assert.equal(refusedReminders.ok, false);
+  assert.match(refusedReminders.error, /scheduleMinutes must be a list/);
+  assert.deepEqual(refusedReminders.value, { enabled: false, scheduleMinutes: [5, 15, 30], repeatMinutes: 60 });
+  var refusedRetention = registry.changeKeyedSetting(cfg, RETENTION_KEY, 4000);
+  assert.deepEqual(refusedRetention, { ok: false, error: "outboundRetentionDays must be a whole number of days from 0 to 3650.", value: 9 });
+  assert.equal(JSON.stringify(cfg), before);
+});
+
+test("the sweep and the ledger read the value the registry stored, with no restart", function () {
+  var reminders = require("../lib/prompt-reminders");
+  var ledger = require("../lib/outbound-ledger");
+  var cfg = {};
+  registry.changeKeyedSetting(cfg, REMINDERS_KEY, { enabled: false, scheduleMinutes: [2, 4], repeatMinutes: 10 });
+  registry.changeKeyedSetting(cfg, RETENTION_KEY, 0);
+  assert.deepEqual(reminders.resolveSchedule(cfg.promptReminders), { enabled: false, offsetsMs: [120000, 240000], repeatMs: 600000 });
+  assert.equal(ledger.retentionDaysFrom(cfg.outboundRetentionDays).days, 0);
+  registry.changeKeyedSetting(cfg, RETENTION_KEY, 12);
+  assert.equal(ledger.retentionDaysFrom(cfg.outboundRetentionDays).days, 12);
+});
 
 test("registry: pick accepts a valid value and refuses the rest with the entry's shared reason", function () {
   PICK_ROWS.forEach(function (row) {
@@ -116,7 +211,7 @@ test("registry: an unknown key and inherited names are not settings", function (
   assert.equal(registry.findSetting("nope"), null);
   assert.equal(registry.findSetting("constructor"), null);
   assert.equal(registry.findSetting("__proto__"), null);
-  assert.deepEqual(registry.settingKeys(), [KEY, WIDTH_KEY, AVATARS_KEY, MEM_KEY, TPM_KEY, LITE_KEY, ORIGIN_KEY]);
+  assert.deepEqual(registry.settingKeys(), [KEY, WIDTH_KEY, AVATARS_KEY, MEM_KEY, TPM_KEY, LITE_KEY, ORIGIN_KEY, REMINDERS_KEY, RETENTION_KEY]);
 });
 
 test("registry: triggerTurnOrigin announces the permission settings message and removes the key at the default", function () {
@@ -268,6 +363,8 @@ test("handler: an unknown key is unknown-key for get and set; list names the key
     { key: TPM_KEY, value: 240, default: 240 },
     { key: LITE_KEY, value: false, default: false },
     { key: ORIGIN_KEY, value: "scheduled-trigger", default: "scheduled-trigger" },
+    { key: REMINDERS_KEY, value: REMINDERS_DEFAULT, default: REMINDERS_DEFAULT },
+    { key: RETENTION_KEY, value: 30, default: 30 },
   ] });
   assert.equal(deps.calls.set.length, 0);
 });
@@ -489,6 +586,8 @@ var CLI_CASES = [
     { key: TPM_KEY, value: 240, default: 240 },
     { key: LITE_KEY, value: false, default: false },
     { key: ORIGIN_KEY, value: "scheduled-trigger", default: "scheduled-trigger" },
+    { key: REMINDERS_KEY, value: REMINDERS_DEFAULT, default: REMINDERS_DEFAULT },
+    { key: RETENTION_KEY, value: 30, default: 30 },
   ] }, null],
   [["set", KEY, "abc"], 1, { result: "refused" }, null],
   [["get", "nope"], 1, { result: "unknown-key" }, null],
@@ -514,6 +613,18 @@ var CLI_CASES = [
   [["get", ORIGIN_KEY], 0, { ok: true, result: "read", key: ORIGIN_KEY, value: "peer", default: "scheduled-trigger" }, null],
   [["set", ORIGIN_KEY, "carrier-pigeon"], 1, { result: "refused", reason: "triggerTurnOrigin must be one of: scheduled-trigger, peer.", value: "peer" }, function (c) { return c.triggerTurnOrigin === "peer"; }],
   [["set", ORIGIN_KEY, "scheduled-trigger"], 0, { ok: true, result: "saved", key: ORIGIN_KEY, value: "scheduled-trigger" }, function (c) { return !("triggerTurnOrigin" in c); }],
+  [["set", REMINDERS_KEY, "{\"enabled\":false,\"scheduleMinutes\":[20,2],\"repeatMinutes\":45}"], 0, { ok: true, result: "saved", key: REMINDERS_KEY, value: { enabled: false, scheduleMinutes: [2, 20], repeatMinutes: 45 }, default: REMINDERS_DEFAULT }, function (c) { return c.promptReminders && c.promptReminders.enabled === false && c.promptReminders.repeatMinutes === 45; }],
+  [["get", REMINDERS_KEY], 0, { ok: true, result: "read", key: REMINDERS_KEY, value: { enabled: false, scheduleMinutes: [2, 20], repeatMinutes: 45 }, default: REMINDERS_DEFAULT }, null],
+  [["set", REMINDERS_KEY, "{\"scheduleMinutes\":[0.5]}"], 1, { result: "refused", reason: "promptReminders.scheduleMinutes must be a list of one or more numbers, each at least 1 minute.", value: { enabled: false, scheduleMinutes: [2, 20], repeatMinutes: 45 } }, function (c) { return c.promptReminders.repeatMinutes === 45; }],
+  [["set", REMINDERS_KEY, "{\"scheduleMinutes\":[]}"], 1, { result: "refused" }, null],
+  [["set", REMINDERS_KEY, "soon"], 1, { result: "refused", reason: "promptReminders must be an object with enabled, scheduleMinutes and repeatMinutes." }, null],
+  [["set", REMINDERS_KEY, "{}"], 0, { ok: true, result: "saved", value: REMINDERS_DEFAULT }, function (c) { return !("promptReminders" in c); }],
+  [["set", RETENTION_KEY, "7"], 0, { ok: true, result: "saved", key: RETENTION_KEY, value: 7, default: 30 }, function (c) { return c.outboundRetentionDays === 7; }],
+  [["get", RETENTION_KEY], 0, { ok: true, result: "read", key: RETENTION_KEY, value: 7, default: 30 }, null],
+  [["set", RETENTION_KEY, "3651"], 1, { result: "refused", reason: "outboundRetentionDays must be a whole number of days from 0 to 3650.", value: 7 }, function (c) { return c.outboundRetentionDays === 7; }],
+  [["set", RETENTION_KEY, "\"7\""], 1, { result: "refused", value: 7 }, null],
+  [["set", RETENTION_KEY, "0"], 0, { ok: true, result: "saved", value: 0 }, function (c) { return c.outboundRetentionDays === 0; }],
+  [["set", RETENTION_KEY, "30"], 0, { ok: true, result: "saved", value: 30 }, function (c) { return !("outboundRetentionDays" in c); }],
 ];
 
 test("cli against the daemon: set, get, list, a refused value and an unknown key behave as the table says, and a default clears the key", function () {
