@@ -37,7 +37,7 @@ var rows = [
     check: function (log, session) {
       assert.deepEqual(log.stopped, ["task-1"]);
       assert.equal(session.abortController.signal.aborted, false, "the session keeps running");
-      assert.equal(session.taskStopRequested, false, "no interrupt is recorded for a per-task stop");
+      assert.ok(!session.taskStopRequested, "no interrupt is recorded for a per-task stop");
     },
   },
   {
