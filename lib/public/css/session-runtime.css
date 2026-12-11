@@ -1,0 +1,84 @@
+/* The session MCP servers and plugins dialog (session-runtime-panel.js). */
+
+.srt-dialog { max-width: 760px; }
+.srt-heading { font-weight: 600; font-size: var(--font-size-xl); margin-bottom: var(--space-6); color: var(--text); }
+.srt-body { display: flex; flex-direction: column; gap: var(--space-8); margin-bottom: var(--space-8); max-height: 65vh; overflow-y: auto; }
+.srt-section { display: flex; flex-direction: column; gap: var(--space-4); }
+.srt-title { font-weight: 600; color: var(--text-secondary); margin-top: var(--space-3); }
+.srt-subtitle { font-weight: 600; color: var(--text-secondary); font-size: var(--font-size-sm); }
+
+.srt-note { font-size: var(--font-size-sm); color: var(--text-muted); }
+.srt-error, .srt-server-error { color: var(--error); font-size: var(--font-size-sm); overflow-wrap: anywhere; }
+.srt-notice { color: var(--text-secondary); }
+.srt-hint { font-size: var(--font-size-xs); color: var(--text-muted); }
+
+.srt-server {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-4);
+  background: rgba(var(--overlay-rgb), 0.05);
+}
+.srt-status-failed { border-color: var(--error); }
+.srt-status-connected { border-color: var(--accent); }
+.srt-server-head { display: flex; align-items: center; gap: var(--space-5); }
+.srt-server-name { font-family: "Roboto Mono", monospace; color: var(--text); overflow-wrap: anywhere; }
+.srt-server-status { font-size: var(--font-size-xs); font-weight: 600; color: var(--text-secondary); }
+.srt-server-scope { margin-left: auto; font-size: var(--font-size-xs); color: var(--text-muted); }
+.srt-server-meta { font-size: var(--font-size-xs); color: var(--text-muted); overflow-wrap: anywhere; }
+.srt-actions { display: flex; gap: var(--space-3); }
+
+.srt-actions button,
+.srt-mcp-refresh,
+.srt-plugins-reload,
+.srt-style-apply,
+.srt-style-reload,
+.srt-add-submit {
+  align-self: flex-start;
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-3);
+  color: var(--text);
+  cursor: pointer;
+  padding: var(--space-2) var(--space-5);
+  font-size: var(--font-size-xs);
+}
+.srt-actions button:disabled,
+.srt-mcp-refresh:disabled,
+.srt-plugins-reload:disabled,
+.srt-style-apply:disabled,
+.srt-style-reload:disabled,
+.srt-add-submit:disabled { opacity: 0.5; cursor: default; }
+.srt-actions button:hover:not(:disabled) { background: rgba(var(--overlay-rgb), 0.05); }
+
+.srt-add { display: flex; flex-direction: column; gap: var(--space-3); margin-top: var(--space-4); }
+.srt-field { display: flex; flex-direction: column; gap: var(--space-1); }
+.srt-field-label { font-size: var(--font-size-xs); color: var(--text-muted); }
+.srt-field input,
+.srt-field select,
+.srt-field textarea,
+.srt-style-select {
+  background: var(--bg-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-3);
+  color: var(--text);
+  padding: var(--space-2) var(--space-4);
+  font-size: var(--font-size-sm);
+  font-family: inherit;
+}
+.srt-field textarea { min-height: 3.5em; font-family: "Roboto Mono", monospace; }
+.srt-add-error { color: var(--error); font-size: var(--font-size-sm); }
+.srt-add .hidden { display: none; }
+
+.srt-plugin { display: flex; gap: var(--space-5); font-size: var(--font-size-sm); }
+.srt-plugin-name { color: var(--text); font-family: "Roboto Mono", monospace; }
+.srt-plugin-version, .srt-plugin-source { color: var(--text-muted); }
+
+.srt-hook-scope { display: flex; flex-direction: column; gap: var(--space-2); }
+.srt-hook-scope-name { font-size: var(--font-size-sm); font-weight: 600; color: var(--text-secondary); }
+.srt-hook { display: flex; gap: var(--space-5); font-size: var(--font-size-xs); }
+.srt-hook-event { color: var(--accent); font-weight: 600; flex-shrink: 0; }
+.srt-hook-matcher { color: var(--text-secondary); flex-shrink: 0; }
+.srt-hook-action { color: var(--text-muted); font-family: "Roboto Mono", monospace; overflow-wrap: anywhere; }

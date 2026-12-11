@@ -99,6 +99,8 @@ var ORIGINAL_CASE_LABELS = [
   "session_grants",
   // A session's background tasks (the whole current list) and its subagents.
   "background_tasks", "subagent_list", "subagent_transcript",
+  // A live session's MCP servers, plugins, output styles and hooks.
+  "session_mcp_state", "session_extensibility_state",
   // The user's per-type notification preferences, from the server.
   "notification_prefs",
   // Withdraws a source's diagnostics once their condition has cleared.
