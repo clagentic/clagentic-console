@@ -25,7 +25,7 @@
 // has no top-level DOM access itself, but its import graph transitively
 // reaches modules that do).
 
-import { test } from 'node:test';
+import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 
 function makeFakeElement() {
@@ -601,4 +601,148 @@ test('lr-be51e4: the meter fill comes from totalTokens/maxTokens when every opti
   var fill = getEffectiveContextFill();
   assert.equal(fill.used, 400);
   assert.equal(fill.win, 1000);
+});
+
+// ---------------------------------------------------------------------------
+// (F) lr-0087f7: live (intra-turn) Codex context figure. The throttle runs in
+//     the real processSDKMessage under fake timers; the client rows drive the
+//     real registered handler and the same fill every meter surface reads.
+// ---------------------------------------------------------------------------
+
+async function makeLiveProcessor() {
+  var { attachMessageProcessor } = await import('../lib/sdk-message-processor.js');
+  var sent = [];
+  var recorded = [];
+  var sm = {
+    skillMeta: [], workflowMeta: [], skillNames: [], slashCommands: null,
+    currentModel: null, _savedDefaultModel: null,
+    sendAndRecord: function (session, obj) { recorded.push(obj); },
+    sendToSession: function (session, obj) { sent.push(obj); },
+    saveSessionFile: function () {}, broadcastSessionList: function () {},
+    modelsByVendor: {}, availableModels: [], availableVendors: [], installedVendors: [],
+  };
+  var processor = attachMessageProcessor({
+    sm: sm,
+    send: function (obj) { sent.push(obj); },
+    slug: 'test-slug', cwd: '/tmp', pushModule: null,
+    getNotificationsModule: function () { return null; },
+    adapter: { vendor: 'codex' },
+    onProcessingChanged: function () {}, onTurnDone: null, onAutoTitle: null,
+    opts: {},
+    discoverSkillDirs: function () { return []; },
+    mergeSkills: function () { return []; },
+    discoverWorkflows: function () { return []; },
+    discoverSkillsWithMeta: function () { return []; },
+    mergeSkillsWithMeta: function () { return []; },
+    getSDK: null,
+  });
+  var session = {
+    localId: 's1', cliSessionId: null, vendor: 'codex', history: [],
+    messageUUIDs: [], blocks: {}, sentToolResults: {}, pendingPermissions: {},
+    pendingElicitations: {}, pendingAskUser: {}, activeTaskToolIds: {},
+    taskIdMap: {}, streamedText: false, responsePreview: '', isProcessing: true,
+    loop: null,
+  };
+  function liveSent() { return sent.filter(function (m) { return m.type === 'context_live'; }); }
+  return { processor: processor, session: session, liveSent: liveSent, recorded: recorded };
+}
+
+var LIVE_INTERVAL_MS = (await import('../lib/live-context.js')).LIVE_CONTEXT_INTERVAL_MS;
+
+var THROTTLE_ROWS = [
+  {
+    name: 'many figures within one interval send once, with the newest',
+    steps: [['live', 100], ['live', 200], ['live', 300], ['tick', LIVE_INTERVAL_MS]],
+    expect: [{ used: 300, window: 272000 }],
+  },
+  {
+    name: 'figures in two intervals send one per interval',
+    steps: [['live', 100], ['tick', LIVE_INTERVAL_MS], ['live', 200], ['live', 250], ['tick', LIVE_INTERVAL_MS]],
+    expect: [{ used: 100, window: 272000 }, { used: 250, window: 272000 }],
+  },
+  {
+    name: 'nothing is sent before the interval ends',
+    steps: [['live', 100], ['tick', LIVE_INTERVAL_MS - 1]],
+    expect: [],
+  },
+  {
+    name: 'the turn result cancels the pending push',
+    steps: [['live', 100], ['result'], ['tick', LIVE_INTERVAL_MS * 3]],
+    expect: [],
+  },
+  {
+    name: 'the query ending cancels the pending push',
+    steps: [['live', 100], ['end'], ['tick', LIVE_INTERVAL_MS * 3]],
+    expect: [],
+  },
+  {
+    name: 'a figure with no window carries an unknown window, never a default',
+    steps: [['live', 100, 0], ['tick', LIVE_INTERVAL_MS]],
+    expect: [{ used: 100, window: 0 }],
+  },
+];
+
+THROTTLE_ROWS.forEach(function (row) {
+  test('lr-0087f7: live context throttle: ' + row.name, async function (t) {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    t.after(function () { mock.timers.reset(); });
+    var h = await makeLiveProcessor();
+    row.steps.forEach(function (step) {
+      if (step[0] === 'live') {
+        h.processor.processSDKMessage(h.session, { yokeType: 'context_live', used: step[1], contextWindow: step.length > 2 ? step[2] : 272000 });
+      } else if (step[0] === 'tick') {
+        mock.timers.tick(step[1]);
+      } else if (step[0] === 'result') {
+        h.processor.processSDKMessage(h.session, { yokeType: 'result', subtype: 'success', cost: null, usage: null, modelUsage: null, sessionId: null });
+      } else if (step[0] === 'end') {
+        h.processor.cancelLiveContext(h.session);
+      }
+    });
+    var got = h.liveSent().map(function (m) { return { used: m.used, window: m.window }; });
+    assert.deepEqual(got, row.expect);
+    // Live only: never recorded into the session history.
+    assert.equal(h.recorded.filter(function (m) { return m.type === 'context_live'; }).length, 0);
+  });
+});
+
+test('lr-0087f7: sessions throttle independently', async function (t) {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(function () { mock.timers.reset(); });
+  var h = await makeLiveProcessor();
+  var other = Object.assign({}, h.session, { localId: 's2' });
+  h.processor.processSDKMessage(h.session, { yokeType: 'context_live', used: 1, contextWindow: 10 });
+  h.processor.processSDKMessage(other, { yokeType: 'context_live', used: 2, contextWindow: 10 });
+  h.processor.cancelLiveContext(h.session);
+  mock.timers.tick(LIVE_INTERVAL_MS);
+  assert.deepEqual(h.liveSent().map(function (m) { return m.used; }), [2]);
+});
+
+test('lr-0087f7: a context_live message moves the shared fill; the result then replaces it; replay ignores it', async function () {
+  var messages = await import('../lib/public/modules/app-messages.js');
+  createStore({ replayingHistory: false, richContextUsage: null });
+  appPanels.resetContextData();
+
+  messages.processMessage({ type: 'context_live', used: 5000, window: 272000 });
+  var fill = getEffectiveContextFill();
+  assert.deepEqual({ used: fill.used, win: fill.win }, { used: 5000, win: 272000 });
+
+  // No vendor window: unknown (0), not a default.
+  messages.processMessage({ type: 'context_live', used: 6000 });
+  fill = getEffectiveContextFill();
+  assert.deepEqual({ used: fill.used, win: fill.win }, { used: 6000, win: 0 });
+
+  // An unusable figure changes nothing.
+  messages.processMessage({ type: 'context_live', used: 0, window: 272000 });
+  messages.processMessage({ type: 'context_live', used: 'x', window: 272000 });
+  assert.equal(getEffectiveContextFill().used, 6000);
+
+  // The turn-end result is authoritative.
+  accumulateContext(null, { input_tokens: 7000, output_tokens: 1 }, { m: { contextWindow: 272000 } }, 7000);
+  fill = getEffectiveContextFill();
+  assert.deepEqual({ used: fill.used, win: fill.win }, { used: 7000, win: 272000 });
+
+  // Replay: ignored.
+  createStore({ replayingHistory: true, richContextUsage: null });
+  messages.processMessage({ type: 'context_live', used: 9999, window: 272000 });
+  assert.equal(getEffectiveContextFill().used, 7000);
 });
