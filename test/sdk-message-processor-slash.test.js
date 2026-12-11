@@ -40,6 +40,7 @@ function makeCtx(opts) {
   var skillMeta = opts.skillMeta || [];
   var workflowMeta = opts.workflowMeta || [];
   var sent = [];
+  var scoped = [];
   var sm = {
     skillMeta: [],
     workflowMeta: [],
@@ -48,7 +49,8 @@ function makeCtx(opts) {
     currentModel: null,
     _savedDefaultModel: null,
     sendAndRecord: function () {},
-    sendToSession: function () {},
+    // Session-scoped sends land in `sent` too, tagged in `scoped` with the session.
+    sendToSession: function (session, obj) { sent.push(obj); scoped.push({ localId: session.localId, msg: obj }); },
     saveSessionFile: function () {},
     broadcastSessionList: function () {},
     modelsByVendor: {},
@@ -78,7 +80,7 @@ function makeCtx(opts) {
     getSDK: null,
   });
 
-  return { processor: processor, sm: sm, sent: sent };
+  return { processor: processor, sm: sm, sent: sent, scoped: scoped };
 }
 
 /** Build a minimal session object. */
@@ -249,6 +251,19 @@ test("(9) a commands_changed push replaces the list with the reported details", 
   // A later init with plain names keeps those details.
   fireInit(ctx.processor, session, { slashCommands: ["usage"] });
   assert.equal(ctx.sm.slashCommands[0].desc, "Show usage");
+});
+
+test("(10) init and commands_changed on a background session reach only that session's clients", function () {
+  var ctx = makeCtx({ skillMeta: [], workflowMeta: [] });
+  var background = Object.assign(makeSession(), { localId: "bg" });
+  fireInit(ctx.processor, background, { slashCommands: ["a"] });
+  ctx.processor.processSDKMessage(background, {
+    yokeType: "commands_changed",
+    commands: [{ name: "b", description: "B", builtin: true }],
+  });
+  var slashSends = ctx.scoped.filter(function (s) { return s.msg.type === "slash_commands"; });
+  assert.equal(slashSends.length, 2);
+  slashSends.forEach(function (s) { assert.equal(s.localId, "bg"); });
 });
 
 test("(8) sm.slashCommands is updated to the enriched array after init", function () {
