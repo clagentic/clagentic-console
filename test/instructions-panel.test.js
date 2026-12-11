@@ -1,0 +1,221 @@
+// The Instructions panel (lib/public/modules/instructions-panel.js) and its line
+// diff (instructions-diff.js) over the repo's hand-built DOM: the list, the
+// editor, the diff before save and the refusal messages.
+
+"use strict";
+
+var test = require("node:test");
+var assert = require("node:assert/strict");
+var dom = require("./fake-dom-prompt-cards");
+
+async function load(name) {
+  dom.setupGlobals();
+  return import(dom.moduleUrl(name));
+}
+
+var FILES = [
+  { id: "project:CLAUDE.md", label: "CLAUDE.md", scope: "project", path: "CLAUDE.md", exists: true, accessible: true, writable: true },
+  { id: "project:CLAUDE.local.md", label: "CLAUDE.local.md", scope: "project", path: "CLAUDE.local.md", exists: false, accessible: true, writable: true },
+  { id: null, label: "../outside.md", scope: "import", path: "../outside.md", exists: false, accessible: false, writable: false, reason: "Not accessible" },
+];
+
+async function mount() {
+  var mod = await load("instructions-panel.js");
+  var root = new dom.FakeElement("div");
+  var sent = [];
+  var panel = mod.createInstructionsPanel(root, {
+    send: function (msg) { sent.push(msg); return true; },
+    vendor: function () { return "claude"; },
+  });
+  return { mod: mod, panel: panel, root: root, sent: sent };
+}
+
+function openWithFiles(m, files) {
+  m.panel.open();
+  m.panel.onList({ ok: true, vendor: "claude", files: files || FILES });
+}
+
+function lastSent(m) { return m.sent[m.sent.length - 1]; }
+
+// One row per behaviour: the steps run against a mounted panel.
+var ROWS = [
+  ["opening asks the server for the agent's files; the list shows each file, and an outside import as not accessible", async function (m) {
+    m.panel.open();
+    assert.deepEqual(lastSent(m), { type: "instructions_list", vendor: "claude" });
+    m.panel.onList({ ok: true, files: FILES });
+    var rows = m.panel.list.children;
+    assert.deepEqual(rows.map(function (r) { return r.textContent; }), [
+      "CLAUDE.md (Project)", "CLAUDE.local.md (Project) - not created yet", "../outside.md (Imported) - not accessible",
+    ]);
+    assert.equal(rows[2].tagName, "DIV", "a not accessible name is not a control");
+    assert.equal(rows[0].classList.contains("active"), true, "the first file is opened");
+    assert.deepEqual(lastSent(m), { type: "instructions_read", vendor: "claude", id: "project:CLAUDE.md" });
+    assert.match(m.root.textContent, /Changes apply on the next turn or the next session\./);
+  }],
+  ["a read fills the editor; choosing a file asks for that file by its id", async function (m) {
+    openWithFiles(m);
+    m.panel.onRead({ ok: true, id: "project:CLAUDE.md", exists: true, content: "# A\n", hash: "h1", writable: true });
+    assert.equal(m.panel.editor.value, "# A\n");
+    assert.equal(m.panel.editor.disabled, false);
+    m.panel.list.children[1].click();
+    assert.deepEqual(lastSent(m), { type: "instructions_read", vendor: "claude", id: "project:CLAUDE.local.md" });
+    m.panel.onRead({ ok: true, id: "project:CLAUDE.local.md", exists: false, content: "", hash: null, writable: true });
+    assert.match(m.panel.status.textContent, /does not exist yet\. Saving creates it/);
+  }],
+  ["a read answer for a file no longer selected is ignored", async function (m) {
+    openWithFiles(m);
+    m.panel.onRead({ ok: true, id: "project:CLAUDE.md", exists: true, content: "first", hash: "h1", writable: true });
+    m.panel.list.children[1].click();
+    m.panel.onRead({ ok: true, id: "project:CLAUDE.md", exists: true, content: "stale", hash: "h1", writable: true });
+    assert.equal(m.panel.editor.value, "first");
+  }],
+  ["Review shows the diff before anything is sent, and Save sends exactly the reviewed text with the base hash", async function (m) {
+    openWithFiles(m);
+    m.panel.onRead({ ok: true, id: "project:CLAUDE.md", exists: true, content: "one\ntwo\nthree\n", hash: "h1", writable: true });
+    m.panel.editor.value = "one\n2\nthree\n";
+    var before = m.sent.length;
+    m.panel.buttons.review.click();
+    assert.equal(m.sent.length, before, "reviewing sends nothing");
+    assert.deepEqual(m.panel.diffBody.children.map(function (d) { return d.textContent; }), ["  one", "- two", "+ 2", "  three"]);
+    assert.equal(m.panel.state.reviewing, true);
+    m.panel.editor.value = "changed after review";
+    m.panel.buttons.save.click();
+    assert.deepEqual(lastSent(m), { type: "instructions_write", vendor: "claude", id: "project:CLAUDE.md", content: "one\n2\nthree\n", base: "h1" });
+  }],
+  ["a saved file shows the apply note and takes the new hash as its base", async function (m) {
+    openWithFiles(m);
+    m.panel.onRead({ ok: true, id: "project:CLAUDE.md", exists: true, content: "a", hash: "h1", writable: true });
+    m.panel.editor.value = "b";
+    m.panel.buttons.review.click();
+    m.panel.buttons.save.click();
+    m.panel.onWrite({ ok: true, id: "project:CLAUDE.md", hash: "h2", created: false });
+    assert.equal(m.panel.result.textContent, "Saved. Changes apply on the next turn or the next session.");
+    assert.equal(m.panel.state.base, "h2");
+    assert.equal(m.panel.state.reviewing, false);
+    m.panel.editor.value = "c";
+    m.panel.buttons.review.click();
+    m.panel.buttons.save.click();
+    assert.equal(lastSent(m).base, "h2");
+  }],
+  ["a new file is saved with no base and reported as created", async function (m) {
+    openWithFiles(m);
+    m.panel.list.children[1].click();
+    m.panel.onRead({ ok: true, id: "project:CLAUDE.local.md", exists: false, content: "", hash: null, writable: true });
+    m.panel.editor.value = "local\n";
+    m.panel.buttons.review.click();
+    m.panel.buttons.save.click();
+    assert.equal(lastSent(m).base, null);
+    m.panel.onWrite({ ok: true, id: "project:CLAUDE.local.md", hash: "h", created: true });
+    assert.match(m.panel.result.textContent, /^Created\./);
+    assert.match(m.panel.list.children[1].textContent, /^CLAUDE\.local\.md \(Project\)$/);
+  }],
+  ["a save refused because the file changed names it, keeps the edits and Reload asks again", async function (m) {
+    openWithFiles(m);
+    m.panel.onRead({ ok: true, id: "project:CLAUDE.md", exists: true, content: "a", hash: "h1", writable: true });
+    m.panel.editor.value = "mine";
+    m.panel.buttons.review.click();
+    m.panel.buttons.save.click();
+    m.panel.onWrite({ ok: false, id: "project:CLAUDE.md", conflict: true, error: "This file changed on disk after you opened it, so nothing was saved. Reload to see the current version." });
+    assert.match(m.panel.result.textContent, /changed on disk/);
+    assert.match(m.panel.status.textContent, /Reload/);
+    assert.equal(m.panel.editor.value, "mine", "the edits are not discarded");
+    var before = m.sent.length;
+    m.panel.buttons.reload.click();
+    assert.deepEqual(m.sent.slice(before), [{ type: "instructions_read", vendor: "claude", id: "project:CLAUDE.md" }]);
+    m.panel.onRead({ ok: true, id: "project:CLAUDE.md", exists: true, content: "disk", hash: "h9", writable: true });
+    assert.deepEqual([m.panel.editor.value, m.panel.state.base, m.panel.state.reviewing], ["disk", "h9", false]);
+  }],
+  ["a refused read shows the reason and leaves no content or edit control", async function (m) {
+    openWithFiles(m);
+    m.panel.onRead({ ok: false, id: "project:CLAUDE.md", error: "Access denied" });
+    assert.equal(m.panel.status.textContent, "Access denied");
+    assert.equal(m.panel.editor.value, "");
+    assert.equal(m.panel.editor.readOnly, true);
+    assert.equal(m.panel.buttons.review.disabled, true);
+  }],
+  ["a list the server refused shows its error", async function (m) {
+    m.panel.open();
+    m.panel.onList({ ok: false, error: "File browser access is not permitted" });
+    assert.equal(m.panel.status.textContent, "File browser access is not permitted");
+    assert.equal(m.panel.list.children.length, 0);
+  }],
+  ["a file the caller cannot write is read-only and cannot be reviewed", async function (m) {
+    openWithFiles(m);
+    m.panel.onRead({ ok: true, id: "project:CLAUDE.md", exists: true, content: "a", hash: "h1", writable: false });
+    assert.equal(m.panel.editor.readOnly, true);
+    assert.equal(m.panel.buttons.review.disabled, true);
+  }],
+  ["Review with no change says so and sends nothing", async function (m) {
+    openWithFiles(m);
+    m.panel.onRead({ ok: true, id: "project:CLAUDE.md", exists: true, content: "a\n", hash: "h1", writable: true });
+    var before = m.sent.length;
+    m.panel.buttons.review.click();
+    assert.equal(m.panel.result.textContent, "No changes to save");
+    assert.equal(m.panel.state.reviewing, false);
+    assert.equal(m.sent.length, before);
+  }],
+  ["Keep editing returns from the diff to the editor", async function (m) {
+    openWithFiles(m);
+    m.panel.onRead({ ok: true, id: "project:CLAUDE.md", exists: true, content: "a\n", hash: "h1", writable: true });
+    m.panel.editor.value = "b\n";
+    m.panel.buttons.review.click();
+    assert.equal(m.panel.editor.disabled, true);
+    m.panel.buttons.back.click();
+    assert.deepEqual([m.panel.state.reviewing, m.panel.editor.disabled, m.panel.editor.value], [false, false, "b\n"]);
+  }],
+  ["file names and contents are set as text, never as markup", async function (m) {
+    openWithFiles(m, [{ id: "project:CLAUDE.md", label: "<img src=x onerror=1>", scope: "project", path: "x", exists: true, accessible: true, writable: true }]);
+    assert.equal(m.panel.list.children[0].textContent.indexOf("<img"), 0);
+    assert.equal(m.panel.list.children[0].children.length, 0);
+  }],
+];
+
+ROWS.forEach(function (row) {
+  test("instructions panel: " + row[0], async function () {
+    await row[1](await mount());
+  });
+});
+
+// --- The line diff ---------------------------------------------------------
+
+var DIFF_ROWS = [
+  // [name, before, after, expected "op text" lines]
+  ["identical texts", "a\nb\n", "a\nb\n", ["same a", "same b"]],
+  ["a changed line", "a\nb\nc\n", "a\nX\nc\n", ["same a", "del b", "add X", "same c"]],
+  ["lines added at the end", "a\n", "a\nb\nc\n", ["same a", "add b", "add c"]],
+  ["lines removed from the start", "a\nb\nc\n", "c\n", ["del a", "del b", "same c"]],
+  ["a new file", "", "x\n", ["add x"]],
+  ["an emptied file", "x\n", "", ["del x"]],
+  ["only the ending changed", "a", "a\n", ["same a", "note Only the ending of the file changed"]],
+  ["an interleaved change", "a\nb\nc\nd\n", "a\nc\nX\nd\n", ["same a", "del b", "same c", "add X", "same d"]],
+];
+
+DIFF_ROWS.forEach(function (row) {
+  test("instructions diff: " + row[0], async function () {
+    var diff = await load("instructions-diff.js");
+    var ops = diff.diffLines(row[1], row[2]);
+    assert.deepEqual(ops.map(function (o) { return o.op + " " + o.text; }), row[3]);
+    assert.equal(diff.hasChanges(ops), row[1] !== row[2]);
+  });
+});
+
+test("instructions diff: long unchanged runs collapse to a count around each change", async function () {
+  var diff = await load("instructions-diff.js");
+  var lines = [];
+  for (var i = 0; i < 20; i++) lines.push("line" + i);
+  var after = lines.slice();
+  after[10] = "changed";
+  var out = diff.collapseContext(diff.diffLines(lines.join("\n") + "\n", after.join("\n") + "\n"), 2);
+  assert.deepEqual(out.map(function (o) { return o.op === "skip" ? "skip " + o.count : o.op + " " + o.text; }), [
+    "skip 8", "same line8", "same line9", "del line10", "add changed", "same line11", "same line12", "skip 7",
+  ]);
+});
+
+test("instructions diff: a very large middle is shown as one block removed and added, not computed", async function () {
+  var diff = await load("instructions-diff.js");
+  var a = []; var b = [];
+  for (var i = 0; i < 700; i++) { a.push("a" + i); b.push("b" + i); }
+  var ops = diff.diffLines(a.join("\n"), b.join("\n"));
+  assert.equal(ops.filter(function (o) { return o.op === "del"; }).length, 700);
+  assert.equal(ops.filter(function (o) { return o.op === "add"; }).length, 700);
+});
