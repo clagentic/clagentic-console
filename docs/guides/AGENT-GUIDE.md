@@ -520,7 +520,7 @@ The ledger is written by the daemon, one JSON line per request, when `send-input
 - **Where.** `~/.clagentic/console/outbound/` (the console data directory, mode 0700; files mode 0600). `sessions/<project>/<sender>.jsonl` holds identified senders, one file per sender, named by the vendor session id. `unattributed/` holds calls whose sender only named itself or nobody. `automation/<project>/<initiator>.jsonl` holds the console's own turns (sender kind `automation`, attribution `console`), filed by the target's project; the same retention, modes and withholding apply.
 - **What is stored.** For each request: time, verb, result and reason, message id, initiator, context note, the sender, the target and the **full prompt text**. The prompt is stored in the clear, as it is in the target session's history, except for a target that runs as another OS user (or whose OS user was not recorded), whose prompt and context note are never stored. Treat the directory like the session history: the same OS user can read it, and a backup of the console data directory contains it.
 - **How long.** 30 days by default. Older entries are deleted when the daemon starts and every six hours, and are never returned by `list-outbound` once expired.
-- **Configuration.** Set `outboundRetentionDays` in `~/.clagentic/console/daemon.json` to a whole number of days from 1 to 3650. `0` turns the ledger off: it stops recording and deletes the existing entries at the next prune, so the history already kept is lost. An invalid value is ignored (30 days apply) and a warning is logged. The value is read each time it is used, so a change needs no restart.
+- **Configuration.** Set it in Server Settings (admins), with `clagentic-console settings set outboundRetentionDays <days>`, or as `outboundRetentionDays` in `~/.clagentic/console/daemon.json`: a whole number of days from 0 to 3650. `0` turns the ledger off: it stops recording and deletes the existing entries at the next prune, so the history already kept is lost. An invalid value is ignored (30 days apply) and a warning is logged. The value is read each time it is used, so a change needs no restart.
 - **Who may read it.** The files, by the daemon's OS user. `list-outbound`, over the daemon's owner-only socket, under the rule above: prompt text goes to a caller who can already read the stored text.
 
 ## Scheduled input
@@ -662,7 +662,7 @@ Exit codes: `0` when the request was acted on (scheduled, listed, deleted), `1` 
 
 ## settings
 
-`settings` reads and changes server-wide settings by key, so an agent needs no browser. Seven keys today:
+`settings` reads and changes server-wide settings by key, so an agent needs no browser. Nine keys today:
 
 - `promptExpiryMinutes`: how many minutes an unanswered operator prompt waits before it expires (a whole number from 0, meaning no expiry, up to 35791; default 30). A value applies to the next prompt opened; a prompt already open keeps its deadline.
 - `chatWidth`: the conversation width a person gets until they choose their own in Appearance, one of `compact` (640 px), `comfortable` (820 px, the default), `wide` (1040 px) or `full` (the whole pane). A person's own choice always wins; the width applies above 768 px and a phone is always full width. A value applies the next time a page loads.
@@ -671,6 +671,8 @@ Exit codes: `0` when the request was acted on (scheduled, listed, deleted), `1` 
 - `tokensPerMbHeadroom`: the context tokens counted per MB of cgroup headroom (a whole number from 10 to 500; default 240).
 - `liteAutoEnroll`: whether a project added to the server is enrolled in Clagentic: Lite when Lite is installed (`true` or `false`; default `false`).
 - `triggerTurnOrigin`: the origin the Claude runtime is told for turns from `open-session`, `send-input` and trigger files (`scheduled-trigger`, the default, or `peer`). It changes no permission. See [PERMISSION-SETTINGS.md](./PERMISSION-SETTINGS.md).
+- `promptReminders`: the reminder schedule for unanswered prompts, one object `{ "enabled": true, "scheduleMinutes": [5, 15, 30], "repeatMinutes": 60 }` (the default). Each interval is at least 1 minute and the schedule has at least one entry; a field left out takes its default. `clagentic-console settings set promptReminders '{"enabled":false}'`. The next sweep uses a change; no restart.
+- `outboundRetentionDays`: how many days the outbound ledger keeps what sessions sent (a whole number from 0, which turns the ledger off, to 3650; default 30).
 
 ```bash
 clagentic-console settings get <key>

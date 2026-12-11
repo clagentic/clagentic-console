@@ -116,6 +116,10 @@ var ORIGINAL_CASE_LABELS = [
   "permission_settings", "permission_mode_applied",
   // The unanswered-prompt expiry setting.
   "prompt_expiry_settings",
+  // The prompt reminder schedule and the outbound ledger retention: the answer
+  // to a set and the announcement of the new value.
+  "set_prompt_reminders_result", "prompt_reminders_changed",
+  "set_outbound_retention_days_result", "outbound_retention_changed",
   // The saved server and project defaults the Settings pickers show.
   "saved_defaults",
   // A queued chat message the agent took in, and the answer to withdrawing one.

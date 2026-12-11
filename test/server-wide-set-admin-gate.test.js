@@ -33,6 +33,8 @@ var ROWS = [
   { type: "set_lite_auto_enroll", msg: { value: true }, optName: "onSetSetting", optReturn: { ok: true, value: true }, writes: ["liteAutoEnroll", true] },
   { type: "set_mem_available_threshold", msg: { value: 512 }, optName: "onSetSetting", optReturn: { ok: true, value: 512 }, writes: ["memAvailableMinMB", 512] },
   { type: "set_tokens_per_mb_headroom", msg: { value: 100 }, optName: "onSetSetting", optReturn: { ok: true, value: 100 }, writes: ["tokensPerMbHeadroom", 100] },
+  { type: "set_prompt_reminders", msg: { value: { enabled: false } }, optName: "onSetSetting", optReturn: { ok: true, value: { enabled: false } }, writes: ["promptReminders", { enabled: false }] },
+  { type: "set_outbound_retention_days", msg: { value: 7 }, optName: "onSetSetting", optReturn: { ok: true, value: 7 }, writes: ["outboundRetentionDays", 7] },
 ];
 
 function build(row, multiUser) {
@@ -147,6 +149,7 @@ var KEYED_WS_ROWS = [
   ["set_mem_available_threshold", "memAvailableMinMB", 512, -5, "Value must be a number >= 0", "set_mem_available_threshold_result", "mem_available_threshold_changed"],
   ["set_tokens_per_mb_headroom", "tokensPerMbHeadroom", 300, 1000, "Value must be 10-500", "set_tokens_per_mb_headroom_result", "tokens_per_mb_headroom_changed"],
   ["set_lite_auto_enroll", "liteAutoEnroll", true, "yes", "liteAutoEnroll must be true or false.", "set_lite_auto_enroll_result", "daemon_config_changed"],
+  ["set_outbound_retention_days", "outboundRetentionDays", 7, 4000, "outboundRetentionDays must be a whole number of days from 0 to 3650.", "set_outbound_retention_days_result", "outbound_retention_changed"],
 ];
 
 KEYED_WS_ROWS.forEach(function (row) {
@@ -183,6 +186,49 @@ KEYED_WS_ROWS.forEach(function (row) {
     assert.equal(t.sent[1].type, row[6]);
     assert.equal(t.sent[1][row[1]], row[2]);
   });
+});
+
+// The page and `settings get|set` are two entries to one value: a set from the
+// page reads back through the settings verb, and a set through the verb is what
+// the page's announcement carries. One config object behind both real entries.
+test("a promptReminders and an outboundRetentionDays set from the page read back through the settings verb, and a verb set is what the page is told", function () {
+  var registry = require("../lib/settings-registry");
+  var { handleSettingsCommand } = require("../lib/settings-ipc");
+  var config = {};
+  var t = build({ type: "set_prompt_reminders", msg: {}, optName: null }, true);
+  t.ctx.opts.onSetSetting = function (key, value) { return registry.changeKeyedSetting(config, key, value); };
+  t.ctx.opts.onGetSetting = function (key) { return registry.findSetting(key).announce(config); };
+  var admin = socket({ id: "a1", role: "admin" });
+  var verb = {
+    registry: registry,
+    getConfig: function () { return config; },
+    set: function (key, value) { registry.findSetting(key).apply(config, value); return true; },
+    announce: function () {},
+  };
+
+  var schedule = { enabled: false, scheduleMinutes: [10, 2], repeatMinutes: 20 };
+  t.handlers.handleSessionsMessage(admin, { type: "set_prompt_reminders", value: schedule });
+  t.handlers.handleSessionsMessage(admin, { type: "set_outbound_retention_days", value: 9 });
+  var storedSchedule = { enabled: false, scheduleMinutes: [2, 10], repeatMinutes: 20 };
+  assert.equal(t.sent[0].ok, true);
+  assert.deepEqual(handleSettingsCommand(verb, { cmd: "settings_get", key: "promptReminders" }).value, storedSchedule);
+  assert.equal(handleSettingsCommand(verb, { cmd: "settings_get", key: "outboundRetentionDays" }).value, 9);
+
+  t.sent.length = 0;
+  handleSettingsCommand(verb, { cmd: "settings_set", key: "promptReminders", value: { repeatMinutes: 90 } });
+  handleSettingsCommand(verb, { cmd: "settings_set", key: "outboundRetentionDays", value: 14 });
+  assert.deepEqual(t.ctx.opts.onGetSetting("promptReminders"), {
+    type: "prompt_reminders_changed",
+    promptReminders: { enabled: true, scheduleMinutes: [5, 15, 30], repeatMinutes: 90 },
+  });
+  assert.deepEqual(t.ctx.opts.onGetSetting("outboundRetentionDays"), { type: "outbound_retention_changed", outboundRetentionDays: 14 });
+
+  t.handlers.handleSessionsMessage(admin, { type: "set_prompt_reminders", value: { scheduleMinutes: [] } });
+  var refusedByPage = t.sent[t.sent.length - 1];
+  var refusedByVerb = handleSettingsCommand(verb, { cmd: "settings_set", key: "promptReminders", value: { scheduleMinutes: [] } });
+  assert.equal(refusedByPage.ok, false);
+  assert.equal(refusedByPage.error, refusedByVerb.reason, "both paths give the reason from the one validator");
+  assert.deepEqual(config.promptReminders, { enabled: true, scheduleMinutes: [5, 15, 30], repeatMinutes: 90 }, "a refusal stores nothing");
 });
 
 test("single-user mode: the authenticated connection with no user record still writes the server defaults", function () {
