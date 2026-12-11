@@ -111,3 +111,79 @@ test("restore still picks the strictly more recent session regardless of creatio
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+// The slash command palette list is per session: a switch and a connect send
+// the list of the session the client views, not whichever session reported last.
+// Sessions report through the real message processor, then the real
+// switchSession / handleConnection send.
+var SLASH_ROWS = [
+  { name: "switch sends the viewed session's own list, not the last reporter's (AC1, AC4)", via: "switch", reportB: ["only-b"], expect: ["only-a"] },
+  { name: "connect restores into a session and sends its own list (AC2)", via: "connect", reportB: ["only-b"], expect: ["only-a"] },
+  { name: "switch to a session that reported nothing sends the vendor warmup list (AC3)", via: "switch", reportA: null, expect: ["warm"] },
+  { name: "connect into a session that reported nothing sends the vendor warmup list (AC3)", via: "connect", reportA: null, expect: ["warm"] },
+];
+
+SLASH_ROWS.forEach(function (row) {
+  test("slash palette: " + row.name, function () {
+    var tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-test-slash-"));
+    try {
+      bustRequireCache();
+      delete require.cache[require.resolve("../lib/sdk-message-processor")];
+      var mods = loadModules(tmpHome);
+      var attachMessageProcessor = require("../lib/sdk-message-processor").attachMessageProcessor;
+      var switchSent = [];
+      var sm = mods.sessionsModule.createSessionManager({
+        cwd: tmpHome, send: function (m) { switchSent.push(m); }, sendTo: function () {}, sendEach: null,
+      });
+      sm.setSlashCommandsForVendor("claude", [{ name: "warm", desc: "", type: "builtin" }]);
+      var processor = attachMessageProcessor({
+        sm: sm, send: function () {}, slug: "test-project", cwd: tmpHome,
+        pushModule: null, getNotificationsModule: function () { return null; },
+        adapter: { vendor: "claude" }, onProcessingChanged: function () {},
+        onTurnDone: null, onAutoTitle: null, opts: {},
+        discoverSkillDirs: function () { return []; }, mergeSkills: function () { return []; },
+        discoverWorkflows: function () { return []; },
+        discoverSkillsWithMeta: function () { return []; },
+        mergeSkillsWithMeta: function () { return []; },
+        getSDK: null,
+      });
+      var a = sm.sessions.values().next().value;
+      var b = sm.createSessionRaw({});
+      a.vendor = "claude";
+      b.vendor = "claude";
+      function init(session, names) {
+        processor.processSDKMessage(session, {
+          yokeType: "init", skills: [], slashCommands: names, model: null,
+          fastModeState: null, sessionId: null, uuid: null,
+        });
+      }
+      if (row.reportA !== null) init(a, ["only-a"]);
+      init(b, row.reportB || ["only-b"]);
+      // The warmup row reports nothing on A; B's list must not leak into it.
+      a.lastActivity = 2000;
+      b.lastActivity = 1000;
+
+      var names;
+      if (row.via === "switch") {
+        sm.switchSession(b.localId);
+        switchSent.length = 0;
+        sm.switchSession(a.localId);
+        var msg = switchSent.filter(function (m) { return m.type === "slash_commands"; }).pop();
+        assert.ok(msg, "switch must send slash_commands");
+        names = msg.commands.map(function (c) { return c.name; });
+      } else {
+        var sent = [];
+        var attachment = mods.connModule.attachConnection(makeCtx(tmpHome, sm, function (ws, m) { sent.push(m); }));
+        attachment.handleConnection({ on: function () {}, readyState: 1, send: function () {} }, null, function () {}, function () {});
+        var restored = sent.find(function (m) { return m.type === "session_switched"; });
+        assert.equal(restored.id, a.localId, "connect restores into the most recently active session");
+        var cmsg = sent.find(function (m) { return m.type === "slash_commands"; });
+        assert.ok(cmsg, "connect must send slash_commands");
+        names = cmsg.commands.map(function (c) { return c.name; });
+      }
+      assert.deepEqual(names, row.expect);
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+});

@@ -730,6 +730,7 @@ var ACQUIRE_SITES = [
     run: async function (shape) {
       var sm = {
         sessions: new Map(), installedVendors: ["claude"], effectiveSessionModel: function () { return null; },
+        slashCommandsFor: function () { return null; },
         availableVendors: [], capabilitiesByVendor: {},
       };
       var sent = [];

@@ -12,7 +12,7 @@
  *   (5) workflowMeta entry blocks same name from CLI-emitted
  *   (6) Empty inputs produce empty combined array
  *   (7) CLI string[] input (legacy format) still handled without throwing
- *   (8) sm.slashCommands is updated to the enriched array on init
+ *   (8) the session's own list is the enriched array on init (sm.slashCommands is the warmup list)
  */
 
 var test = require("node:test");
@@ -250,7 +250,7 @@ test("(9) a commands_changed push replaces the list with the reported details", 
   ]);
   // A later init with plain names keeps those details.
   fireInit(ctx.processor, session, { slashCommands: ["usage"] });
-  assert.equal(ctx.sm.slashCommands[0].desc, "Show usage");
+  assert.equal(session.slashCommands[0].desc, "Show usage");
 });
 
 test("(10) init and commands_changed on a background session reach only that session's clients", function () {
@@ -266,7 +266,7 @@ test("(10) init and commands_changed on a background session reach only that ses
   slashSends.forEach(function (s) { assert.equal(s.localId, "bg"); });
 });
 
-test("(8) sm.slashCommands is updated to the enriched array after init", function () {
+test("(8) the session's list is the enriched array after init; sm.slashCommands (warmup) is untouched", function () {
   var ctx = makeCtx({
     skillMeta: [{ name: "sk", description: "A skill", type: "skill" }],
     workflowMeta: [],
@@ -274,8 +274,9 @@ test("(8) sm.slashCommands is updated to the enriched array after init", functio
   var session = makeSession();
   fireInit(ctx.processor, session, { slashCommands: ["sk", "cli-only"] });
 
-  // sm.slashCommands should now hold enriched objects, not strings
-  var cmds = ctx.sm.slashCommands;
+  assert.equal(ctx.sm.slashCommands, null);
+  // the session should now hold enriched objects, not strings
+  var cmds = session.slashCommands;
   assert.ok(Array.isArray(cmds));
   assert.equal(cmds.length, 2);
   cmds.forEach(function (c) {
