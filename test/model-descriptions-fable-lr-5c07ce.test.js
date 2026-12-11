@@ -1,29 +1,75 @@
-// Regression tests for lr-5c07ce — MODEL_DESCRIPTIONS was missing "fable"
-// entirely (rendering a description-less row in the picker, per Andy's
-// screenshot) and "opus" still claimed "Most powerful model", which is
-// stale once Fable ranks above it. These descriptions are hardcoded
-// in-repo (settings-defaults.js) — an SDK update does not fix them; only a
-// code change here does (Andy asked this directly).
+// Fable picker rows show only the vendor-reported description. There is no
+// hardcoded description text in the client: a fable model the vendor sent no
+// description for shows none.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MODEL_DESCRIPTIONS, getModelDesc } from '../lib/public/modules/settings-defaults.js';
 
-test('lr-5c07ce: fable has a MODEL_DESCRIPTIONS entry', () => {
-  assert.ok(MODEL_DESCRIPTIONS.fable, 'fable must have a non-empty description');
+function makeFakeElement(tag) {
+  var children = [];
+  return {
+    tagName: tag,
+    className: '',
+    textContent: '',
+    dataset: {},
+    style: {},
+    children: children,
+    innerHTML: '',
+    appendChild: function (child) { children.push(child); return child; },
+    setAttribute: function () {},
+    addEventListener: function () {},
+    querySelectorAll: function () { return []; },
+    classList: { add: function () {}, remove: function () {}, toggle: function () {}, contains: function () { return false; } },
+  };
+}
+
+function installFakeDom() {
+  var byId = {};
+  global.document = {
+    createElement: function (tag) { return makeFakeElement(tag); },
+    getElementById: function (id) {
+      if (!byId[id]) byId[id] = makeFakeElement('div');
+      return byId[id];
+    },
+  };
+  global.lucide = { createIcons: function () {} };
+  return byId;
+}
+
+test.afterEach(function () {
+  delete global.document;
+  delete global.lucide;
 });
 
-test('lr-5c07ce: getModelDesc resolves a description for the live fable value shape (versioned ID with beta suffix)', () => {
-  assert.equal(getModelDesc('claude-fable-5[1m]'), MODEL_DESCRIPTIONS.fable);
+function descsOf(byId, value) {
+  var row = byId['ps-model-list'].children.filter(function (c) { return c.dataset && c.dataset.model === value; })[0];
+  return row.children.filter(function (c) { return c.className === 'settings-model-desc'; });
+}
+
+test('a fable model with a vendor description shows that description, for the live value shape (versioned ID with beta suffix)', async () => {
+  var mod = await import('../lib/public/modules/settings-defaults.js');
+  var byId = installFakeDom();
+  mod.renderModelList('ps', {
+    models: [{ value: 'claude-fable-5[1m]', displayName: 'Fable', isLatest: true, description: 'Fable 5 vendor text' }],
+    currentModel: '',
+    sendMsg: function () {},
+    modelMsgType: 'set_project_default_model',
+  });
+  var descs = descsOf(byId, 'claude-fable-5[1m]');
+  assert.equal(descs.length, 1);
+  assert.equal(descs[0].textContent, 'Fable 5 vendor text');
 });
 
-test('lr-5c07ce: opus description no longer claims to be the most powerful model (stale once fable ranks above it)', () => {
-  assert.ok(
-    MODEL_DESCRIPTIONS.opus.toLowerCase().indexOf('most powerful') === -1,
-    'opus description must not claim to be the top model now that fable exists'
-  );
-});
-
-test('lr-5c07ce: getModelDesc for fable and opus never collide', () => {
-  assert.notEqual(getModelDesc('fable'), getModelDesc('opus'));
+test('a fable model with no vendor description shows none, and no hardcoded table is exported', async () => {
+  var mod = await import('../lib/public/modules/settings-defaults.js');
+  var byId = installFakeDom();
+  mod.renderModelList('ps', {
+    models: [{ value: 'fable', displayName: 'Fable', isLatest: true }],
+    currentModel: '',
+    sendMsg: function () {},
+    modelMsgType: 'set_project_default_model',
+  });
+  assert.equal(descsOf(byId, 'fable').length, 0);
+  assert.equal(mod.MODEL_DESCRIPTIONS, undefined);
+  assert.equal(mod.getModelDesc, undefined);
 });

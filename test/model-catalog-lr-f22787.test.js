@@ -308,9 +308,9 @@ test("lr-f22787: enrichClaudeModelsWithCatalog output includes a fromCatalog:tru
 test("lr-d3817f: enrichClaudeModelsWithCatalog never substitutes a live alias's value with a concrete catalog ID — the collapsed view must show the vendor's own alias, unmodified", function () {
   var models = [{ value: "opus", displayName: "Opus", description: "Opus 4.6" }];
   var withCatalog = claudeAdapter._test_enrichClaudeModelsWithCatalog(models);
-  // enrichClaudeModel does not carry `description` through onto the
-  // enriched object (only value/displayName/capability fields) — identify
-  // the live-sourced row by the absence of fromCatalog instead.
+  // enrichClaudeModel carries the vendor `description` through onto the
+  // enriched object; the live-sourced row is identified by the absence of
+  // fromCatalog.
   var aliasRow = withCatalog.filter(function (m) { return !m.fromCatalog; })[0];
   assert.ok(aliasRow, "the original live alias entry must still be present");
   assert.equal(aliasRow.value, "opus", "the live alias's value must be untouched — no substitution");
