@@ -95,6 +95,41 @@ var TOTAL = 1500;
 var sockets = [];
 var messagesEl;
 var mods;
+var created = [];
+
+// The shared fake list answers `.class` lookups only. The readers under test
+// look children up by attribute and by :not(), so give this list a small
+// matcher for the selector shapes they use: `.a`, `[data-x]`, `[data-x="v"]`,
+// joined (`.a[data-x]`), comma lists, and a trailing `:not(...)`.
+function installSelectors(list) {
+  function dataKey(attr) { return attr.replace(/^data-/, "").replace(/-([a-z])/g, function (m, c) { return c.toUpperCase(); }); }
+  function matchesSimple(el, sel) {
+    var re = /\.([\w-]+)|\[([\w-]+)(?:="([^"]*)")?\]/g;
+    var m;
+    var any = false;
+    while ((m = re.exec(sel))) {
+      any = true;
+      if (m[1]) {
+        if (String(el.className || "").split(/\s+/).indexOf(m[1]) === -1) return false;
+      } else {
+        var v = el.dataset ? el.dataset[dataKey(m[2])] : undefined;
+        if (v === undefined || (m[3] !== undefined && String(v) !== m[3])) return false;
+      }
+    }
+    return any;
+  }
+  function matches(el, sel) {
+    var nots = [];
+    var base = sel.replace(/:not\(([^)]*)\)/g, function (all, inner) { nots.push(inner); return ""; });
+    return matchesSimple(el, base) && !nots.some(function (n) { return matchesSimple(el, n); });
+  }
+  function all(sel) {
+    var parts = sel.split(",");
+    return list.children.filter(function (el) { return parts.some(function (p) { return matches(el, p.trim()); }); });
+  }
+  list.querySelectorAll = all;
+  list.querySelector = function (sel) { return all(sel)[0] || null; };
+}
 
 function makeSessionManager(tmpHome, live) {
   ["../lib/config", "../lib/sessions", "../lib/utils"].forEach(function (m) {
@@ -126,13 +161,34 @@ test.before(async function () {
   global.document.createElement = function (tag) {
     var el = realCreate(tag);
     el.classList.contains = function (c) { return String(el.className || "").split(/\s+/).indexOf(c) !== -1; };
+    // Keep the handlers so a test can fire a click, and the elements so it can find them.
+    el._on = {};
+    el.addEventListener = function (type, fn) { el._on[type] = fn; };
+    created.push(el);
     return el;
   };
+  global.document.createTreeWalker = function () { return { nextNode: function () { return null; } }; };
+  global.document.createElementNS = function (ns, tag) { return global.document.createElement(tag); };
+  global.history.back = function () {};
+  global.NodeFilter = { SHOW_TEXT: 4 };
   var realGetById = global.document.getElementById;
   messagesEl = makeMessagesEl(realGetById("messages"));
-  global.document.getElementById = function (id) { return id === "messages" ? messagesEl : realGetById(id); };
+  installSelectors(messagesEl);
+  global.document.getElementById = function (id) {
+    if (id === "messages") return messagesEl;
+    var el = realGetById(id);
+    el.select = function () {};
+    return el;
+  };
   await import(APP_JS_URL);
   mods = {
+    tools: await import(modUrl("tools.js")),
+    rewind: await import(modUrl("rewind.js")),
+    mention: await import(modUrl("mention.js")),
+    search: await import(modUrl("session-search.js")),
+    cursors: await import(modUrl("app-cursors.js")),
+    wsref: await import(modUrl("ws-ref.js")),
+    nav: await import(modUrl("pending-navigate.js")),
     handlers: await import(modUrl("app-messages.js")),
     projects: await import(modUrl("app-projects.js")),
     replay: await import(modUrl("app-history-replay.js")),
@@ -331,4 +387,139 @@ test("pane: a session switch clears the eviction state and the prepend anchor", 
   } finally {
     s.done();
   }
+});
+
+// A pane whose oldest nodes (a tool group holding a finished and a running
+// tool) were evicted by live arrivals, through the real client path.
+function paneWithEvictedTools() {
+  mods.projects.resetClientState();
+  mods.store.store.set({ dmMode: false, loadingMore: false, replayingHistory: false });
+  mods.rendering.setIsUserScrolledUp(false);
+  var h = mods.handlers;
+  h.processMessage({ type: "tool_start", id: "done-tool", name: "Bash", _hidx: 0 });
+  h.processMessage({ type: "tool_executing", id: "done-tool", name: "Bash", input: { command: "ls" }, _hidx: 1 });
+  h.processMessage({ type: "tool_result", id: "done-tool", content: "ok", is_error: false, _hidx: 2 });
+  h.processMessage({ type: "tool_start", id: "run-tool", name: "Bash", _hidx: 3 });
+  // The fake DOM does not nest the tool cards in their group; give the group the
+  // cards a browser would find inside it.
+  var group = messagesEl.children.filter(function (el) { return String(el.className).indexOf("tool-group") !== -1; })[0];
+  group.querySelectorAll = function (sel) {
+    return sel === "[data-tool-id]" ? created.filter(function (el) { return el.dataset && el.dataset.toolId; }) : [];
+  };
+  for (var i = 0; i < mods.win.MESSAGE_NODE_CAP + 50; i++) h.processMessage({ type: "user_message", text: "u" + i, _hidx: 4 + i });
+  assert.ok(!messagesEl.children.some(function (el) { return String(el.className).indexOf("tool-group") !== -1; }), "the oldest node, the tool group, was evicted");
+  assert.equal(mods.store.store.get("historyFromEvicted"), true);
+}
+
+// One row per distinct reader path that looks up an element after its target
+// was evicted. Each drives the real reader: it must not throw, and it behaves
+// as for a message that was never paged in.
+var READER_ROWS = [
+  {
+    name: "tool records: a result for an evicted tool",
+    run: function () {
+      var before = messagesEl.children.length;
+      assert.equal(mods.tools.getTools()["done-tool"], undefined, "the finished tool's record was released with its card");
+      assert.ok(mods.tools.getTools()["run-tool"], "a tool still running keeps its record so its result has somewhere to land");
+      assert.doesNotThrow(function () {
+        mods.handlers.processMessage({ type: "tool_result", id: "done-tool", content: "late" });
+        mods.handlers.processMessage({ type: "tool_result", id: "run-tool", content: "late" });
+      });
+      assert.equal(messagesEl.children.length, before, "a result for an evicted card draws nothing new");
+    },
+  },
+  {
+    name: "uuid readers: rewind timeline, message_uuid assignment",
+    run: function () {
+      var users = messageNodes().filter(function (el) { return el.className.indexOf("msg-user") !== -1; });
+      users.slice(-3).forEach(function (el, i) { el.dataset.uuid = "kept-" + i; });
+      var markersBefore = created.filter(function (el) { return el.className === "rewind-timeline-marker"; }).length;
+      assert.doesNotThrow(function () { mods.rewind.setRewindMode(true); });
+      var markers = created.filter(function (el) { return el.className === "rewind-timeline-marker"; }).length - markersBefore;
+      assert.equal(markers, 3, "the timeline lists the retained messages only");
+      mods.rewind.setRewindMode(false);
+      assert.doesNotThrow(function () {
+        mods.handlers.processMessage({ type: "message_uuid", uuid: "a-1", messageType: "assistant" });
+        mods.handlers.processMessage({ type: "message_uuid", uuid: "u-1", messageType: "user" });
+      });
+      assert.equal(users[users.length - 4].dataset.uuid, "u-1", "the uuid went to the newest message without one");
+    },
+  },
+  {
+    name: "mention: a stream delta for an evicted mention block",
+    run: function () {
+      mods.mention.handleMentionStart({ mateId: "m1", mateName: "Mate" });
+      var block = messagesEl.children[messagesEl.children.length - 1];
+      block.remove();
+      assert.doesNotThrow(function () { mods.mention.handleMentionStream({ delta: "hi" }); });
+      var last = messagesEl.children[messagesEl.children.length - 1];
+      assert.ok(last !== block && last.className.indexOf("msg-mention-dm") !== -1, "the block is drawn again at the bottom");
+    },
+  },
+  {
+    name: "search: jumping to a hit in evicted history pages from the eviction boundary",
+    run: function () {
+      var sent = [];
+      mods.wsref.setWs({ readyState: 1, send: function (data) { sent.push(JSON.parse(data)); } });
+      try {
+        // The fake classList does not edit className, so open the bar by hand.
+        created.filter(function (el) { return el.id === "session-search-bar"; }).forEach(function (el) { el.className = "session-search-bar"; });
+        mods.search.openSearch("u1");
+        mods.search.handleFindInSessionResults({ query: "u1", hits: [{ historyIndex: 5, snippet: "u1", ts: 0 }], total: 700 });
+        var marker = created.filter(function (el) { return String(el.className).indexOf("search-hit-marker") !== -1; }).pop();
+        assert.doesNotThrow(function () { marker._on.click(); });
+        assert.deepEqual(sent.pop(), { type: "load_more_history", before: mods.store.store.get("historyFrom"), target: 5 });
+      } finally {
+        mods.search.closeSearch();
+        mods.wsref.setWs(null);
+      }
+    },
+  },
+  {
+    name: "data-turn: renumbering after a page is read in above the eviction boundary",
+    run: function () {
+      var from = mods.store.store.get("historyFrom");
+      assert.doesNotThrow(function () {
+        mods.handlers.processMessage({
+          type: "history_prepend",
+          items: [{ type: "user_message", text: "older", _hidx: from - 1 }],
+          meta: { from: from - 1, to: from, hasMore: true },
+        });
+      });
+      var turns = messageNodes().filter(function (el) { return el.dataset.turn !== undefined; }).map(function (el) { return Number(el.dataset.turn); });
+      assert.deepEqual(turns, turns.map(function (t, i) { return i + 1; }), "turns run 1..n in DOM order");
+    },
+  },
+  {
+    name: "data-turn: remote cursor and selection anchored to an evicted turn",
+    run: function () {
+      assert.equal(messagesEl.querySelector('[data-turn="1"]'), null, "turn 1 was evicted");
+      assert.doesNotThrow(function () {
+        mods.cursors.handleRemoteCursorMove({ userId: "u9", displayName: "U", turn: 1, rx: 0.5, ry: 0.5 });
+        mods.cursors.handleRemoteSelection({ userId: "u9", ranges: [{ startTurn: 1, endTurn: 1, startCh: 0, endCh: 1 }] });
+      });
+      mods.cursors.clearRemoteCursors();
+    },
+  },
+  {
+    name: "navigation target: a tool or message uuid that was evicted",
+    run: function () {
+      var realRaf = global.requestAnimationFrame;
+      global.requestAnimationFrame = function (fn) { fn(); return 1; };
+      try {
+        mods.nav.setPendingNavigate({ toolId: "done-tool", assistantUuid: "gone-uuid" });
+        assert.doesNotThrow(function () { mods.handlers.processMessage({ type: "history_done" }); });
+      } finally {
+        global.requestAnimationFrame = realRaf;
+        mods.nav.clearPendingNavigate();
+      }
+    },
+  },
+];
+
+READER_ROWS.forEach(function (row) {
+  test("reader after eviction: " + row.name, function () {
+    paneWithEvictedTools();
+    row.run();
+  });
 });
