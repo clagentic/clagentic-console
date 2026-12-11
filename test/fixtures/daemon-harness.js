@@ -96,6 +96,7 @@ async function stopChild(child) {
  * @param {string} [o.script] daemon entry to run (default: this checkout's lib/daemon.js)
  * @param {string[]} [o.args] arguments after the entry (`["daemon"]` for bin/cli.js)
  * @param {number} [o.readyMs] bound on the wait for the daemon's listen line (default 20000)
+ * @param {function} [o.startWhen] readyMs counts from the first poll where this returns true, not from spawn
  * @param {function} [o.findPort] picks the port to try; a collision retries on a fresh findFreePort() port
  */
 async function bootDaemon(o) {
@@ -149,7 +150,7 @@ async function bootDaemon(o) {
     log = [];
     writeConfig();
     proc = start();
-    await waitForDaemonListening(proc, function () { return log.join(""); }, opts.readyMs || DEFAULT_READY_MS);
+    await waitForDaemonListening(proc, function () { return log.join(""); }, opts.readyMs || DEFAULT_READY_MS, opts.startWhen ? { startWhen: opts.startWhen } : undefined);
     await waitForServer(port, HTTP_READY_MS);
     await waitForRecordedPid(path.join(consoleDir, "daemon.json"), proc.pid, 10000);
   }
@@ -182,8 +183,9 @@ async function bootDaemon(o) {
     journal: function () { return log.join(""); },
     // What a supervisor does after the daemon exits: start it again, same
     // home and port. The new process replaces d.proc; its output joins the journal.
-    // readyMs bounds the wait for the new daemon's listen line (default 20000).
-    respawn: async function (script, readyMs) {
+    // readyMs bounds the wait for the new daemon's listen line (default 20000);
+    // startWhen, when given, starts that bound only once it returns true.
+    respawn: async function (script, readyMs, startWhen) {
       if (script) opts.script = script;
       log.push("\n--- supervisor starts the daemon again ---\n");
       // Only a listen line logged after this point counts: the first boot's line
@@ -193,7 +195,7 @@ async function bootDaemon(o) {
       d.proc = start();
       proc = d.proc;
       try {
-        await waitForDaemonListening(proc, function () { return log.join(""); }, readyMs || DEFAULT_READY_MS, { fromOffset: from, tolerateInUse: true });
+        await waitForDaemonListening(proc, function () { return log.join(""); }, readyMs || DEFAULT_READY_MS, { fromOffset: from, tolerateInUse: true, startWhen: startWhen });
         await waitForServer(port, HTTP_READY_MS);
         await waitForRecordedPid(path.join(consoleDir, "daemon.json"), proc.pid, 10000);
       } catch (err) {

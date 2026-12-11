@@ -15,6 +15,7 @@ var http = require("http");
 
 var LISTEN_LINE = /\[daemon\] Listening on /;
 var PORT_IN_USE_LINE = /\[daemon\] Port \d+ in use, retrying/;
+var START_WAIT_MS = 20000; // cap on the wait for opts.startWhen, under the shortest row's whole-test timeout
 
 function findFreePort() {
   return new Promise(function (resolve, reject) {
@@ -97,11 +98,17 @@ function boundedRequest(step, boundMs, opts) {
 //   daemon's own retry to bind. For a restart on a fixed port, where moving to a
 //   fresh port is not an option; a foreign owner still never yields a listen
 //   line, so it ends in a timeout or an exit, never in readiness.
+// opts.startWhen: a function; timeoutMs counts from the first poll where it
+//   returns true, not from the call. For a short bound that must not expire
+//   while a loaded host is still starting the child (the child's first side
+//   effect is the condition). The pre-start wait is capped by START_WAIT_MS.
 // A timeout says whether the daemon exited or never bound, with its log.
 function waitForDaemonListening(proc, getLog, timeoutMs, opts) {
   var fromOffset = (opts && opts.fromOffset) || 0;
   var tolerateInUse = !!(opts && opts.tolerateInUse);
-  var start = Date.now();
+  var startWhen = (opts && opts.startWhen) || null;
+  var called = Date.now();
+  var start = startWhen ? null : called;
   return new Promise(function (resolve, reject) {
     var finished = false;
     function finish(err, value) {
@@ -125,7 +132,15 @@ function waitForDaemonListening(proc, getLog, timeoutMs, opts) {
         return;
       }
       if (LISTEN_LINE.test(scoped)) { finish(null); return; }
-      if (Date.now() - start > timeoutMs) {
+      if (start === null) {
+        if (startWhen()) {
+          start = Date.now();
+        } else if (Date.now() - called > START_WAIT_MS) {
+          finish(new Error("daemon never started: startWhen did not hold within " + START_WAIT_MS + " ms:\n" + log));
+          return;
+        }
+      }
+      if (start !== null && Date.now() - start > timeoutMs) {
         finish(new Error("daemon never bound: still running, but logged no listen line within " + timeoutMs + " ms:\n" + log));
         return;
       }
