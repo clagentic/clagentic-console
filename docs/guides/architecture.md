@@ -1137,6 +1137,44 @@ longer compacting (see the `status` handler in
 `lib/sdk-message-processor.js`) — the meter does not wait for the next
 turn's `result` event to reflect the provider's post-compaction accounting.
 
+### The getContextUsage() dependency (lr-be51e4)
+
+The Claude window size and the rich popover data come only from the SDK's
+`query.getContextUsage()`. That method is **not documented upstream**: it
+appears in the installed package's type declarations but in no public
+Anthropic documentation, so an SDK upgrade can change or drop it without
+notice.
+
+- **Fields depended on.** `maxTokens` (the window; the one field a result
+  needs to be usable), `totalTokens`, `percentage`, `model`, `categories`,
+  `messageBreakdown`, `memoryFiles`, `isAutoCompactEnabled`,
+  `autoCompactThreshold`. The list is one constant,
+  `CONTEXT_USAGE_FIELDS` in `lib/public/context-usage-shape.js`, read by the
+  daemon validator, the browser renderers and the canary.
+- **Degradation.** `lib/context-usage.js` judges every result before the
+  daemon stores it as `session.lastContextUsage` or sends it as a
+  `context_usage` message: the turn-result and post-compaction reads in
+  `lib/sdk-message-processor.js`, and the OS-user worker path
+  (`lib/yoke/adapters/claude-worker.js` sends, `lib/sdk-bridge.js` receives).
+  A call that is absent, throws, rejects, or resolves without a positive
+  finite `maxTokens` is dropped: the last good value stays, nothing is sent,
+  and the meter shows the unknown state above. A drifted shape (a missing or
+  wrong-typed field, other than the two the SDK declares optional) logs one
+  line per session naming the fields; it never raises a user-facing error. The
+  browser renders only the sections that arrived in their declared type, and
+  takes fill and window from `totalTokens` and `maxTokens`.
+- **Canary.** `test/context-usage-sdk-canary.test.js` reads the installed SDK
+  package's declared types file, resolved through the package, and fails,
+  naming the SDK version and each missing member, when `getContextUsage` or one
+  of the fields above is no longer declared. Its negative rows run the same
+  check over a modified copy of the declaration.
+- **Rejected alternatives** (reasons in lr-be51e4). The statusline JSON
+  contract: it targets a statusline subprocess whose stdout is a display
+  string, with no return channel to an in-process embedder, and its payload
+  carries no categories, memory files or message breakdown. A model-to-window
+  table or default window: deleted by operator decision in lr-3af675; a guessed
+  window is worse than an honest blank.
+
 ### Compaction signals
 
 - **Compacting state.** The `compacting` event (`active` true then false, from
