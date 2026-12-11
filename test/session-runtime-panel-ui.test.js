@@ -153,7 +153,7 @@ var EXT_STATE = {
   outputStyle: "concise",
   styles: ["default", "concise"],
   hooks: { scopes: [
-    { scope: "user", disabled: false, error: null, hooks: [{ scope: "user", event: "PreToolUse", matcher: "Bash", type: "command", action: "audit.sh" }] },
+    { scope: "user", disabled: false, error: null, hooks: [{ scope: "user", event: "PreToolUse", matcher: "Bash", type: "command", configured: true, endpoint: null }] },
     { scope: "project", disabled: true, error: null, hooks: [] },
     { scope: "local", disabled: false, error: "The settings file is not valid JSON.", hooks: [] },
   ] },
@@ -169,7 +169,7 @@ var extRows = [
       assert.equal(c.querySelector(".srt-style-select").value, "concise");
       var scopes = c.querySelectorAll(".srt-hook-scope");
       assert.deepEqual(scopes.map(function (s) { return s.dataset.scope; }), ["user", "project", "local"]);
-      assert.equal(scopes[0].querySelector(".srt-hook-action").textContent, "audit.sh");
+      assert.equal(scopes[0].querySelector(".srt-hook-action").textContent, "command configured");
       assert.match(scopes[1].textContent, /turned off/);
       assert.match(scopes[2].textContent, /not valid JSON/);
       assert.equal(c.querySelectorAll(".srt-hook input, .srt-hook textarea, .srt-hook button").length, 0, "hooks have no controls: read-only");
@@ -300,6 +300,16 @@ test("pending is per change: an answer that is not ours leaves the controls off,
 
   env.mcp({ servers: [server("files", "connected")], requestId: sent[0].requestId });
   assert.equal(controlsOff(env.body), false, "the answer to the request does");
+});
+
+test("pending ends on every reply path of our request: unsupported and error too", async function (t) {
+  var env = await openDialog(t);
+  env.body.querySelector(".srt-reconnect").click();
+  env.mcp({ unsupported: true, requestId: env.sent()[0].requestId });
+  assert.equal(controlsOff(env.body), false, "an unsupported answer to our request ends the wait");
+  env.body.querySelector(".srt-reconnect").click();
+  env.mcp({ error: "refused", requestId: env.sent()[1].requestId });
+  assert.equal(controlsOff(env.body), false, "an error answer ends it");
 });
 
 test("the add form keeps its contents across redraws and after a failed add, and is emptied by an accepted one", async function (t) {

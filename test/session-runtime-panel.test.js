@@ -349,7 +349,8 @@ var extRows = [
       assert.deepEqual(s.styles, ["default", "concise"]);
       var scopes = s.hooks.scopes;
       assert.deepEqual(scopes.map(function (x) { return x.scope; }), ["user", "project", "local"]);
-      assert.equal(scopes[0].hooks[0].action, "audit-user.sh");
+      assert.equal(scopes[0].hooks[0].configured, true);
+      assert.equal(JSON.stringify(s.hooks).indexOf("audit-user.sh"), -1, "no hook command text reaches the client");
       assert.equal(scopes[0].hooks[0].matcher, "Bash");
       assert.equal(scopes[1].hooks[0].event, "Stop");
       assert.equal(scopes[2].error, "The settings file is not valid JSON.", "an unreadable file is said, not hidden");
@@ -535,7 +536,7 @@ test("AC6 a session with no live query is refused with a clear message, and read
     ["reload_plugins", "reload_output_styles", "select_output_style"].forEach(function (action) {
       server.handlers.handleSessionsMessage(c.ws, { type: "session_extensibility_request", action: action, name: "default" });
     });
-    server.handlers.handleSessionsMessage(c.ws, { type: "session_extensibility_request", action: "state" });
+    server.handlers.handleSessionsMessage(c.ws, { type: "session_extensibility_request", action: "state", requestId: "off-1" });
     await settle();
     var refusals = c.inbox.filter(function (m) { return typeof m.error === "string"; });
     assert.equal(refusals.length, 8);
@@ -543,6 +544,7 @@ test("AC6 a session with no live query is refused with a clear message, and read
     var known = c.inbox.filter(function (m) { return m.type === "session_extensibility_state" && m.live === false; })[0];
     assert.equal(known.plugins[0].name, "lint-tools", "what the session last reported is still readable");
     assert.equal(known.hooks, null);
+    assert.equal(known.requestId, "off-1", "the offline answer echoes the request it answers");
   });
 });
 
