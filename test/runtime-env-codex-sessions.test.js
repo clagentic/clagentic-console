@@ -23,7 +23,7 @@ var appServers = [];
 // ids, shared by every server. thread/revert is modelled as the schema states
 // it: it replaces the history with the prefix before one turn and takes no
 // expected state, so a later turn goes with the rest.
-var threadStore = { threads: {}, nextFork: 1 };
+var threadStore = { threads: {}, nextFork: 1, forkMode: "keep" };
 function seedThread(id, turnIds, name) {
   threadStore.threads[id] = { turns: turnIds.slice(), name: name || null };
 }
@@ -33,7 +33,9 @@ function storeAnswer(method, params) {
   var thread = threadStore.threads[params.threadId];
   if (method === "thread/read") {
     if (!thread) return Promise.reject(new Error("thread not found"));
-    return Promise.resolve({ thread: { id: params.threadId, name: thread.name, turns: thread.turns.map(function (id) { return { id: id }; }) } });
+    var shown = { id: params.threadId, name: thread.name };
+    if (!thread.hidesTurns) shown.turns = thread.turns.map(function (id) { return { id: id }; });
+    return Promise.resolve({ thread: shown });
   }
   if (method === "thread/fork") {
     if (!thread) return Promise.reject(new Error("thread not found"));
@@ -44,8 +46,14 @@ function storeAnswer(method, params) {
       through = at + 1;
     }
     var id = "fork-" + threadStore.nextFork++;
-    seedThread(id, thread.turns.slice(0, through), null);
-    return Promise.resolve({ thread: { id: id } });
+    var copied = thread.turns.slice(0, through);
+    // How a server may number a fork's turns, and where it says so.
+    var mode = threadStore.forkMode;
+    if (mode !== "keep") copied = copied.map(function (_, i) { return id + "-turn-" + i; });
+    seedThread(id, copied, null);
+    threadStore.threads[id].hidesTurns = mode === "renumber-none";
+    var inResponse = mode === "keep" || mode === "renumber";
+    return Promise.resolve({ thread: inResponse ? { id: id, turns: copied.map(function (t) { return { id: t }; }) } : { id: id } });
   }
   if (method === "thread/revert") {
     thread.turns = thread.turns.slice(0, thread.turns.indexOf(params.beforeTurnId));
@@ -395,5 +403,75 @@ test("a rewound session is one session on the new thread after a reload, with th
     assert.equal(threadStore.threads[forked.cliSessionId].name, "the source name", "the fork carries the source thread's name");
     assert.deepEqual(turnsOf("thread-fork-" + n), ["t1", "t2"], "the source thread is whole");
     assert.deepEqual(forked.messageUUIDs.map(function (m) { return m.turnId; }), row.lastTurnId === "t1" ? ["t1", "t1"] : ["t1", "t1", "t2", "t2"], "the turn ids survive the copy");
+  });
+});
+
+// A fork may number its turns afresh. The kept messages are re-mapped onto the
+// new thread's ids (from the fork response, else a read of the new thread), so a
+// second rewind cuts the right turn; with no ids anywhere the stored ones stay
+// and the app-server refuses the unknown turn, changing nothing.
+function addThirdTurn(session) {
+  var base = session.history.length;
+  session.history.push(
+    { type: "user_message", text: "third" },
+    { type: "message_uuid", uuid: "u3", messageType: "user", turnId: "t3" },
+    { type: "delta", text: "answer three" },
+    { type: "message_uuid", uuid: "a3", messageType: "assistant", turnId: "t3" });
+  session.messageUUIDs.push(
+    { uuid: "u3", type: "user", historyIndex: base + 1, turnId: "t3" },
+    { uuid: "a3", type: "assistant", historyIndex: base + 3, turnId: "t3" });
+  appendTurn(session.cliSessionId, "t3");
+  alpha.sm.saveSessionFile(session);
+  return session;
+}
+
+[
+  { name: "the fork response names its turns", mode: "renumber", second: "cut" },
+  { name: "only a read of the new thread names its turns", mode: "renumber-read", second: "cut" },
+  { name: "nothing names the new turns: the second rewind is refused", mode: "renumber-none", second: "refused" },
+].forEach(function (row, n) {
+  test("a fork that renumbers turns: " + row.name, async function () {
+    threadStore.forkMode = row.mode;
+    try {
+      var session = addThirdTurn(sessionWithTwoTurns("thread-renumber-" + n));
+      session.title = "renumber-probe-" + n;
+      alpha.sm.saveSessionFile(session);
+
+      var first = await rewind(session, "u3");
+      assert.equal(first.type, "rewind_complete", first.text);
+      var fork1 = session.cliSessionId;
+      var before = callCounts();
+      var turnIdsOfKept = function (s) { return s.messageUUIDs.map(function (m) { return m.turnId; }); };
+
+      if (row.second === "cut") {
+        assert.deepEqual(turnIdsOfKept(session), [fork1 + "-turn-0", fork1 + "-turn-0", fork1 + "-turn-1", fork1 + "-turn-1"], "the kept messages name the fork's turns");
+
+        var reloaded = require("../lib/sessions").createSessionManager({
+          cwd: alpha.cwd, send: function () {}, sendTo: function () {}, sendEach: function () {},
+        });
+        var found = [];
+        reloaded.sessions.forEach(function (s) { if (s.title === "renumber-probe-" + n) found.push(s); });
+        assert.equal(found.length, 1);
+        reloaded.loadSessionHistory(found[0]);
+        assert.deepEqual(turnIdsOfKept(found[0]), turnIdsOfKept(session), "the re-mapped ids survive a reload");
+
+        var second = await rewind(session, "u2");
+        assert.equal(second.type, "rewind_complete", second.text);
+        var forks = [];
+        appServers.forEach(function (s, i) { forks = forks.concat(s.calls.slice(before[i] || 0).filter(function (c) { return c.method === "thread/fork"; })); });
+        assert.deepEqual(forks.map(function (c) { return c.params; }), [{ threadId: fork1, lastTurnId: fork1 + "-turn-0" }], "cut at the first turn of the thread it was made on");
+        assert.equal(turnsOf(session.cliSessionId).length, 1);
+        assert.deepEqual(session.messageUUIDs.map(function (m) { return m.uuid; }), ["u1", "a1"]);
+      } else {
+        assert.deepEqual(turnIdsOfKept(session), ["t1", "t1", "t2", "t2"], "nothing to re-map onto: the stored ids are kept");
+        var refused = await rewind(session, "u2");
+        assert.equal(refused.type, "rewind_error");
+        assert.match(refused.text, /turn not found/);
+        assert.equal(session.cliSessionId, fork1, "nothing changed");
+        assert.equal(conversationOf(session.history).length, 8);
+      }
+    } finally {
+      threadStore.forkMode = "keep";
+    }
   });
 });

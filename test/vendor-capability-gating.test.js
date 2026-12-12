@@ -270,7 +270,7 @@ function boundNotices(session) {
         }
         if (row.expectRollback) {
           var forked = await server.bridge.forkSession(session, null, { lastTurnId: "turn-1" });
-          assert.deepEqual(forked, { sessionId: "fork-1", useLocalHistory: true });
+          assert.deepEqual(forked, { sessionId: "fork-1", useLocalHistory: true, turnIds: null });
           assert.deepEqual(rolledBack, [["cli-vendor-rollback", "turn-1"]]);
         } else {
           await assert.rejects(server.bridge.forkSession(session, null, { lastTurnId: "turn-1" }), /no recorded agent/);

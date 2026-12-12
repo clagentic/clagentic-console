@@ -215,7 +215,7 @@ test("a rewind is a fork cut at a turn on every supported version, and thread/re
   for (var i = 0; i < versions.length; i++) {
     var run = await startAdapter(versions[i]);
     var forked = await run.adapter.forkSession("thread-1", { runtimeEnv: null, lastTurnId: "turn-b" });
-    assert.deepEqual(forked, { sessionId: "fork-of-thread-1" }, versions[i]);
+    assert.deepEqual(forked, { sessionId: "fork-of-thread-1", turnIds: ["turn-a", "turn-b", "turn-c"] }, versions[i] + ": the new thread's turn ids come from a read when the fork names none");
     assert.deepEqual(callsOf(run.server, "thread/fork").map(function (c) { return c.params; }), [{ threadId: "thread-1", lastTurnId: "turn-b" }], versions[i] + ": the cut is the turn's id");
     await run.adapter.forkSession("thread-1", { runtimeEnv: null });
     assert.deepEqual(callsOf(run.server, "thread/fork")[1].params, { threadId: "thread-1" }, versions[i] + ": no cut, the whole thread");
