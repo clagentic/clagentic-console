@@ -45,6 +45,7 @@ function storeAnswer(method, params) {
       if (at < 0) return Promise.reject(new Error("turn not found"));
       through = at + 1;
     }
+    if (threadStore.onFork) threadStore.onFork();
     var id = "fork-" + threadStore.nextFork++;
     var copied = thread.turns.slice(0, through);
     // How a server may number a fork's turns, and where it says so.
@@ -278,15 +279,53 @@ test("the old revert approach loses a turn another writer appended between its r
   { name: "E: an outside writer (the Codex CLI) appends after the fork", appendBefore: null, appendAfter: function (id) {
     return serverOutsideEnvironment().send("test/append", { threadId: id, turnId: "t3-outside-writer" });
   }, expectSource: ["t1", "t2", "t3-outside-writer"] },
+  { name: "D: a turn is running", appendBefore: function (id, session) { session.isProcessing = true; },
+    refused: /A turn is running/, noServerCall: true, expectSource: ["t1", "t2"] },
+  { name: "D: a turn runs and completes while the fork runs, and is not lost from the session", appendBefore: function (id, session) {
+    threadStore.onFork = function () {
+      alpha.sdk.processSDKMessage(session, { yokeType: "turn_start", uuid: "u-mid", messageType: "user", turnId: "t-mid" });
+      alpha.sdk.processSDKMessage(session, { yokeType: "result", uuid: "a-mid", messageType: "assistant", turnId: "t-mid", cost: null, duration: null, usage: null, sessionId: id });
+    };
+  }, refused: /ran in this session while the thread was being rewound/, midFork: true, expectSource: ["t1", "t2"] },
+  { name: "a message whose turn is not named", named: false, refused: /cannot be cut there/, noServerCall: true, expectSource: ["t1", "t2"] },
+  { name: "the first message: a new thread, nothing resumed", target: "u1", firstMessage: true, expectSource: ["t1", "t2"] },
 ].forEach(function (row, n) {
   test("a rewind forks before the target and leaves the source thread whole: " + row.name, async function () {
     var threadId = "thread-rewind-" + n;
-    var session = sessionWithTwoTurns(threadId);
+    var session = sessionWithTwoTurns(threadId, row.named);
     var before = callCounts();
-    if (row.appendBefore) await row.appendBefore(threadId);
+    if (row.appendBefore) await row.appendBefore(threadId, session);
 
-    var outcome = await rewind(session, "u2");
+    var outcome = await rewind(session, row.target || "u2");
+    session.isProcessing = false;
+    threadStore.onFork = null;
+
+    if (row.refused) {
+      assert.equal(outcome.type, "rewind_error");
+      assert.match(outcome.text, row.refused);
+      if (row.noServerCall) assert.deepEqual(sentSince(before), [], "the server was sent nothing");
+      assert.equal(session.cliSessionId, threadId, "the session stays on its thread");
+      assert.deepEqual(turnsOf(threadId), row.expectSource, "the source thread is untouched");
+      var kept = session.messageUUIDs.map(function (m) { return m.uuid; });
+      if (row.midFork) assert.deepEqual(kept, ["u1", "a1", "u2", "a2", "u-mid", "a-mid"], "the turn that ran meanwhile is still in the session");
+      else assert.equal(session.history.length, 8, "no entry was dropped");
+      return;
+    }
     assert.equal(outcome.type, "rewind_complete", outcome.text);
+    if (row.firstMessage) {
+      assert.equal(session.cliSessionId, null, "no thread: the old one is not resumed");
+      assert.equal(conversationOf(session.history).length, 0);
+      assert.deepEqual(sentSince(before).filter(function (m) { return /^thread\//.test(m); }), [], "no thread call for the rewind itself");
+      assert.deepEqual(turnsOf(threadId), row.expectSource, "the old thread is left as it was");
+      assert.deepEqual(sessionFilesOf(session.localId), [], "no file names the old thread any more");
+
+      await alpha.sdk.startQuery(session, "again", null, null);
+      await until(function () { return sentSince(before).indexOf("thread/start") !== -1; }, "the new thread to be started");
+      assert.equal(sentSince(before).indexOf("thread/resume"), -1, "never a resume of the old thread");
+      if (session.queryInstance) session.queryInstance.close();
+      if (session.streamPromise) await session.streamPromise;
+      return;
+    }
     if (row.appendAfter) await row.appendAfter(threadId);
 
     var sent = sentSince(before);
@@ -302,54 +341,6 @@ test("the old revert approach loses a turn another writer appended between its r
     assert.deepEqual(session.messageUUIDs.map(function (m) { return m.uuid; }), ["u1", "a1"]);
     assert.equal(session.lastRewindUuid, null, "no Claude resume point is kept");
   });
-});
-
-test("a rewind is refused while a turn runs, with a reason, and the source thread is untouched", async function () {
-  var session = sessionWithTwoTurns("thread-in-flight");
-  session.isProcessing = true;
-  var before = callCounts();
-  var outcome = await rewind(session, "u2");
-  session.isProcessing = false;
-
-  assert.equal(outcome.type, "rewind_error");
-  assert.match(outcome.text, /A turn is running/);
-  assert.deepEqual(sentSince(before), [], "the server was sent nothing");
-  assert.equal(session.cliSessionId, "thread-in-flight");
-  assert.equal(session.history.length, 8, "no entry was dropped");
-  assert.deepEqual(turnsOf("thread-in-flight"), ["t1", "t2"]);
-});
-
-test("a rewind to a message whose turn is not named is refused and changes nothing", async function () {
-  var session = sessionWithTwoTurns("thread-unnamed", false);
-  var before = callCounts();
-  var outcome = await rewind(session, "u2");
-
-  assert.equal(outcome.type, "rewind_error");
-  assert.match(outcome.text, /cannot be cut there/);
-  assert.deepEqual(sentSince(before), [], "no fork, no count of turns");
-  assert.equal(session.cliSessionId, "thread-unnamed");
-  assert.equal(session.history.length, 8);
-});
-
-test("a rewind to the first message starts a new thread on the next query and resumes nothing", async function () {
-  var session = sessionWithTwoTurns("thread-first");
-  var before = callCounts();
-  var outcome = await rewind(session, "u1");
-
-  assert.equal(outcome.type, "rewind_complete", outcome.text);
-  assert.equal(session.cliSessionId, null, "no thread: the old one is not resumed");
-  assert.equal(conversationOf(session.history).length, 0);
-  assert.deepEqual(sentSince(before).filter(function (m) { return /^thread\//.test(m); }), [], "no thread call for the rewind itself");
-  assert.deepEqual(turnsOf("thread-first"), ["t1", "t2"], "the old thread is left as it was");
-  assert.deepEqual(sessionFilesOf(session.localId), [], "no file names the old thread any more");
-
-  await alpha.sdk.startQuery(session, "again", null, null);
-  await until(function () {
-    return sentSince(before).indexOf("thread/start") !== -1;
-  }, "the new thread to be started");
-  assert.equal(sentSince(before).indexOf("thread/resume"), -1, "never a resume of the old thread");
-  if (session.queryInstance) session.queryInstance.close();
-  if (session.streamPromise) await session.streamPromise;
 });
 
 test("a rewound session is one session on the new thread after a reload, with the trimmed history", async function () {
@@ -383,10 +374,18 @@ test("a rewound session is one session on the new thread after a reload, with th
 [
   { name: "the reply of the first turn", uuid: "a1", lastTurnId: "t1", shown: 4 },
   { name: "the second message", uuid: "u2", lastTurnId: "t2", shown: 8 },
+  // A legacy entry without a turn id says nothing about where the turn ends.
+  { name: "an entry after the target names no turn: refused, nothing forked", uuid: "u2", unnamedEntry: "a2", refused: /cannot be cut there/ },
 ].forEach(function (row, n) {
   test("a fork at a message is cut at that message's turn: " + row.name, async function () {
     var session = sessionWithTwoTurns("thread-fork-" + n);
     seedThread("thread-fork-" + n, ["t1", "t2"], "the source name");
+    if (row.unnamedEntry) {
+      session.history.forEach(function (r) { if (r.uuid === row.unnamedEntry) delete r.turnId; });
+      session.messageUUIDs.forEach(function (m) { if (m.uuid === row.unnamedEntry) delete m.turnId; });
+      session._historyPersistedLength = 0; // the edit is in place: have the save write the history
+      alpha.sm.saveSessionFile(session);
+    }
     ownerWs.inbox.length = 0;
     ownerWs.send({ type: "switch_session", id: session.localId });
     await ownerWs.waitFor(function (m) { return m.type === "session_switched"; });
@@ -394,6 +393,12 @@ test("a rewound session is one session on the new thread after a reload, with th
     var before = callCounts();
     ownerWs.send({ type: "fork_session", uuid: row.uuid });
     var done = await ownerWs.waitFor(function (m) { return m.type === "fork_complete" || m.type === "error"; });
+    if (row.refused) {
+      assert.equal(done.type, "error");
+      assert.match(done.text, row.refused);
+      assert.deepEqual(sentSince(before), [], "no thread was forked");
+      return;
+    }
     assert.equal(done.type, "fork_complete", done.text);
 
     var forks = [];
