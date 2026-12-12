@@ -1,11 +1,12 @@
 "use strict";
 // The Codex adapter against recorded app-server answers, per running version:
 // which config keys the app-server is started with, which turn field a turn
-// carries, that a rewind is refused, and what happens to a Codex that is too
-// old. The app-server is a stand-in that reports the version it is told to and
-// records every call; no Codex is run. Caller shapes: 0.148.x-0.150.x (no turn
-// trigger), 0.151.x (turn trigger), 0.152.x and 0.162.x (plan tool), plus
-// session create, resume, rewind (refused), model switch, plan display and abort.
+// carries, that a rewind is a fork and never a revert, and what happens to a
+// Codex that is too old. The app-server is a stand-in that reports the version
+// it is told to and records every call; no Codex is run. Caller shapes:
+// 0.148.x-0.150.x (no turn trigger), 0.151.x (turn trigger), 0.152.x and 0.162.x
+// (plan tool), plus session create, resume, rewind (fork), model switch, plan
+// display and abort.
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
@@ -44,13 +45,15 @@ FakeAppServer.prototype.send = function (method, params) {
   if (method === "thread/start") return Promise.resolve({ thread: { id: "thread-1" } });
   if (method === "thread/resume") return Promise.resolve({ thread: { id: params.threadId } });
   if (method === "thread/read") return Promise.resolve({ thread: { id: params.threadId, turns: [{ id: "turn-a" }, { id: "turn-b" }, { id: "turn-c" }] } });
+  if (method === "thread/fork") return Promise.resolve({ thread: { id: "fork-of-" + params.threadId } });
   if (method === "turn/start") {
     // A held turn stays in flight until the test releases it.
     if (scenario.holdTurn) return Promise.resolve({ turn: { id: "turn-x" } });
     setImmediate(function () {
-      self.emit({ method: "turn/started", params: { threadId: "thread-1" } });
+      var named = scenario.namedTurn ? { id: "turn-x" } : {};
+      self.emit({ method: "turn/started", params: { threadId: "thread-1", turn: Object.assign({ status: "inProgress" }, named) } });
       if (scenario.plan) self.emit({ method: "turn/plan/updated", params: Object.assign({ threadId: "thread-1", turnId: "turn-x" }, scenario.plan) });
-      self.emit({ method: "turn/completed", params: { threadId: "thread-1", turn: { status: "completed" } } });
+      self.emit({ method: "turn/completed", params: { threadId: "thread-1", turn: Object.assign({ status: "completed" }, named) } });
     });
     return Promise.resolve({ turn: { id: "turn-x" } });
   }
@@ -207,17 +210,18 @@ test("a session starts and resumes with an approval policy the running Codex acc
 
 // --- Rewind ---
 
-test("a rewind is refused on every supported version, with its reason, and the app-server is sent nothing", async function () {
+test("a rewind is a fork cut at a turn on every supported version, and thread/revert and thread/rollback are never sent", async function () {
   var versions = ["0.148.0", "0.151.0", "0.152.0", "0.162.1"];
   for (var i = 0; i < versions.length; i++) {
     var run = await startAdapter(versions[i]);
+    var forked = await run.adapter.forkSession("thread-1", { runtimeEnv: null, lastTurnId: "turn-b" });
+    assert.deepEqual(forked, { sessionId: "fork-of-thread-1", turnIds: ["turn-a", "turn-b", "turn-c"] }, versions[i] + ": the new thread's turn ids come from a read when the fork names none");
+    assert.deepEqual(callsOf(run.server, "thread/fork").map(function (c) { return c.params; }), [{ threadId: "thread-1", lastTurnId: "turn-b" }], versions[i] + ": the cut is the turn's id");
+    await run.adapter.forkSession("thread-1", { runtimeEnv: null });
+    assert.deepEqual(callsOf(run.server, "thread/fork")[1].params, { threadId: "thread-1" }, versions[i] + ": no cut, the whole thread");
     var callsBefore = run.server.calls.length;
-    await assert.rejects(run.adapter.rollbackThread("thread-1", 1, { runtimeEnv: null }), {
-      code: "CODEX_REWIND_UNAVAILABLE",
-      message: /Rewind is not available for Codex sessions yet/,
-    }, versions[i]);
-    await assert.rejects(run.adapter.rollbackThread("thread-1", 3, { runtimeEnv: null }), { code: "CODEX_REWIND_UNAVAILABLE" });
-    assert.equal(run.server.calls.length, callsBefore, versions[i] + ": not even a thread/read");
+    await assert.rejects(run.adapter.rollbackThread("thread-1", 1, { runtimeEnv: null }), { code: "CODEX_ROLLBACK_UNAVAILABLE" }, versions[i]);
+    assert.equal(run.server.calls.length, callsBefore, versions[i] + ": a rollback sends the server nothing");
     ["thread/revert", "thread/rollback"].forEach(function (method) {
       assert.equal(callsOf(run.server, method).length, 0, versions[i] + ": " + method + " is never sent");
     });
@@ -417,11 +421,11 @@ test("each running version lists its own models, and a switch is sent on the nex
   await run.adapter.shutdown();
 });
 
-test("the session advertises rewinding as unavailable and forking as available, on every supported version", async function () {
+test("the session advertises rewinding and forking as available and rolling back as unavailable, on every supported version", async function () {
   var versions = ["0.148.0", "0.162.1"];
   for (var i = 0; i < versions.length; i++) {
     var run = await startAdapter(versions[i]);
-    assert.equal(run.init.capabilities.rewind, false);
+    assert.equal(run.init.capabilities.rewind, true);
     assert.equal(run.init.capabilities.rollback, false);
     assert.equal(run.init.capabilities.fork, true);
     await run.adapter.shutdown();
@@ -439,6 +443,21 @@ test("a plan the app-server streams is shown, with statuses normalized", async f
   var plan = seen.filter(function (e) { return e.yokeType === "plan_updated"; })[0];
   assert.ok(plan, "a plan_updated event reached the console");
   assert.deepEqual(plan.plan, [{ step: "one", status: "completed" }, { step: "two", status: "in_progress" }, { step: "three", status: "pending" }]);
+  handle.close();
+  await run.adapter.shutdown();
+});
+
+test("a turn's id rides its turn_start and its result, whoever started the turn, for a rewind to name", async function () {
+  var run = await startAdapter("0.162.1", null, { namedTurn: true });
+  var handle = await run.adapter.createQuery({ cwd: run.dir, model: "gpt-test", runtimeEnv: null });
+  var seen = [];
+  var reader = (async function () { for await (var evt of handle) { seen.push(evt); if (evt.yokeType === "result") break; } })();
+  handle.pushMessage("go");
+  await reader;
+  var start = seen.filter(function (e) { return e.yokeType === "turn_start"; })[0];
+  var result = seen.filter(function (e) { return e.yokeType === "result"; })[0];
+  assert.equal(start.turnId, "turn-x");
+  assert.equal(result.turnId, "turn-x");
   handle.close();
   await run.adapter.shutdown();
 });

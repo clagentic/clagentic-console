@@ -3,16 +3,75 @@
 // the real Codex adapter over a recording stand-in for the app-server process:
 //   - the model list the project shows everyone is read in the environment no
 //     session adds to, never in a session's own;
-//   - a rewind of a Codex session is refused with its reason, no thread is
-//     touched and the session's history is left as it was.
+//   - a rewind of a Codex session forks its thread before the target and moves
+//     the session to the fork: the source thread is never changed, so no turn
+//     another writer appends is lost (the same stand-in stores threads, shared by
+//     every server as Codex's own store is, so a second environment's server and
+//     an outside writer can append to the thread a session rewinds).
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
+var fs = require("fs");
+var path = require("path");
 
 // The Codex adapter takes its app-server class when it is loaded: swap in a
 // recording one before anything loads it.
 var codexAppServerModule = require("../lib/yoke/codex-app-server");
 var appServers = [];
+
+// Codex's thread store as the app-server protocol exposes it: threads of turn
+// ids, shared by every server. thread/revert is modelled as the schema states
+// it: it replaces the history with the prefix before one turn and takes no
+// expected state, so a later turn goes with the rest.
+var threadStore = { threads: {}, nextFork: 1, forkMode: "keep" };
+function seedThread(id, turnIds, name) {
+  threadStore.threads[id] = { turns: turnIds.slice(), name: name || null };
+}
+function turnsOf(id) { return threadStore.threads[id].turns.slice(); }
+function appendTurn(id, turnId) { threadStore.threads[id].turns.push(turnId); }
+function storeAnswer(method, params) {
+  var thread = threadStore.threads[params.threadId];
+  if (method === "thread/read") {
+    if (!thread) return Promise.reject(new Error("thread not found"));
+    var shown = { id: params.threadId, name: thread.name };
+    if (!thread.hidesTurns) shown.turns = thread.turns.map(function (id) { return { id: id }; });
+    return Promise.resolve({ thread: shown });
+  }
+  if (method === "thread/fork") {
+    if (!thread) return Promise.reject(new Error("thread not found"));
+    var through = thread.turns.length;
+    if (params.lastTurnId) {
+      var at = thread.turns.indexOf(params.lastTurnId);
+      if (at < 0) return Promise.reject(new Error("turn not found"));
+      through = at + 1;
+    }
+    if (threadStore.onFork) threadStore.onFork();
+    var id = "fork-" + threadStore.nextFork++;
+    var copied = thread.turns.slice(0, through);
+    // How a server may number a fork's turns, and where it says so.
+    var mode = threadStore.forkMode;
+    if (mode !== "keep") copied = copied.map(function (_, i) { return id + "-turn-" + i; });
+    seedThread(id, copied, null);
+    threadStore.threads[id].hidesTurns = mode === "renumber-none";
+    var inResponse = mode === "keep" || mode === "renumber";
+    return Promise.resolve({ thread: inResponse ? { id: id, turns: copied.map(function (t) { return { id: t }; }) } : { id: id } });
+  }
+  if (method === "thread/revert") {
+    thread.turns = thread.turns.slice(0, thread.turns.indexOf(params.beforeTurnId));
+    return Promise.resolve({ thread: { id: params.threadId } });
+  }
+  if (method === "thread/name/set") {
+    thread.name = params.name;
+    return Promise.resolve({});
+  }
+  // Not a protocol method: another writer of the thread, through this server.
+  if (method === "test/append") {
+    appendTurn(params.threadId, params.turnId);
+    return Promise.resolve({});
+  }
+  return null;
+}
+
 function FakeAppServer(executablePath, opts) {
   this.opts = opts || {};
   this.started = false;
@@ -31,6 +90,8 @@ FakeAppServer.prototype.send = function (method, params) {
     return Promise.resolve({ data: [{ model: model, displayName: model, isDefault: true }] });
   }
   if (method === "skills/list") return Promise.resolve({ data: [] });
+  var answered = storeAnswer(method, params || {});
+  if (answered) return answered;
   return Promise.resolve({});
 };
 FakeAppServer.prototype.addEventHandler = function () { return {}; };
@@ -51,6 +112,7 @@ var server = null;
 var alpha = null;
 var ownerWs = null;
 var codexAdapter = null;
+var adaptersOfProject = null;
 
 function sleep(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
 
@@ -71,25 +133,57 @@ function modelValues(models) {
 }
 
 // A Codex session of the project's owner with two turns of local history and a
-// thread behind it.
-function sessionWithTwoTurns(threadId) {
+// thread of those two turns (t1, t2) behind it. Each turn has a user message and
+// a reply, both naming the turn; `named: false` is a session recorded before turn
+// ids were kept.
+function sessionWithTwoTurns(threadId, named) {
   var session = alpha.sm.createSessionRaw({ ownerId: server.people.owner.id });
   session.vendor = "codex";
   session.cliSessionId = threadId;
+  var turn = function (id) { return named === false ? {} : { turnId: id }; };
   session.history = [
     { type: "user_message", text: "first" },
-    { type: "message_uuid", uuid: "u1", messageType: "user" },
-    { type: "delta", text: "answer" },
+    Object.assign({ type: "message_uuid", uuid: "u1", messageType: "user" }, turn("t1")),
+    { type: "delta", text: "answer one" },
+    Object.assign({ type: "message_uuid", uuid: "a1", messageType: "assistant" }, turn("t1")),
     { type: "user_message", text: "second" },
-    { type: "message_uuid", uuid: "u2", messageType: "user" },
+    Object.assign({ type: "message_uuid", uuid: "u2", messageType: "user" }, turn("t2")),
+    { type: "delta", text: "answer two" },
+    Object.assign({ type: "message_uuid", uuid: "a2", messageType: "assistant" }, turn("t2")),
   ];
   session.messageUUIDs = [
-    { uuid: "u1", type: "user", historyIndex: 1 },
-    { uuid: "u2", type: "user", historyIndex: 4 },
+    Object.assign({ uuid: "u1", type: "user", historyIndex: 1 }, turn("t1")),
+    Object.assign({ uuid: "a1", type: "assistant", historyIndex: 3 }, turn("t1")),
+    Object.assign({ uuid: "u2", type: "user", historyIndex: 5 }, turn("t2")),
+    Object.assign({ uuid: "a2", type: "assistant", historyIndex: 7 }, turn("t2")),
   ];
+  seedThread(threadId, ["t1", "t2"]);
   // A rewind reads the full history back from the session's file.
   alpha.sm.saveSessionFile(session);
   return session;
+}
+
+function sentSince(before) {
+  var sent = [];
+  appServers.forEach(function (s, i) {
+    s.calls.slice(before[i] || 0).forEach(function (c) { sent.push(c.method); });
+  });
+  return sent;
+}
+function callCounts() { return appServers.map(function (s) { return s.calls.length; }); }
+
+// A rewind records its own completion in the history it leaves.
+function conversationOf(entries) {
+  return entries.filter(function (e) { return e.type !== "rewind_complete"; });
+}
+
+// The files of the session manager's directory that hold one local session.
+function sessionFilesOf(localId) {
+  alpha.sm.flushSessionBuffer(alpha.sm.sessions.get(localId));
+  return fs.readdirSync(alpha.sm.sessionsDir).filter(function (f) { return f.endsWith(".jsonl"); }).map(function (f) {
+    var lines = fs.readFileSync(path.join(alpha.sm.sessionsDir, f), "utf8").trim().split("\n");
+    return { file: f, meta: JSON.parse(lines[0]), entries: lines.slice(1).map(function (l) { return JSON.parse(l); }) };
+  }).filter(function (f) { return f.meta.localId === localId; });
 }
 
 async function rewind(session, uuid) {
@@ -110,7 +204,8 @@ test.before(async function () {
       var yoke = require("../lib/yoke");
       yoke.createAdapters = function (opts) {
         codexAdapter = yoke.createAdapter({ vendor: "codex", cwd: opts.cwd, slug: opts.slug });
-        return { adapters: { codex: codexAdapter }, auth: { codex: true } };
+        adaptersOfProject = { codex: codexAdapter };
+        return { adapters: adaptersOfProject, auth: { codex: true } };
       };
     },
   });
@@ -148,20 +243,300 @@ test("a session's own environment does not decide the model list the project sho
   if (session.streamPromise) await session.streamPromise;
 });
 
-test("a rewind of a Codex session fails with the reason, touches no thread and leaves the session's history as it was", async function () {
-  var session = sessionWithTwoTurns("thread-refused");
-  var before = appServers.map(function (s) { return s.calls.length; });
-  var count = appServers.length;
+function serverOutsideEnvironment() {
+  return appServers.filter(function (s) { return !(s.opts.env && s.opts.env.MODEL_TAG === "owner"); })[0];
+}
+
+// The demonstrated failure: the way a rewind used to be done, which read the
+// turn list and then reverted before the target. The app-server's revert takes
+// no expected state, so a turn another writer appends between the two calls goes
+// with the turns the user chose to drop.
+test("the old revert approach loses a turn another writer appended between its read and its revert", async function () {
+  seedThread("thread-old-approach", ["t1", "t2"]);
+  var appServer = serverOutsideEnvironment();
+
+  var read = await appServer.send("thread/read", { threadId: "thread-old-approach" });
+  var turns = read.thread.turns.map(function (t) { return t.id; });
+  await appServer.send("test/append", { threadId: "thread-old-approach", turnId: "t3-by-another-writer" });
+  await appServer.send("thread/revert", { threadId: "thread-old-approach", beforeTurnId: turns[1] });
+
+  assert.deepEqual(turnsOf("thread-old-approach"), ["t1"], "t2 was asked for; t3-by-another-writer was lost with it");
+});
+
+// Rewind to the second message (u2, turn t2) of a session with turns t1 and t2,
+// through the real rewind_execute handler, whoever else writes to the thread.
+[
+  { name: "A: one server, one session", appendBefore: null, appendAfter: null, expectSource: ["t1", "t2"] },
+  { name: "B: a second session on the same thread appended before", appendBefore: function (id) {
+    var other = alpha.sm.createSessionRaw({ ownerId: server.people.owner.id });
+    other.vendor = "codex";
+    other.cliSessionId = id;
+    appendTurn(id, "t3-second-session");
+  }, appendAfter: null, expectSource: ["t1", "t2", "t3-second-session"] },
+  { name: "C: a server of another environment appended before", appendBefore: function (id) {
+    return serverOutsideEnvironment().send("test/append", { threadId: id, turnId: "t3-other-environment" });
+  }, appendAfter: null, expectSource: ["t1", "t2", "t3-other-environment"] },
+  { name: "E: an outside writer (the Codex CLI) appends after the fork", appendBefore: null, appendAfter: function (id) {
+    return serverOutsideEnvironment().send("test/append", { threadId: id, turnId: "t3-outside-writer" });
+  }, expectSource: ["t1", "t2", "t3-outside-writer"] },
+  { name: "D: a turn is running", appendBefore: function (id, session) { session.isProcessing = true; },
+    refused: /A turn is running/, noServerCall: true, expectSource: ["t1", "t2"] },
+  { name: "D: a turn runs and completes while the fork runs, and is not lost from the session", appendBefore: function (id, session) {
+    threadStore.onFork = function () {
+      alpha.sdk.processSDKMessage(session, { yokeType: "turn_start", uuid: "u-mid", messageType: "user", turnId: "t-mid" });
+      alpha.sdk.processSDKMessage(session, { yokeType: "result", uuid: "a-mid", messageType: "assistant", turnId: "t-mid", cost: null, duration: null, usage: null, sessionId: id });
+    };
+  }, refused: /ran in this session while the thread was being rewound/, midFork: true, expectSource: ["t1", "t2"] },
+  { name: "a message whose turn is not named", named: false, refused: /cannot be cut there/, noServerCall: true, expectSource: ["t1", "t2"] },
+  { name: "the first message: a new thread, nothing resumed", target: "u1", firstMessage: true, expectSource: ["t1", "t2"] },
+].forEach(function (row, n) {
+  test("a rewind forks before the target and leaves the source thread whole: " + row.name, async function () {
+    var threadId = "thread-rewind-" + n;
+    var session = sessionWithTwoTurns(threadId, row.named);
+    var before = callCounts();
+    if (row.appendBefore) await row.appendBefore(threadId, session);
+
+    var outcome = await rewind(session, row.target || "u2");
+    session.isProcessing = false;
+    threadStore.onFork = null;
+
+    if (row.refused) {
+      assert.equal(outcome.type, "rewind_error");
+      assert.match(outcome.text, row.refused);
+      if (row.noServerCall) assert.deepEqual(sentSince(before), [], "the server was sent nothing");
+      assert.equal(session.cliSessionId, threadId, "the session stays on its thread");
+      assert.deepEqual(turnsOf(threadId), row.expectSource, "the source thread is untouched");
+      var kept = session.messageUUIDs.map(function (m) { return m.uuid; });
+      if (row.midFork) assert.deepEqual(kept, ["u1", "a1", "u2", "a2", "u-mid", "a-mid"], "the turn that ran meanwhile is still in the session");
+      else assert.equal(session.history.length, 8, "no entry was dropped");
+      return;
+    }
+    assert.equal(outcome.type, "rewind_complete", outcome.text);
+    if (row.firstMessage) {
+      assert.equal(session.cliSessionId, null, "no thread: the old one is not resumed");
+      assert.equal(conversationOf(session.history).length, 0);
+      assert.deepEqual(sentSince(before).filter(function (m) { return /^thread\//.test(m); }), [], "no thread call for the rewind itself");
+      assert.deepEqual(turnsOf(threadId), row.expectSource, "the old thread is left as it was");
+      assert.deepEqual(sessionFilesOf(session.localId), [], "no file names the old thread any more");
+
+      await alpha.sdk.startQuery(session, "again", null, null);
+      await until(function () { return sentSince(before).indexOf("thread/start") !== -1; }, "the new thread to be started");
+      assert.equal(sentSince(before).indexOf("thread/resume"), -1, "never a resume of the old thread");
+      if (session.queryInstance) session.queryInstance.close();
+      if (session.streamPromise) await session.streamPromise;
+      return;
+    }
+    if (row.appendAfter) await row.appendAfter(threadId);
+
+    var sent = sentSince(before);
+    assert.deepEqual(sent.filter(function (m) { return /^thread\/(rollback|revert)$/.test(m); }), [], "neither thread/rollback nor thread/revert is sent");
+    var forks = [];
+    appServers.forEach(function (s, i) { forks = forks.concat(s.calls.slice(before[i] || 0).filter(function (c) { return c.method === "thread/fork"; })); });
+    assert.deepEqual(forks.map(function (c) { return c.params; }), [{ threadId: threadId, lastTurnId: "t1" }], "forked through the last turn before the target, named by id");
+
+    assert.deepEqual(turnsOf(threadId), row.expectSource, "every turn of the source thread is still there");
+    assert.match(session.cliSessionId, /^fork-/, "the session moved to the fork");
+    assert.deepEqual(turnsOf(session.cliSessionId), ["t1"], "the fork holds the turns before the target");
+    assert.equal(conversationOf(session.history).length, 4, "the local history is cut before the target's message");
+    assert.deepEqual(session.messageUUIDs.map(function (m) { return m.uuid; }), ["u1", "a1"]);
+    assert.equal(session.lastRewindUuid, null, "no Claude resume point is kept");
+  });
+});
+
+test("a rewound session is one session on the new thread after a reload, with the trimmed history", async function () {
+  var session = sessionWithTwoTurns("thread-reload");
+  session.title = "reload-probe";
+  alpha.sm.saveSessionFile(session);
+  assert.equal(sessionFilesOf(session.localId).length, 1);
 
   var outcome = await rewind(session, "u2");
+  assert.equal(outcome.type, "rewind_complete", outcome.text);
 
-  assert.equal(outcome.type, "rewind_error");
-  assert.match(outcome.text, /Rewind is not available for Codex sessions yet/);
-  assert.equal(session.history.length, 5, "no entry was dropped");
-  assert.equal(session.messageUUIDs.length, 2);
-  assert.equal(appServers.length, count, "no server was started for it");
-  appServers.forEach(function (s, i) {
-    var sent = s.calls.slice(before[i]).map(function (c) { return c.method; });
-    assert.deepEqual(sent.filter(function (m) { return /^thread\/(rollback|revert)$/.test(m); }), [], "neither thread/rollback nor thread/revert is sent");
+  var files = sessionFilesOf(session.localId);
+  assert.equal(files.length, 1, "one file for the session, not the old one beside the new one");
+  assert.equal(files[0].meta.cliSessionId, session.cliSessionId);
+  assert.equal(files[0].file, session.cliSessionId + ".jsonl");
+  assert.equal(conversationOf(files[0].entries).length, 4, "the trimmed history");
+
+  var reloaded = require("../lib/sessions").createSessionManager({
+    cwd: alpha.cwd, send: function () {}, sendTo: function () {}, sendEach: function () {},
+  });
+  var matching = [];
+  reloaded.sessions.forEach(function (s) { if (s.title === "reload-probe") matching.push(s); });
+  assert.equal(matching.length, 1, "the reload finds the session once");
+  assert.equal(matching[0].cliSessionId, session.cliSessionId, "on the new thread");
+  reloaded.loadSessionHistory(matching[0]);
+  assert.equal(conversationOf(matching[0].history).length, 4, "with the trimmed history");
+});
+
+// A fork at a message copies the thread through that message's turn, and the
+// history it shows is the same.
+[
+  { name: "the reply of the first turn", uuid: "a1", lastTurnId: "t1", shown: 4 },
+  { name: "the second message", uuid: "u2", lastTurnId: "t2", shown: 8 },
+  // A legacy entry without a turn id says nothing about where the turn ends.
+  { name: "an entry after the target names no turn: refused, nothing forked", uuid: "u2", unnamedEntry: "a2", refused: /cannot be cut there/ },
+].forEach(function (row, n) {
+  test("a fork at a message is cut at that message's turn: " + row.name, async function () {
+    var session = sessionWithTwoTurns("thread-fork-" + n);
+    seedThread("thread-fork-" + n, ["t1", "t2"], "the source name");
+    if (row.unnamedEntry) {
+      session.history.forEach(function (r) { if (r.uuid === row.unnamedEntry) delete r.turnId; });
+      session.messageUUIDs.forEach(function (m) { if (m.uuid === row.unnamedEntry) delete m.turnId; });
+      session._historyPersistedLength = 0; // the edit is in place: have the save write the history
+      alpha.sm.saveSessionFile(session);
+    }
+    ownerWs.inbox.length = 0;
+    ownerWs.send({ type: "switch_session", id: session.localId });
+    await ownerWs.waitFor(function (m) { return m.type === "session_switched"; });
+    ownerWs.inbox.length = 0;
+    var before = callCounts();
+    ownerWs.send({ type: "fork_session", uuid: row.uuid });
+    var done = await ownerWs.waitFor(function (m) { return m.type === "fork_complete" || m.type === "error"; });
+    if (row.refused) {
+      assert.equal(done.type, "error");
+      assert.match(done.text, row.refused);
+      assert.deepEqual(sentSince(before), [], "no thread was forked");
+      return;
+    }
+    assert.equal(done.type, "fork_complete", done.text);
+
+    var forks = [];
+    appServers.forEach(function (s, i) { forks = forks.concat(s.calls.slice(before[i] || 0).filter(function (c) { return c.method === "thread/fork"; })); });
+    assert.deepEqual(forks.map(function (c) { return c.params; }), [{ threadId: "thread-fork-" + n, lastTurnId: row.lastTurnId }]);
+    var forked = alpha.sm.sessions.get(done.sessionId);
+    assert.equal(forked.history.length, row.shown, "the copied history ends where the thread was cut");
+    assert.deepEqual(turnsOf(forked.cliSessionId), ["t1", "t2"].slice(0, row.lastTurnId === "t1" ? 1 : 2));
+    assert.equal(threadStore.threads[forked.cliSessionId].name, "the source name", "the fork carries the source thread's name");
+    assert.deepEqual(turnsOf("thread-fork-" + n), ["t1", "t2"], "the source thread is whole");
+    assert.deepEqual(forked.messageUUIDs.map(function (m) { return m.turnId; }), row.lastTurnId === "t1" ? ["t1", "t1"] : ["t1", "t1", "t2", "t2"], "the turn ids survive the copy");
+  });
+});
+
+// A session's history is bounded in the heap but whole on disk. A rewind or a
+// fork that leaves more entries than the heap cap must still write all of them:
+// a reload from disk yields every kept entry, not the heap's tail.
+function longHistorySession(vendor, threadId) {
+  var filler = alpha.sm.HISTORY_INMEM_MAX + 200;
+  var session = alpha.sm.createSessionRaw({ ownerId: server.people.owner.id });
+  session.vendor = vendor;
+  session.cliSessionId = threadId;
+  // A thread that numbers its turns names them on the messages.
+  var turn = function (id) { return vendor === "codex" ? { turnId: id } : {}; };
+  session.history = [{ type: "user_message", text: "first" }, Object.assign({ type: "message_uuid", uuid: "u1", messageType: "user" }, turn("t1"))];
+  for (var i = 0; i < filler; i++) session.history.push({ type: "delta", text: "d" + i });
+  session.history.push({ type: "user_message", text: "second" }, Object.assign({ type: "message_uuid", uuid: "u2", messageType: "user" }, turn("t2")), { type: "delta", text: "tail" });
+  session.messageUUIDs = [
+    Object.assign({ uuid: "u1", type: "user", historyIndex: 1 }, turn("t1")),
+    Object.assign({ uuid: "u2", type: "user", historyIndex: filler + 3 }, turn("t2")),
+  ];
+  if (vendor === "codex") seedThread(threadId, ["t1", "t2"]);
+  alpha.sm.saveSessionFile(session);
+  return { session: session, kept: filler + 2 };
+}
+
+test("a Claude rewind to a point over the heap cap leaves every kept entry on disk", async function () {
+  // Claude is a stand-in the rewind never calls: a chat rewind restores no files.
+  adaptersOfProject.claude = { vendor: "claude" };
+  var built = longHistorySession("claude", "claude-long-rewind");
+  assert.ok(built.kept > alpha.sm.HISTORY_INMEM_MAX, "the kept history is longer than the heap holds");
+
+  var outcome;
+  try {
+    outcome = await rewind(built.session, "u2");
+  } finally {
+    delete adaptersOfProject.claude;
+  }
+  assert.equal(outcome.type, "rewind_complete", outcome.text);
+
+  var files = sessionFilesOf(built.session.localId);
+  assert.equal(files.length, 1);
+  assert.equal(conversationOf(files[0].entries).length, built.kept, "the file holds the whole kept history, not the heap tail");
+});
+
+test("a fork at a point over the heap cap writes the whole copied history to the new session's file", async function () {
+  var built = longHistorySession("codex", "thread-long-fork");
+  var total = built.session.history.length;
+  ownerWs.inbox.length = 0;
+  ownerWs.send({ type: "switch_session", id: built.session.localId });
+  await ownerWs.waitFor(function (m) { return m.type === "session_switched"; });
+  ownerWs.inbox.length = 0;
+  ownerWs.send({ type: "fork_session", uuid: "u2" });
+  var done = await ownerWs.waitFor(function (m) { return m.type === "fork_complete" || m.type === "error"; });
+  assert.equal(done.type, "fork_complete", done.text);
+
+  var files = sessionFilesOf(done.sessionId);
+  assert.equal(files.length, 1);
+  assert.equal(files[0].entries.length, total, "the file holds every copied entry, not the heap tail");
+  assert.ok(files[0].entries.length > alpha.sm.HISTORY_INMEM_MAX);
+});
+
+// A fork may number its turns afresh. The kept messages are re-mapped onto the
+// new thread's ids (from the fork response, else a read of the new thread), so a
+// second rewind cuts the right turn; with no ids anywhere the stored ones stay
+// and the app-server refuses the unknown turn, changing nothing.
+function addThirdTurn(session) {
+  var base = session.history.length;
+  session.history.push(
+    { type: "user_message", text: "third" },
+    { type: "message_uuid", uuid: "u3", messageType: "user", turnId: "t3" },
+    { type: "delta", text: "answer three" },
+    { type: "message_uuid", uuid: "a3", messageType: "assistant", turnId: "t3" });
+  session.messageUUIDs.push(
+    { uuid: "u3", type: "user", historyIndex: base + 1, turnId: "t3" },
+    { uuid: "a3", type: "assistant", historyIndex: base + 3, turnId: "t3" });
+  appendTurn(session.cliSessionId, "t3");
+  alpha.sm.saveSessionFile(session);
+  return session;
+}
+
+[
+  { name: "the fork response names its turns", mode: "renumber", second: "cut" },
+  { name: "only a read of the new thread names its turns", mode: "renumber-read", second: "cut" },
+  { name: "nothing names the new turns: the second rewind is refused", mode: "renumber-none", second: "refused" },
+].forEach(function (row, n) {
+  test("a fork that renumbers turns: " + row.name, async function () {
+    threadStore.forkMode = row.mode;
+    try {
+      var session = addThirdTurn(sessionWithTwoTurns("thread-renumber-" + n));
+      session.title = "renumber-probe-" + n;
+      alpha.sm.saveSessionFile(session);
+
+      var first = await rewind(session, "u3");
+      assert.equal(first.type, "rewind_complete", first.text);
+      var fork1 = session.cliSessionId;
+      var before = callCounts();
+      var turnIdsOfKept = function (s) { return s.messageUUIDs.map(function (m) { return m.turnId; }); };
+
+      if (row.second === "cut") {
+        assert.deepEqual(turnIdsOfKept(session), [fork1 + "-turn-0", fork1 + "-turn-0", fork1 + "-turn-1", fork1 + "-turn-1"], "the kept messages name the fork's turns");
+
+        var reloaded = require("../lib/sessions").createSessionManager({
+          cwd: alpha.cwd, send: function () {}, sendTo: function () {}, sendEach: function () {},
+        });
+        var found = [];
+        reloaded.sessions.forEach(function (s) { if (s.title === "renumber-probe-" + n) found.push(s); });
+        assert.equal(found.length, 1);
+        reloaded.loadSessionHistory(found[0]);
+        assert.deepEqual(turnIdsOfKept(found[0]), turnIdsOfKept(session), "the re-mapped ids survive a reload");
+
+        var second = await rewind(session, "u2");
+        assert.equal(second.type, "rewind_complete", second.text);
+        var forks = [];
+        appServers.forEach(function (s, i) { forks = forks.concat(s.calls.slice(before[i] || 0).filter(function (c) { return c.method === "thread/fork"; })); });
+        assert.deepEqual(forks.map(function (c) { return c.params; }), [{ threadId: fork1, lastTurnId: fork1 + "-turn-0" }], "cut at the first turn of the thread it was made on");
+        assert.equal(turnsOf(session.cliSessionId).length, 1);
+        assert.deepEqual(session.messageUUIDs.map(function (m) { return m.uuid; }), ["u1", "a1"]);
+      } else {
+        assert.deepEqual(turnIdsOfKept(session), ["t1", "t1", "t2", "t2"], "nothing to re-map onto: the stored ids are kept");
+        var refused = await rewind(session, "u2");
+        assert.equal(refused.type, "rewind_error");
+        assert.match(refused.text, /turn not found/);
+        assert.equal(session.cliSessionId, fork1, "nothing changed");
+        assert.equal(conversationOf(session.history).length, 8);
+      }
+    } finally {
+      threadStore.forkMode = "keep";
+    }
   });
 });

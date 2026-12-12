@@ -523,17 +523,27 @@ test("a thread operation after A's server was reclaimed restarts the server for 
   await adapter.shutdown();
 });
 
-test("a rewind is refused whatever the environment, and no server is asked or started for it", async function () {
+test("a rollback is refused whatever the environment and no server is asked; a rewind's fork is cut by turn id on the caller's server", async function () {
   var adapter = codexAdapter();
   var a = await openOnThread(adapter, ENV_A, "thread-a");
+  var b = await openOnThread(adapter, ENV_B, "thread-b");
   var count = appServers.length;
   var calls = a.server.calls.length;
-  await assert.rejects(adapter.rollbackThread("thread-a", 1, { runtimeEnv: ENV_A }), { code: "CODEX_REWIND_UNAVAILABLE", message: /Rewind is not available for Codex sessions yet/ });
-  await assert.rejects(adapter.rollbackThread("thread-b", 2, { runtimeEnv: ENV_B }), { code: "CODEX_REWIND_UNAVAILABLE" });
-  await assert.rejects(adapter.rollbackThread("thread-a", 1), { code: "CODEX_REWIND_UNAVAILABLE" });
+  await assert.rejects(adapter.rollbackThread("thread-a", 1, { runtimeEnv: ENV_A }), { code: "CODEX_ROLLBACK_UNAVAILABLE" });
+  await assert.rejects(adapter.rollbackThread("thread-b", 2, { runtimeEnv: ENV_B }), { code: "CODEX_ROLLBACK_UNAVAILABLE" });
+  await assert.rejects(adapter.rollbackThread("thread-a", 1), { code: "CODEX_ROLLBACK_UNAVAILABLE" });
   assert.equal(appServers.length, count, "no server was started for it");
   assert.equal(a.server.calls.length, calls, "and the one that holds the thread was sent nothing, neither thread/rollback nor thread/revert");
+
+  var forked = await adapter.forkSession("thread-a", { lastTurnId: "turn-2", runtimeEnv: ENV_A });
+  assert.equal(forked.sessionId, "fork-of-thread-a");
+  assert.deepEqual(callsOf(a.server, "thread/fork").map(function (c) { return c.params; }), [{ threadId: "thread-a", lastTurnId: "turn-2" }]);
+  assert.equal(callsOf(b.server, "thread/fork").length, 0, "B's server was not asked");
+  [a.server, b.server].forEach(function (s) {
+    assert.equal(callsOf(s, "thread/revert").length + callsOf(s, "thread/rollback").length, 0, "no thread is changed in place");
+  });
   a.handle.close();
+  b.handle.close();
   await adapter.shutdown();
 });
 

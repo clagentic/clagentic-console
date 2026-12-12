@@ -95,7 +95,8 @@ test("the fake agent's declared capabilities drive the control flags, with a rea
     assert.equal(VR.gatedButtonAttrs("rewind", "Rewind"), 'title="Rewind"');
 
     store.set({ currentVendor: "codex" });
-    assert.equal(VR.capabilityGate("rewind").enabled, false, "Codex declares no file rewind");
+    assert.deepEqual(VR.capabilityGate("rewind"), { enabled: true, reason: "" }, "Codex rewinds by forking its thread");
+    assert.equal(VR.capabilityGate("rollback").enabled, false, "and does not roll a thread back in place");
     assert.equal(VR.capabilityGate("agentInjection").enabled, false);
     assert.equal(VR.capabilityGate("permissionModes").enabled, false);
     assert.equal(VR.capabilityGate("effort").enabled, true);
