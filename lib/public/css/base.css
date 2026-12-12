@@ -192,6 +192,8 @@ img.emoji {
   --overlay-toast-gap: 4px;         /* between the rows of a toast */
   --overlay-banner-gap: 10px;       /* between a banner's icon and its text */
   --overlay-width: 360px;           /* card width on a wide viewport */
+  --overlay-stack-max-height: 60vh; /* the stack scrolls past this, so it never fills the page */
+  --overlay-stack-max-height-phone: 40vh; /* the chat stays in view on a phone */
   --overlay-radius: 10px;
   --overlay-icon-radius: 8px;       /* the product logo in a banner's icon slot */
   --overlay-pad-y: 10px;

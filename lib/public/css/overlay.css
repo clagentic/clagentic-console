@@ -21,6 +21,11 @@
   flex-direction: column;
   gap: var(--overlay-gap);
   width: min(var(--overlay-width), calc(100vw - 2 * var(--overlay-stack-inset)));
+  /* Prompt cards are never dropped for room, so a pile of them scrolls here
+     instead of covering the page. */
+  max-height: var(--overlay-stack-max-height);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   /* The stack is a layout box only: the gaps and the empty strip around the
      cards pass clicks through to the page. */
   pointer-events: none;
@@ -35,6 +40,7 @@
     top: calc(var(--safe-top) + var(--overlay-stack-inset));
     left: var(--overlay-stack-inset);
     width: auto;
+    max-height: var(--overlay-stack-max-height-phone);
   }
 }
 
