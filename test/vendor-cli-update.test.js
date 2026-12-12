@@ -52,11 +52,27 @@ function updateCalls(fake) {
   return fs.readFileSync(file, "utf8").split("\n").filter(function (l) { return l.trim() === "update"; }).length;
 }
 
+// `--version` is answered in-process from the fake's version file, so no row's
+// outcome depends on a child finishing inside the updater's version-read timeout
+// on a loaded host. `update` still runs the real fake. failReads maps the
+// 1-based `--version` call number to the error that call reports.
+function stubVersionReads(failReads) {
+  var reads = 0;
+  return function (command, args, options, cb) {
+    if (args[0] !== "--version") return childProcess.execFile(command, args, options, cb);
+    var failure = failReads && failReads[++reads];
+    if (failure) cb(failure, "", "");
+    else cb(null, fs.readFileSync(path.join(path.dirname(command), "version"), "utf8"), "");
+    return null;
+  };
+}
+
 function makeUpdater(fake, extra) {
   var home = tmp("vcu-home-");
   var recordFile = path.join(tmp("vcu-rec-"), "vendor-updates.jsonl");
   var logs = [];
   var updater = updates.createVendorUpdater(Object.assign({
+    execFile: stubVersionReads(),
     resolveBinary: function () { return fake.bin; },
     isBusy: function () { return false; },
     recordFile: recordFile,
@@ -168,6 +184,31 @@ test("AC5: a failing update is recorded with its reason and the version is uncha
   assert.strictEqual(rec.oldVersion, "2.0.0");
   assert.strictEqual(rec.newVersion, "2.0.0");
   assert.strictEqual(updates.readRecords(h.recordFile, 5).length, 1);
+});
+
+// A version that cannot be read is never "current": each row drives doRun with
+// the given `--version` reads failing (call 1 is the old read, 2 the new one).
+var VERSION_READ_ROWS = [
+  { name: "old read times out", fail: { 1: Object.assign(new Error("killed"), { killed: true }) }, outcome: "unknown", reason: /old version read failed: timed out after 5000 ms/, oldVersion: null, newVersion: "2.0.1", version: "2.0.1" },
+  { name: "new read errors", fail: { 2: new Error("spawn EAGAIN") }, outcome: "unknown", reason: /new version read failed: spawn EAGAIN/, oldVersion: "2.0.0", newVersion: null, version: "2.0.0" },
+  { name: "both reads fail", fail: { 1: new Error("a"), 2: new Error("b") }, outcome: "unknown", reason: /old version read failed: a; new version read failed: b/, oldVersion: null, newVersion: null, version: null },
+  { name: "update fails and a read fails: the update failure comes first", fail: { 2: new Error("b") }, fakeFails: true, outcome: "failed", reason: /^network down; new version read failed: b/, oldVersion: "2.0.0", newVersion: null, version: "2.0.0" },
+];
+
+test("a version that cannot be read is recorded as unknown with its reason, never as current", async function () {
+  for (var i = 0; i < VERSION_READ_ROWS.length; i++) {
+    var row = VERSION_READ_ROWS[i];
+    var fake = makeFake({});
+    if (row.fakeFails) fs.writeFileSync(path.join(fake.dir, "fail"), "");
+    var h = makeUpdater(fake, { execFile: stubVersionReads(row.fail) });
+    var rec = await h.updater.run("manual");
+    assert.strictEqual(rec.outcome, row.outcome, row.name);
+    assert.match(rec.reason, row.reason, row.name);
+    assert.strictEqual(rec.oldVersion, row.oldVersion, row.name);
+    assert.strictEqual(rec.newVersion, row.newVersion, row.name);
+    assert.strictEqual(h.updater.status().version, row.version, row.name);
+    assert.ok(h.logs.some(function (l) { return l.indexOf("update " + row.outcome + ":") !== -1; }), row.name);
+  }
 });
 
 test("AC2/AC3: off sources run nothing and report why; native-protected runs", async function () {
@@ -300,7 +341,7 @@ test("mapped accounts: each account's decision, run, idle gate, record and statu
         assert.strictEqual(args[0], "-e");
         return bins[who];
       },
-      execFile: childProcess.execFile,
+      execFile: stubVersionReads(),
     },
   });
 
