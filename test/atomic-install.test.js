@@ -119,6 +119,26 @@ test("a first install moves the package in with one rename and links the bin", a
   } finally { cleanup(prefix); }
 });
 
+test("a symlink at the install path is replaced by a real directory and its target is left untouched", async function () {
+  var prefix = makeLive(null);
+  var target = fs.mkdtempSync(path.join(os.tmpdir(), "atomic-install-link-target-"));
+  try {
+    writePackage(target, "working-tree");
+    var finalDir = path.join(prefix, "lib", "node_modules", PKG);
+    fs.mkdirSync(path.dirname(finalDir), { recursive: true });
+    fs.symlinkSync(target, finalDir);
+    fs.mkdirSync(path.join(prefix, "bin"), { recursive: true });
+    fs.symlinkSync("../lib/node_modules/@clagentic/console/bin/cli.js", binPathOf(prefix));
+    await installGlobalAtomically({ spec: "x", prefix: prefix, runNpm: fakeNpm("new") });
+    assert.ok(!fs.lstatSync(finalDir).isSymbolicLink(), "the install path is a real directory");
+    assert.equal(runningBuild(prefix), "new");
+    assert.equal(fs.readFileSync(path.join(finalDir, "bin", "cli.js"), "utf8"), "new");
+    assert.equal(fs.readFileSync(path.join(target, "bin", "cli.js"), "utf8"), "working-tree", "the link's former target is unchanged");
+    assert.ok(fs.existsSync(path.join(target, "package.json")));
+    assert.deepEqual(fs.readdirSync(path.join(prefix, "lib", "node_modules", "@clagentic")), ["console"]);
+  } finally { cleanup(prefix); cleanup(target); }
+});
+
 test("the package's postinstall runs at the final location and a failure restores the previous build", async function () {
   var prefix = makeLive("old");
   try {

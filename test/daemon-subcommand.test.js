@@ -46,6 +46,44 @@ test("clean global install and a plain dev checkout are not traps", function () 
   assert.strictEqual(findLinkTrap(path.join(nm, "@clagentic", "console")), null);
 });
 
+// Scoped-path rows: the dev install is never a symlink, at the scoped path too.
+test("a symlink at the scoped install path is a link trap, through the pkg dir, the bin path and the CLI", function () {
+  var root = tmp();
+  var nm = path.join(root, "lib", "node_modules");
+  fs.mkdirSync(path.join(nm, "@clagentic"), { recursive: true });
+  fs.mkdirSync(path.join(root, "bin"), { recursive: true });
+  var scoped = path.join(nm, "@clagentic", "console");
+  fs.symlinkSync(path.resolve(__dirname, ".."), scoped);
+  assert.strictEqual(findLinkTrap(scoped), scoped);
+  assert.strictEqual(findLinkTrap("/work/checkout", { binPath: path.join(root, "bin", "clagentic-console") }), scoped);
+  assert.match(linkTrapMessage(scoped), /never a symlink/);
+  assert.match(linkTrapMessage(scoped), /npm run install:local-test/);
+  assert.match(linkTrapMessage(scoped), /npm install -g @clagentic\/console/);
+
+  if (process.platform === "win32") return;
+  var binLink = path.join(root, "bin", "clagentic-console");
+  fs.symlinkSync(path.join(scoped, "bin", "cli.js"), binLink);
+  var res = spawnSync(process.execPath, [binLink, "daemon"], {
+    env: { PATH: process.env.PATH, HOME: root, CLAGENTIC_CONSOLE_HOME: path.join(root, "home") },
+    encoding: "utf8",
+    timeout: 30000,
+  });
+  assert.strictEqual(res.status, 78, "stderr: " + res.stderr);
+  assert.ok(res.stderr.indexOf(scoped) !== -1, res.stderr);
+  assert.ok(!fs.existsSync(path.join(root, "home")), "the daemon must not have started");
+});
+
+test("a scoped install reached through a symlinked parent is a link trap; a real scoped directory is not", function () {
+  var root = tmp();
+  var real = path.join(root, "real", "lib", "node_modules", "@clagentic", "console");
+  fs.mkdirSync(real, { recursive: true });
+  assert.strictEqual(findLinkTrap(real), null);
+  var viaLink = path.join(root, "via");
+  fs.symlinkSync(path.join(root, "real"), viaLink);
+  var reached = path.join(viaLink, "lib", "node_modules", "@clagentic", "console");
+  assert.strictEqual(findLinkTrap(reached), reached);
+});
+
 test("cli.js `daemon` is wired in-process (no fork) and lists itself in --help", function () {
   var src = fs.readFileSync(CLI, "utf8");
   var block = src.slice(src.indexOf('args[0] === "daemon"'), src.indexOf('args[0] === "release"'));
@@ -96,15 +134,29 @@ test("only ENOENT and ENOTDIR mean 'no trap'", function () {
   assert.strictEqual(findLinkTrap(pkgDir, { fs: fsThatFailsWith("ENOTDIR") }), null);
 });
 
-["EACCES", "ELOOP", "EIO"].forEach(function (code) {
-  test("lstat " + code + " is not read as 'no trap': findLinkTrap throws naming the path and errno", function () {
-    var pkgDir = "/g/lib/node_modules/@clagentic/console";
-    assert.throws(function () { findLinkTrap(pkgDir, { fs: fsThatFailsWith(code) }); }, function (err) {
+// Each row names the candidate whose lstat fails with the code; every other
+// candidate reports ENOENT. The unscoped candidate is the first one probed.
+var scopedPkg = "/g/lib/node_modules/@clagentic/console";
+[
+  { code: "EACCES", failing: "/g/lib/node_modules/clagentic-console" },
+  { code: "ELOOP", failing: "/g/lib/node_modules/clagentic-console" },
+  { code: "EIO", failing: "/g/lib/node_modules/clagentic-console" },
+  { code: "EACCES", failing: scopedPkg },
+].forEach(function (row) {
+  test("lstat " + row.code + " on " + row.failing + " is not read as 'no trap': findLinkTrap throws naming the path and errno", function () {
+    var fsImpl = {
+      lstatSync: function (p) {
+        var e = new Error((p === row.failing ? row.code : "ENOENT") + ": simulated lstat failure for " + p);
+        e.code = p === row.failing ? row.code : "ENOENT";
+        throw e;
+      },
+    };
+    assert.throws(function () { findLinkTrap(scopedPkg, { fs: fsImpl }); }, function (err) {
       assert.ok(err instanceof LinkTrapProbeError);
       assert.strictEqual(err.code, "LINK_TRAP_PROBE_FAILED");
-      assert.strictEqual(err.errno, code);
-      assert.strictEqual(err.path, "/g/lib/node_modules/clagentic-console");
-      assert.ok(err.message.indexOf(err.path) !== -1 && err.message.indexOf(code) !== -1, err.message);
+      assert.strictEqual(err.errno, row.code);
+      assert.strictEqual(err.path, row.failing);
+      assert.ok(err.message.indexOf(err.path) !== -1 && err.message.indexOf(row.code) !== -1, err.message);
       return true;
     });
   });

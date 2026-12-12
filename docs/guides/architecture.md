@@ -71,7 +71,7 @@ The daemon is spawned with `detached: true` and survives CLI exit. Multiple CLI 
 
 ### Supervised start: `clagentic-console daemon`
 
-Under systemd the daemon is not detached. `clagentic-console daemon` (`bin/cli.js`) runs `lib/daemon.js` in the foreground, in the same process, so the PID systemd tracks (`Type=simple`) is the daemon. It refuses to start from an `npm link` install (an unscoped `clagentic-console` symlink beside the scoped global install) and exits 78 (EX_CONFIG), which the unit lists in `RestartPreventExitStatus`.
+Under systemd the daemon is not detached. `clagentic-console daemon` (`bin/cli.js`) runs `lib/daemon.js` in the foreground, in the same process, so the PID systemd tracks (`Type=simple`) is the daemon. It refuses to start from an `npm link` install (an unscoped `clagentic-console` symlink beside the scoped global install, or a symlink at the scoped install path itself, or a scoped install reached through a symlink) and exits 78 (EX_CONFIG), which the unit lists in `RestartPreventExitStatus`. The dev install is never a symlink (no `npm link`, no `ln -s`, no `npm install -g` of a working-tree path); `npm run install:local-test` run from a checkout at `origin/main` is the dev install, and its atomic swap replaces a symlink at the install path with a real directory without touching the link's target.
 
 #### Release directories: an install does not change what a running daemon serves
 

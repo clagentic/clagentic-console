@@ -219,6 +219,8 @@ npm run install:local-test
 
 This runs `npm pack` (which respects the `files` list in `package.json`, so you get exactly what would ship to npm), installs the resulting tarball globally, and removes the tarball. The tarball is installed into a staging prefix and swapped into the global prefix with renames, so `clagentic-console` stays on `PATH` during the install. The result is the same files and links as `npm install -g @clagentic/console` — no symlinks, no `node_modules` shortcuts.
 
+The dev install is never a symlink: no `npm link`, no `ln -s`, no `npm install -g` of a working-tree path. `npm run install:local-test`, run from a checkout at `origin/main`, is the dev install. The daemon refuses to start (exit 78) when the install path is a symlink, and the install replaces a symlink at that path with a real directory.
+
 When done testing, uninstall with:
 
 ```bash
