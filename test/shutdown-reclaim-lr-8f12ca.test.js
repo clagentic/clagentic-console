@@ -45,7 +45,23 @@ function byCli(sm, cliSessionId) {
 }
 
 test.before(async function () {
-  H = await harness.start({ multiUser: false, users: [], projects: [{ slug: "p" }] });
+  H = await harness.start({
+    multiUser: false,
+    users: [],
+    projects: [{ slug: "p" }],
+    serverOpts: { isMultiUser: function () { return false; } },
+    // The connect rows below open real sockets as the single-user owner.
+    beforeServer: function () {
+      var serverAuth = require("../lib/server-auth");
+      var attach = serverAuth.attachAuth;
+      serverAuth.attachAuth = function (deps) {
+        return Object.assign({}, attach(deps), {
+          getMultiUserFromReq: function () { return null; },
+          isRequestAuthed: function () { return true; },
+        });
+      };
+    },
+  });
   sessions = require("../lib/sessions");
   sessionReclaim = require("../lib/session-reclaim");
 });
@@ -130,6 +146,37 @@ function freshProject(slug) {
   H.relay.addProject(dir, slug, slug, null, null, null);
   return { dir: dir, sm: ctxOf(slug).getSessionManager() };
 }
+
+test("AC1: through the connection handler, the restart notice goes to the first client and to no later connect", async function () {
+  var p = freshProject("p-once");
+  var s = running(p.sm.createSessionRaw({}));
+  s.cliSessionId = "cli-once";
+  s.activeTaskToolIds = { toolu_o: true };
+  s.taskLabels = { toolu_o: "Watcher" };
+  p.sm.saveSessionFile(s);
+  await H.relay.destroyAll();
+  H.relay.addProject(p.dir, "p-once-restarted", "p-once-restarted", null, null, null);
+
+  var isNotice = function (m) { return m.type === "diagnostic" && m.source === "daemon-restart"; };
+  var first = await H.connect("p-once-restarted", null);
+  assert.ok(first.ok, "connected: " + JSON.stringify(first));
+  await first.waitFor(function (m) { return m.type === "info"; });
+  var told = first.inbox.filter(isNotice);
+  assert.equal(told.length, 1, "the first connect is told");
+  assert.match(told[0].message, /Watcher/);
+
+  // A reload, a phone resuming, a second device: connects after the first.
+  for (var i = 0; i < 2; i++) {
+    var later = await H.connect("p-once-restarted", null);
+    await later.waitFor(function (m) { return m.type === "info"; });
+    await later.waitFor(function (m) { return m.type === "session_list"; });
+    assert.deepEqual(later.inbox.filter(isNotice), [], "connect " + (i + 2) + " is not told again");
+  }
+  // The transcript entry is what stays for every client.
+  var kept = byCli(ctxOf("p-once-restarted").getSessionManager(), "cli-once");
+  ctxOf("p-once-restarted").getSessionManager().loadSessionHistory(kept);
+  assert.ok(kept.history.some(function (h) { return h.type === "error" && /Watcher/.test(h.text); }), "the inline notice remains");
+});
 
 // The announcer reports failures through console.error only (shutdown must not
 // throw), so the tests need those lines to assert on.
