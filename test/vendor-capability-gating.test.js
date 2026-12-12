@@ -566,6 +566,71 @@ test("a rename the agent refuses keeps the console title and tells the client, v
   }, { refuse: { codex: "renameSession" } });
 });
 
+// Every vendor session call builds its options through the one primitive, so an
+// agent that keeps its own servers is told the environment and, in os-users mode,
+// the account, whichever method it is; an agent that does not is told neither.
+[
+  { shape: "list", call: function (b) { return b.listVendorSessions("codex", { linuxUser: "root" }); }, method: "listSessions" },
+  { shape: "info", call: function (b) { return b.findVendorSessionInfo("cli-os-x", { linuxUser: "root" }); }, method: "getSessionInfo" },
+  { shape: "rename", call: function (b, s) { return b.renameVendorSession(s, "t"); }, method: "renameSession" },
+  { shape: "archive", call: function (b, s) { return b.setVendorSessionArchived(s, true); }, method: "archiveSession" },
+  { shape: "unarchive", call: function (b, s) { return b.setVendorSessionArchived(s, false); }, method: "unarchiveSession" },
+  { shape: "delete", call: function (b, s) { return b.deleteVendorSession(s); }, method: "deleteSession" },
+  { shape: "fork", call: function (b, s) { return b.forkSession(s, null, { lastTurnId: "t1" }); }, method: "forkSession" },
+].forEach(function (row) {
+  test("os-users mode, " + row.shape + ": the options carry the environment and the account for a server-keeping agent only", async function () {
+    var server = await world.createServer({ users: [{ id: "u-os", username: "osuser", role: "user", linuxUser: "root" }] });
+    try {
+      var calls = [];
+      function spy(vendor) {
+        var a = fakeAdapter(vendor);
+        ["listSessions", "getSessionInfo", "renameSession", "archiveSession", "unarchiveSession", "deleteSession", "forkSession"].forEach(function (m) {
+          a[m] = function () { calls.push({ vendor: vendor, method: m, opts: arguments[arguments.length - 1] }); return Promise.resolve(m === "forkSession" ? { sessionId: "f" } : (m === "listSessions" ? [] : null)); };
+        });
+        return a;
+      }
+      var adapters = { claude: spy("claude"), codex: spy("codex") };
+      var bridge = lib("sdk-bridge").createSDKBridge({
+        cwd: server.home, slug: "os", sessionManager: server.sm, send: function () {},
+        adapter: adapters.claude, adapters: adapters, osUsers: true, onProcessingChanged: function () {},
+      });
+      var results = {};
+      for (var vendor of ["claude", "codex"]) {
+        var session = sessionOf(server, vendor, "cli-os-" + vendor, { ownerId: "u-os" });
+        await row.call(bridge, session).catch(function (e) { results[vendor] = e; });
+      }
+      var own = calls.filter(function (c) { return c.method === row.method; });
+      var codexCall = own.filter(function (c) { return c.vendor === "codex"; })[0];
+      assert.ok(codexCall, row.shape + ": reached Codex (" + (results.codex && results.codex.message) + ")");
+      assert.equal(codexCall.opts.runtimeEnv, null);
+      assert.equal(codexCall.opts.linuxUser, "root", "the account is named");
+      var claudeCall = own.filter(function (c) { return c.vendor === "claude"; })[0];
+      if (claudeCall) {
+        assert.equal("runtimeEnv" in claudeCall.opts, false);
+        assert.equal("linuxUser" in claudeCall.opts, false);
+      }
+    } finally {
+      server.shutdown();
+      world.removeHome(server.home);
+    }
+  });
+});
+
+test("two archive requests in flight for one session ask the agent once and report no error", async function () {
+  await withSessionAgents(async function (server, calls) {
+    var c = operator();
+    server.connect(c.ws);
+    var session = sessionOf(server, "codex", "cli-arch-twice");
+    c.inbox.length = 0;
+    server.handlers.handleSessionsMessage(c.ws, { type: "archive_session", id: session.localId });
+    server.handlers.handleSessionsMessage(c.ws, { type: "archive_session", id: session.localId });
+    await settle();
+    assert.equal(callsOn(calls, "codex", "archiveSession").length, 1, "the second finds the session archived");
+    assert.equal(session.archived, true);
+    assert.equal(c.inbox.filter(function (m) { return m.type === "error"; }).length, 0);
+  });
+});
+
 // The resume path asks an agent about a session the console has no record of: any
 // loaded agent that lists sessions, each in its own environment, never the
 // project default adapter alone.
