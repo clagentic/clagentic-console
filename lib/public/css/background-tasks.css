@@ -39,9 +39,10 @@
   height: var(--space-4);
   border-right: 2px solid currentColor;
   border-bottom: 2px solid currentColor;
-  transform: rotate(-135deg);
+  /* Shows the action: down to collapse when expanded, up to expand when collapsed. */
+  transform: rotate(45deg);
 }
-#activity-strip.is-collapsed .activity-strip-chevron { transform: rotate(45deg); }
+#activity-strip.is-collapsed .activity-strip-chevron { transform: rotate(-135deg); }
 #activity-strip-body {
   display: flex;
   flex-direction: column;

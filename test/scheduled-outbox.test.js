@@ -282,6 +282,18 @@ var STRIP_ROWS = [
   { name: "a desktop starts expanded", width: 1280, collapsed: false },
 ];
 
+// The chevron is a bordered corner turned by CSS: the rotation the stylesheet
+// gives the strip's current state, -135deg points up and 45deg points down.
+var UP_DEG = -135;
+var DOWN_DEG = 45;
+function chevronDegrees(strip) {
+  var css = require("fs").readFileSync(require("path").join(__dirname, "..", "lib", "public", "css", "background-tasks.css"), "utf8");
+  var rule = strip.classList.contains("is-collapsed")
+    ? /#activity-strip\.is-collapsed \.activity-strip-chevron\s*\{[^}]*?rotate\((-?\d+)deg\)/
+    : /\n\.activity-strip-chevron\s*\{[^}]*?rotate\((-?\d+)deg\)/;
+  return Number(css.match(rule)[1]);
+}
+
 test("AC5: one line above the composer sums up the schedules and tasks, collapsed on a phone, and expands in place", async function () {
   for (var i = 0; i < STRIP_ROWS.length; i++) {
     var row = STRIP_ROWS[i];
@@ -307,12 +319,14 @@ test("AC5: one line above the composer sums up the schedules and tasks, collapse
       assert.equal(strip.classList.contains("hidden"), false, row.name + ": shown");
       assert.equal(strip.classList.contains("is-collapsed"), row.collapsed, row.name + ": its starting state");
       assert.equal(toggle.getAttribute("aria-expanded"), row.collapsed ? "false" : "true");
+      assert.equal(chevronDegrees(strip), row.collapsed ? UP_DEG : DOWN_DEG, row.name + ": the chevron shows the action");
       assert.equal(rows(env).length, 2, row.name + ": the rows are in the strip body whichever state it is in");
       assert.ok(rows(env)[0].querySelector(".scheduled-queued-fire") && rows(env)[0].querySelector(".scheduled-queued-cancel"), row.name + ": with their actions");
 
       toggle.click();
       assert.equal(strip.classList.contains("is-collapsed"), !row.collapsed, row.name + ": the toggle flips it");
       assert.equal(toggle.getAttribute("aria-expanded"), row.collapsed ? "true" : "false");
+      assert.equal(chevronDegrees(strip), row.collapsed ? DOWN_DEG : UP_DEG, row.name + ": the chevron follows the toggle");
 
       env.store.set({ backgroundTasks: [] });
       env.rl.applyScheduledInputList(list("A", []));
