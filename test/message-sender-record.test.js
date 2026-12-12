@@ -77,6 +77,8 @@ function makeWorld(vendor, opts) {
     pushMessage: function (s, text, images, initiator, messageId) {
       calls.push({ kind: "push", localId: s.localId, text: text, initiator: initiator, messageId: messageId });
     },
+    // The title sync the first message makes; this world records no vendor calls.
+    renameVendorSession: function () { return Promise.resolve({ ran: false }); },
   };
   var project = {
     cwd: home, sm: sm, sdk: sdk,
