@@ -689,6 +689,33 @@ test("when the thread cannot be archived the client is told and the console's st
   }
 });
 
+test("a rewind of an archived Codex session archives the thread it moves to; when that is refused nothing changes", async function () {
+  var refused = sessionWithTwoTurns("thread-archived-rewind-refused");
+  refused.archived = true;
+  alpha.sm.saveSessionFile(refused);
+  threadStore.refuseLifecycle = true;
+  try {
+    var failure = await rewind(refused, "u2");
+    assert.equal(failure.type, "rewind_error");
+    assert.match(failure.text, /refused thread\/archive/);
+    assert.equal(refused.cliSessionId, "thread-archived-rewind-refused", "the session stays on its thread");
+  } finally {
+    threadStore.refuseLifecycle = false;
+  }
+
+  var session = sessionWithTwoTurns("thread-archived-rewind");
+  session.archived = true;
+  alpha.sm.saveSessionFile(session);
+  var before = callCounts();
+  var done = await rewind(session, "u2");
+  assert.equal(done.type, "rewind_complete", done.text);
+  assert.notEqual(session.cliSessionId, "thread-archived-rewind");
+  assert.deepEqual(callsSince("thread/archive", before).map(function (c) { return c.params.threadId; }), [session.cliSessionId], "the new thread is archived, not the old one");
+  assert.equal(threadStore.threads[session.cliSessionId].archived, true);
+  assert.equal(!!threadStore.threads["thread-archived-rewind"].archived, false);
+  assert.equal(session.archived, true);
+});
+
 test("deleting with the agent's own session as well deletes the thread first; a refusal keeps the session; plain delete keeps the thread", async function () {
   var refused = sessionWithTwoTurns("thread-ui-delete-refused");
   threadStore.refuseLifecycle = true;
