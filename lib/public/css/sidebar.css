@@ -1248,6 +1248,39 @@
 .session-ctx-item .lucide { width: 14px; height: 14px; flex-shrink: 0; }
 .session-ctx-item:hover { background: rgba(var(--overlay-rgb), 0.05); }
 
+.session-ctx-item:disabled,
+.session-ctx-item[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
+.session-ctx-item:disabled:hover { background: none; }
+
+/* --- Archived sessions --- */
+.session-archived-section { margin-top: var(--space-4); }
+.session-archived-toggle,
+.mobile-archived-toggle {
+  display: block;
+  width: 100%;
+  padding: var(--space-4) var(--space-6);
+  font-size: var(--font-size-md);
+  font-family: inherit;
+  text-align: left;
+  color: var(--text-secondary);
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+.session-archived-toggle:hover { background: rgba(var(--overlay-rgb), 0.05); }
+.session-unarchive-btn {
+  flex-shrink: 0;
+  padding: var(--space-1) var(--space-4);
+  font-size: var(--font-size-md);
+  font-family: inherit;
+  color: var(--text-secondary);
+  background: none;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-3);
+  cursor: pointer;
+}
+.session-unarchive-btn:hover { background: rgba(var(--overlay-rgb), 0.05); }
+
 .session-ctx-item.session-ctx-delete { color: var(--error); }
 .session-ctx-item.session-ctx-delete:hover { background: var(--error-8); }
 
