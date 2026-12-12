@@ -124,8 +124,9 @@ test("the outbox row of an armed schedule is one line with an always-present Exp
   // dom-refs caches the first #messages it is given for the life of the process.
   var messages = sharedMessages;
   messages._children = [];
-  document.getElementById = function (id) { return id === "messages" ? messages : null; };
-  var ob = await import(dom.moduleUrl("scheduled-outbox.js") + "?collapse=outbox");
+  // The rows are drawn into the activity strip's body; one fake element stands for it here.
+  document.getElementById = function (id) { return id === "messages" || id === "activity-strip-body" ? messages : null; };
+  var ob =await import(dom.moduleUrl("scheduled-outbox.js") + "?collapse=outbox");
   try {
     ob.renderScheduledOutbox([
       { id: "si_l", kind: "once", text: LONG, nextAt: Date.now() + 60000 },

@@ -372,7 +372,15 @@
       </div>
     </div>
     <button id="new-msg-btn" class="hidden" aria-label="Scroll to bottom"></button>
-    <div id="bg-tasks-panel" class="hidden"></div>
+    <div id="activity-strip" class="hidden is-collapsed">
+      <button id="activity-strip-toggle" type="button" aria-expanded="false" aria-controls="activity-strip-body" title="Show or hide the scheduled inputs and background tasks">
+        <span id="activity-strip-summary"></span>
+        <span class="activity-strip-chevron" aria-hidden="true"></span>
+      </button>
+      <div id="activity-strip-body">
+        <div id="bg-tasks-panel" class="hidden"></div>
+      </div>
+    </div>
     <div id="input-area">
       <div id="input-wrapper">
         <div id="mention-menu"></div>

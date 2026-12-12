@@ -102,7 +102,8 @@ async function boot() {
   dom.setupGlobals();
   document.removeEventListener = function () {};
   var messages = new dom.FakeElement("div");
-  document.getElementById = function (id) { return id === "messages" ? messages : null; };
+  // The rows are drawn into the activity strip's body; one fake element stands for it here.
+  document.getElementById = function (id) { return id === "messages" || id === "activity-strip-body" ? messages : null; };
   var storeMod = await import(dom.moduleUrl("store.js"));
   storeMod.createStore({ connected: true, activeSessionId: "A", currentVendor: "claude", replayingHistory: false, myUserId: "me", cachedAllUsers: [] });
   return { messages: messages, store: storeMod.store };

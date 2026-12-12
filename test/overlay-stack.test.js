@@ -136,6 +136,48 @@ test("the stack spans the phone and is a fixed-width corner column on a desktop"
   assert.match(cssRules.valueAt(OVERLAY, ".overlay-stack", "top", PHONE), /--safe-top/, "below the notch on a phone");
 });
 
+// AC3: how many cards the stack shows at each width, which one makes room, and
+// that a prompt never does.
+var CAP_ROWS = [
+  { name: "a phone shows one card", width: PHONE, cap: 1, heightToken: "var(--overlay-stack-max-height-phone)" },
+  { name: "a desktop shows three", width: DESKTOP, cap: 3, heightToken: "var(--overlay-stack-max-height)" },
+];
+
+test("stack cap: the newest cards stay, the oldest non-prompt card goes first, a prompt is never dropped, and the stack has a max height", async function (t) {
+  for (var i = 0; i < CAP_ROWS.length; i++) {
+    var row = CAP_ROWS[i];
+    t.mock.timers.reset(); // each row is a fresh browser
+    var b = await browser(t);
+    var overlay = await import(dom.moduleUrl("overlay.js"));
+    global.window.innerWidth = row.width;
+    var shown = function () {
+      return b.stack().querySelectorAll(".overlay").filter(function (c) { return !c.classList.contains("hide"); });
+    };
+    var sources = function () { return shown().map(function (c) { return c.getAttribute("data-overlay-source") || c.getAttribute("data-notif-id"); }); };
+    var plain = function (n) { overlay.showOverlay({ kind: "toast", source: "t" + n, content: "x" }); };
+
+    for (var n = 1; n <= row.cap + 2; n++) plain(n);
+    var newest = [];
+    for (var k = row.cap + 2 - row.cap + 1; k <= row.cap + 2; k++) newest.push("t" + k);
+    assert.deepEqual(sources(), newest, row.name + ": only the newest " + row.cap + " remain, the oldest went first");
+
+    b.notif.handleNotificationCreated(banner("p1"));
+    assert.equal(shown().length, row.cap, row.name + ": a prompt takes a place within the cap");
+    assert.ok(sources().indexOf("p1") !== -1, row.name + ": the prompt is shown");
+    assert.ok(sources().indexOf(newest[0]) === -1 || row.cap === 1, row.name + ": the oldest non-prompt card made room");
+
+    // More prompts than the cap: none is dropped for room, and a plain card then has none.
+    for (var p = 2; p <= row.cap + 1; p++) b.notif.handleNotificationCreated(banner("p" + p));
+    plain(99);
+    var ids = sources();
+    for (p = 1; p <= row.cap + 1; p++) assert.ok(ids.indexOf("p" + p) !== -1, row.name + ": prompt p" + p + " stays");
+    assert.ok(ids.indexOf("t99") === -1, row.name + ": the plain card is the one dropped");
+
+    assert.equal(cssRules.valueAt(OVERLAY, ".overlay-stack", "max-height", row.width), row.heightToken, row.name + ": max height at its width");
+    assert.equal(cssRules.valueAt(OVERLAY, ".overlay-stack", "overflow-y", row.width), "auto", row.name + ": a pile of prompts scrolls");
+  }
+});
+
 test("the manager replaces by source, clears a group, and a card leaves once however it is closed", async function (t) {
   var b = await browser(t);
   var stackMod = await import(dom.moduleUrl("overlay-stack.js"));

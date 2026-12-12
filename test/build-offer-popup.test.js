@@ -316,6 +316,32 @@ test("AC1: with no recent withdrawal, a closed pop-up is not brought back by a s
   assert.deepEqual(c.page.sent, [], "closing a pop-up declined nothing");
 });
 
+test("AC2: a pop-up closed with its X stays closed after a reload and on every reconnect's state; a new build pair pops up", async function (t) {
+  var page = await adminPage(t);
+  var offerFor = function (tag, id) {
+    return { id: id, meta: { message: "A newer build is installed.", buildUpdate: stale(tag), actionable: { label: RESTART_LABEL, action: "restart_for_build_update" } } };
+  };
+  var offerPopups = function () { return page.toasts.querySelectorAll('[data-overlay-source="build-update"]').filter(function (el) { return !el.classList.contains("hide"); }); };
+  // Each page load is a fresh module instance over the same browser storage.
+  var load = function () { return import(dom.moduleUrl("diagnostics.js") + "?reload=" + (++seq)); };
+
+  var before = await load();
+  before.applyBuildOffer(offerFor("pair1", "n1"));
+  assert.equal(offerPopups().length, 1, "the offer pops up");
+  offerPopups()[0].querySelectorAll(".overlay-close")[0]._listeners.click[0]({});
+  t.mock.timers.tick(300);
+  assert.equal(offerPopups().length, 0, "closed");
+
+  var reloaded = await load();
+  reloaded.applyBuildOffer(offerFor("pair1", "n2"));
+  assert.equal(offerPopups().length, 0, "not after the reload");
+  reloaded.applyBuildOffer(offerFor("pair1", "n3"));
+  assert.equal(offerPopups().length, 0, "nor on the next connect's state");
+
+  reloaded.applyBuildOffer(offerFor("pair2", "n4"));
+  assert.equal(offerPopups().length, 1, "a new build pair pops up");
+});
+
 test("AC2: after the pop-up was closed, an offer for a different build pair pops up", async function (t) {
   var c = await closedOfferPage(t);
   var other = daemonWorld();
