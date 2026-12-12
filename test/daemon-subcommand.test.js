@@ -46,6 +46,43 @@ test("clean global install and a plain dev checkout are not traps", function () 
   assert.strictEqual(findLinkTrap(path.join(nm, "@clagentic", "console")), null);
 });
 
+// Scoped-path rows: the dev install is never a symlink, at the scoped path too.
+test("a symlink at the scoped install path is a link trap, through the pkg dir, the bin path and the CLI", function () {
+  var root = tmp();
+  var nm = path.join(root, "lib", "node_modules");
+  fs.mkdirSync(path.join(nm, "@clagentic"), { recursive: true });
+  fs.mkdirSync(path.join(root, "bin"), { recursive: true });
+  var scoped = path.join(nm, "@clagentic", "console");
+  fs.symlinkSync(path.resolve(__dirname, ".."), scoped);
+  assert.strictEqual(findLinkTrap(scoped), scoped);
+  assert.strictEqual(findLinkTrap("/work/checkout", { binPath: path.join(root, "bin", "clagentic-console") }), scoped);
+  assert.match(linkTrapMessage(scoped), /never a symlink/);
+  assert.match(linkTrapMessage(scoped), /npm run install:local-test/);
+
+  if (process.platform === "win32") return;
+  var binLink = path.join(root, "bin", "clagentic-console");
+  fs.symlinkSync(path.join(scoped, "bin", "cli.js"), binLink);
+  var res = spawnSync(process.execPath, [binLink, "daemon"], {
+    env: { PATH: process.env.PATH, HOME: root, CLAGENTIC_CONSOLE_HOME: path.join(root, "home") },
+    encoding: "utf8",
+    timeout: 30000,
+  });
+  assert.strictEqual(res.status, 78, "stderr: " + res.stderr);
+  assert.ok(res.stderr.indexOf(scoped) !== -1, res.stderr);
+  assert.ok(!fs.existsSync(path.join(root, "home")), "the daemon must not have started");
+});
+
+test("a scoped install reached through a symlinked parent is a link trap; a real scoped directory is not", function () {
+  var root = tmp();
+  var real = path.join(root, "real", "lib", "node_modules", "@clagentic", "console");
+  fs.mkdirSync(real, { recursive: true });
+  assert.strictEqual(findLinkTrap(real), null);
+  var viaLink = path.join(root, "via");
+  fs.symlinkSync(path.join(root, "real"), viaLink);
+  var reached = path.join(viaLink, "lib", "node_modules", "@clagentic", "console");
+  assert.strictEqual(findLinkTrap(reached), reached);
+});
+
 test("cli.js `daemon` is wired in-process (no fork) and lists itself in --help", function () {
   var src = fs.readFileSync(CLI, "utf8");
   var block = src.slice(src.indexOf('args[0] === "daemon"'), src.indexOf('args[0] === "release"'));
@@ -107,6 +144,19 @@ test("only ENOENT and ENOTDIR mean 'no trap'", function () {
       assert.ok(err.message.indexOf(err.path) !== -1 && err.message.indexOf(code) !== -1, err.message);
       return true;
     });
+  });
+});
+
+test("a lstat failure on the scoped candidate (not ENOENT/ENOTDIR) also throws", function () {
+  var scoped = "/g/lib/node_modules/@clagentic/console";
+  var failScopedOnly = {
+    lstatSync: function (p) {
+      if (p !== scoped) { var n = new Error("nothing"); n.code = "ENOENT"; throw n; }
+      var e = new Error("EACCES: denied"); e.code = "EACCES"; throw e;
+    },
+  };
+  assert.throws(function () { findLinkTrap(scoped, { fs: failScopedOnly }); }, function (err) {
+    return err instanceof LinkTrapProbeError && err.path === scoped && err.errno === "EACCES";
   });
 });
 

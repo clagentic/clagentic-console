@@ -9,6 +9,8 @@ Restarts the Clagentic: Console daemon with `clagentic-console --restart` and pr
 
 A restart ends every turn in flight. The `--json` report lists the sessions in flight before the restart (`sessions`), so read it and tell the operator which sessions were interrupted.
 
+The dev install is never a symlink (no `npm link`, no `ln -s`); `npm run install:local-test` from a checkout at `origin/main` is the dev install.
+
 ## 1. Note the current process
 
 ```bash
