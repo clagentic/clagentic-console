@@ -513,6 +513,16 @@ button.top-bar-pill.pill-accent:hover { background: color-mix(in srgb, var(--acc
   margin-bottom: 18px;
 }
 
+.confirm-choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text);
+  margin-bottom: 18px;
+  cursor: pointer;
+}
+
 .confirm-actions {
   display: flex;
   gap: 8px;
@@ -805,6 +815,9 @@ button.top-bar-pill.pill-accent:hover { background: color-mix(in srgb, var(--acc
   background: rgba(var(--overlay-rgb), 0.05);
   border-color: var(--border-subtle);
 }
+
+.cli-session-item.disabled { opacity: 0.5; cursor: not-allowed; }
+.cli-session-item.disabled:hover { background: none; border-color: transparent; }
 
 .cli-session-title {
   font-size: 13px; color: var(--text);
