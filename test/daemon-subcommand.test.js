@@ -58,6 +58,7 @@ test("a symlink at the scoped install path is a link trap, through the pkg dir, 
   assert.strictEqual(findLinkTrap("/work/checkout", { binPath: path.join(root, "bin", "clagentic-console") }), scoped);
   assert.match(linkTrapMessage(scoped), /never a symlink/);
   assert.match(linkTrapMessage(scoped), /npm run install:local-test/);
+  assert.match(linkTrapMessage(scoped), /npm install -g @clagentic\/console/);
 
   if (process.platform === "win32") return;
   var binLink = path.join(root, "bin", "clagentic-console");
@@ -133,30 +134,31 @@ test("only ENOENT and ENOTDIR mean 'no trap'", function () {
   assert.strictEqual(findLinkTrap(pkgDir, { fs: fsThatFailsWith("ENOTDIR") }), null);
 });
 
-["EACCES", "ELOOP", "EIO"].forEach(function (code) {
-  test("lstat " + code + " is not read as 'no trap': findLinkTrap throws naming the path and errno", function () {
-    var pkgDir = "/g/lib/node_modules/@clagentic/console";
-    assert.throws(function () { findLinkTrap(pkgDir, { fs: fsThatFailsWith(code) }); }, function (err) {
+// Each row names the candidate whose lstat fails with the code; every other
+// candidate reports ENOENT. The unscoped candidate is the first one probed.
+var scopedPkg = "/g/lib/node_modules/@clagentic/console";
+[
+  { code: "EACCES", failing: "/g/lib/node_modules/clagentic-console" },
+  { code: "ELOOP", failing: "/g/lib/node_modules/clagentic-console" },
+  { code: "EIO", failing: "/g/lib/node_modules/clagentic-console" },
+  { code: "EACCES", failing: scopedPkg },
+].forEach(function (row) {
+  test("lstat " + row.code + " on " + row.failing + " is not read as 'no trap': findLinkTrap throws naming the path and errno", function () {
+    var fsImpl = {
+      lstatSync: function (p) {
+        var e = new Error((p === row.failing ? row.code : "ENOENT") + ": simulated lstat failure for " + p);
+        e.code = p === row.failing ? row.code : "ENOENT";
+        throw e;
+      },
+    };
+    assert.throws(function () { findLinkTrap(scopedPkg, { fs: fsImpl }); }, function (err) {
       assert.ok(err instanceof LinkTrapProbeError);
       assert.strictEqual(err.code, "LINK_TRAP_PROBE_FAILED");
-      assert.strictEqual(err.errno, code);
-      assert.strictEqual(err.path, "/g/lib/node_modules/clagentic-console");
-      assert.ok(err.message.indexOf(err.path) !== -1 && err.message.indexOf(code) !== -1, err.message);
+      assert.strictEqual(err.errno, row.code);
+      assert.strictEqual(err.path, row.failing);
+      assert.ok(err.message.indexOf(err.path) !== -1 && err.message.indexOf(row.code) !== -1, err.message);
       return true;
     });
-  });
-});
-
-test("a lstat failure on the scoped candidate (not ENOENT/ENOTDIR) also throws", function () {
-  var scoped = "/g/lib/node_modules/@clagentic/console";
-  var failScopedOnly = {
-    lstatSync: function (p) {
-      if (p !== scoped) { var n = new Error("nothing"); n.code = "ENOENT"; throw n; }
-      var e = new Error("EACCES: denied"); e.code = "EACCES"; throw e;
-    },
-  };
-  assert.throws(function () { findLinkTrap(scoped, { fs: failScopedOnly }); }, function (err) {
-    return err instanceof LinkTrapProbeError && err.path === scoped && err.errno === "EACCES";
   });
 });
 
