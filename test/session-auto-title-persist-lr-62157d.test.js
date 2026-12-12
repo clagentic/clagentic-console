@@ -153,7 +153,7 @@ test("lr-62157d: a session that never set the flags reloads with false/0, not un
 // A session saved with the "External trigger" placeholder shows a better title
 // once the daemon loads it: its name, else the first line of its first prompt.
 [
-  { row: "a name", save: { sessionName: "holden-crew-iddir-1212" }, prompt: "Read the task", expect: "holden-crew-iddir-1212", provisional: false },
+  { row: "a name", save: { sessionName: "my-named-session" }, prompt: "Read the task", expect: "my-named-session", provisional: false },
   { row: "no name: the first prompt", save: {}, prompt: "Read the task\nand report", expect: "Read the task and report", provisional: true },
   { row: "no name and no prompt: stays the placeholder", save: {}, prompt: null, expect: "External trigger", provisional: false },
   { row: "a manual rename is kept", save: { sessionName: "n", titleManuallySet: true, title: "Mine" }, prompt: "Read the task", expect: "Mine", provisional: false },

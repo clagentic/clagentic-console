@@ -186,7 +186,7 @@ test("with no ai-title the first-line title stays", async function () {
 // openSession entry point and the real turn-completion path. Rows are ordered
 // by what the operator sees: a rename, then the name given at open, then the
 // CLI's ai-title, then the first line of the opening prompt.
-var NAME = "holden-crew-iddir-1212";
+var NAME = "my-named-session";
 var PROMPT = "Read the task and report back\nwith the details";
 
 function openProject() {
