@@ -14,6 +14,7 @@ var { readLatestAiTitle, findTranscript } = transcriptTitle;
 var { createAiTitleRefresher } = require("../lib/session-ai-title");
 var { attachMessageProcessor } = require("../lib/sdk-message-processor");
 var utils = require("../lib/utils");
+var { createSessionInput } = require("../lib/session-input");
 
 var SID = "379d5c40-aaaa-4bbb-8ccc-0123456789ab";
 var CWD = "/work/example-project";
@@ -179,6 +180,76 @@ test("with no ai-title the first-line title stays", async function () {
   var noFile = makeSession({ cliSessionId: "no-transcript-yet" });
   await h.turn(noFile);
   assert.equal(noFile.title, "External trigger");
+});
+
+// The title of a session opened from outside the console, through the real
+// openSession entry point and the real turn-completion path. Rows are ordered
+// by what the operator sees: a rename, then the name given at open, then the
+// CLI's ai-title, then the first line of the opening prompt.
+var NAME = "my-named-session";
+var PROMPT = "Read the task and report back\nwith the details";
+
+function openProject() {
+  var sessions = new Map();
+  return {
+    cwd: CWD,
+    sm: {
+      sessions: sessions,
+      defaultVendor: "claude",
+      createSession: function (options) {
+        var s = makeSession({ localId: sessions.size + 1, title: "", vendor: options.vendor || "claude", sessionName: options.sessionName || null });
+        sessions.set(s.localId, s);
+        return s;
+      },
+      saveSessionFile: function () {},
+      broadcastSessionList: function () {},
+      recordHistoryEntry: function (s, e) { s.history.push(e); },
+      appendToSessionFile: function () {},
+      deleteSession: function () {},
+    },
+    sdk: { startQuery: function () {} },
+    onProcessingChanged: function () {},
+    getLinuxUserForSession: function () { return null; },
+    checkPermissionModeFor: function () { return { ok: true }; },
+  };
+}
+
+async function openedSession(request) {
+  var project = openProject();
+  var input = createSessionInput({
+    getProject: function (slug) { return slug === "p" ? project : null; },
+    agentCatalog: function () { return []; },
+    getPermissionSettings: function () { return null; },
+  });
+  var out = await input.openSession(Object.assign({ projectSlug: "p", prompt: PROMPT }, request || {}));
+  assert.equal(out.result, "opened");
+  return project.sm.sessions.get(1);
+}
+
+var OPENED_TITLE_ROWS = [
+  { ac: "AC1", row: "a name given at open is the title with no ai-title", request: { sessionName: NAME }, then: [], expect: NAME },
+  { ac: "AC2", row: "a name given at open stays when an ai-title is written later", request: { sessionName: NAME }, then: ["Fix the idle reaper"], expect: NAME },
+  { ac: "AC3", row: "no name and no ai-title: the first line of the prompt", request: {}, then: [], expect: "Read the task and report back with the details" },
+  { ac: "AC4", row: "no name: the ai-title replaces the first line", request: {}, then: ["Fix the idle reaper"], expect: "Fix the idle reaper" },
+  { ac: "AC5", row: "a rename wins over name, ai-title and first line", request: { sessionName: NAME }, then: ["Fix the idle reaper"], rename: "My name for it", expect: "My name for it" },
+];
+
+OPENED_TITLE_ROWS.forEach(function (row) {
+  test(row.ac + ": opened session, " + row.row, async function () {
+    var dir = claudeDir();
+    var file = transcriptFile(dir, CWD, SID);
+    fs.writeFileSync(file, userLine(PROMPT));
+    var h = harness(dir);
+    var s = await openedSession(row.request);
+    // The cli session id is known once the query starts; the processor needs it.
+    s.cliSessionId = SID;
+    await h.turn(s);
+    if (row.rename) { s.title = row.rename; s.titleManuallySet = true; }
+    for (var title of row.then) fs.appendFileSync(file, aiTitle(title));
+    if (row.then.length > 0) await h.turn(s);
+    assert.equal(s.title, row.expect);
+    assert.notEqual(s.title, "External trigger");
+  });
 });
 
 test("a title the operator set by rename is never replaced", async function () {
