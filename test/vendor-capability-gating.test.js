@@ -487,10 +487,11 @@ async function withSessionAgents(fn, behaviour) {
         calls.push({ vendor: vendor, method: method, args: args });
         if (behaviour.refuse && behaviour.refuse[vendor] === method) return Promise.reject(new Error(vendor + " refused " + method));
         if (method === "listSessions") return Promise.resolve((behaviour.rows && behaviour.rows[vendor]) || []);
+        if (method === "getSessionInfo") return Promise.resolve((behaviour.info && behaviour.info[vendor]) || null);
         return Promise.resolve();
       };
     }
-    var methods = ["listSessions", "renameSession", "archiveSession", "unarchiveSession", "deleteSession"];
+    var methods = ["getSessionInfo", "listSessions", "renameSession", "archiveSession", "unarchiveSession", "deleteSession"];
     methods.forEach(function (m) { server.adapter[m] = answer("claude", m); });
     server.adapters.codex = Object.assign(fakeAdapter("codex"), {});
     methods.forEach(function (m) { server.adapters.codex[m] = answer("codex", m); });
@@ -547,6 +548,36 @@ function callsOn(calls, vendor, method) {
       assert.equal(c.inbox.filter(function (m) { return m.type === "error"; }).length, 0, "no runtimeEnv rejection");
     });
   });
+});
+
+test("a rename the agent refuses keeps the console title and tells the client, visibly", async function () {
+  await withSessionAgents(async function (server, calls) {
+    var session = sessionOf(server, "codex", "cli-rename-refused");
+    var c = operator();
+    server.connect(c.ws);
+    c.inbox.length = 0;
+    server.handlers.handleSessionsMessage(c.ws, { type: "rename_session", id: session.localId, title: "Kept here" });
+    await settle();
+    assert.equal(callsOn(calls, "codex", "renameSession").length, 1);
+    assert.equal(session.title, "Kept here", "the console title stands");
+    var shown = c.inbox.filter(function (m) { return m.type === "error"; });
+    assert.equal(shown.length, 1);
+    assert.match(shown[0].text, /Renamed here, but the session's agent could not take the new name: codex refused renameSession/);
+  }, { refuse: { codex: "renameSession" } });
+});
+
+// The resume path asks an agent about a session the console has no record of: any
+// loaded agent that lists sessions, each in its own environment, never the
+// project default adapter alone.
+test("looking up an unrecorded session asks every listing agent in its own environment", async function () {
+  await withSessionAgents(async function (server, calls) {
+    var info = await server.bridge.findVendorSessionInfo("cli-unrecorded");
+    assert.equal(info.summary, "a codex thread");
+    var asked = calls.filter(function (x) { return x.method === "getSessionInfo"; });
+    assert.deepEqual(asked.map(function (x) { return x.vendor; }), ["claude", "codex"]);
+    assert.equal("runtimeEnv" in asked[0].args[1], false);
+    assert.equal(asked[1].args[1].runtimeEnv, null, "an agent that keeps its own servers is told the environment");
+  }, { info: { codex: { sessionId: "cli-unrecorded", summary: "a codex thread" } } });
 });
 
 test("the console's first-line title is sent only to an agent that takes it as its own title", async function () {
