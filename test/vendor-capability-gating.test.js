@@ -249,13 +249,14 @@ function boundNotices(session) {
   { name: "the meta's vendor picks the adapter", stored: "fake", hasDefault: true, expectRollback: true },
   { name: "no vendor anywhere and no default: refused, no adapter picked", stored: null, hasDefault: false, expectRollback: false },
 ].forEach(function (row) {
-  test("rollback of a session with an empty vendor: " + row.name, async function () {
+  test("rewind fork of a session with an empty vendor: " + row.name, async function () {
     await withHarness(async function (server) {
       var registry = lib("yoke").registry;
-      registry.register(fakeDescriptor());
+      registry.register(fakeDescriptor({ capabilities: { fork: true, rewind: true } }));
+      lib("session-capabilities").recordCapabilities(server.sm, "fake", null);
       var rolledBack = [];
       server.adapters.fake = Object.assign(fakeAdapter("fake"), {
-        rollbackThread: function (id, turns) { rolledBack.push([id, turns]); return Promise.resolve(); },
+        forkSession: function (id, opts) { rolledBack.push([id, opts.lastTurnId]); return Promise.resolve({ sessionId: "fork-1" }); },
       });
       try {
         var session = server.sm.createSessionRaw({});
@@ -268,10 +269,11 @@ function boundNotices(session) {
           server.sm.defaultVendor = null;
         }
         if (row.expectRollback) {
-          await server.bridge.rollbackConversation(session, 1);
-          assert.deepEqual(rolledBack, [["cli-vendor-rollback", 1]]);
+          var forked = await server.bridge.forkSession(session, null, { lastTurnId: "turn-1" });
+          assert.deepEqual(forked, { sessionId: "fork-1", useLocalHistory: true });
+          assert.deepEqual(rolledBack, [["cli-vendor-rollback", "turn-1"]]);
         } else {
-          await assert.rejects(server.bridge.rollbackConversation(session, 1), /no recorded agent/);
+          await assert.rejects(server.bridge.forkSession(session, null, { lastTurnId: "turn-1" }), /no recorded agent/);
           assert.equal(rolledBack.length, 0);
         }
       } finally {
@@ -279,6 +281,17 @@ function boundNotices(session) {
         registry.unregister("fake");
       }
     });
+  });
+});
+
+test("a message of an agent that numbers its turns keeps the turn id on its rewind-index entry and its history record", async function () {
+  await withHarness(async function (server) {
+    var session = server.sm.createSessionRaw({});
+    session.vendor = "claude";
+    server.bridge.processSDKMessage(session, { yokeType: "turn_start", uuid: "u-turn", messageType: "user", turnId: "turn-7" });
+    server.bridge.processSDKMessage(session, { yokeType: "turn_start", uuid: "u-plain", messageType: "user" });
+    assert.deepEqual(session.messageUUIDs.map(function (m) { return m.turnId; }), ["turn-7", undefined], "an agent that names no turn adds no field");
+    assert.deepEqual(historyOf(session, "message_uuid").map(function (m) { return m.turnId; }), ["turn-7", undefined]);
   });
 });
 

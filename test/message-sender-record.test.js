@@ -519,14 +519,14 @@ test("codex: each turn_start names the turn id and the message that started it",
   assert.deepEqual(seen.map(function (e) { return [e.messageId, e.turnId]; }), [["msg-1", "turn-A"], ["msg-2", "turn-B"]]);
 });
 
-test("codex: a turn_start with no message id carries no join fields", async function () {
+test("codex: a turn_start with no message id carries the turn id and no message id", async function () {
   var handle = codexAdapter._test_createCodexQueryHandle(fakeCodexServer(["turn-Z"]), { model: "gpt-5.4" });
   var iterator = handle[Symbol.asyncIterator]();
   handle.pushMessage("legacy caller");
   var ev;
   do { ev = await iterator.next(); } while (!(ev.value && ev.value.yokeType === "turn_start"));
   handle.close();
-  assert.equal("turnId" in ev.value, false);
+  assert.equal(ev.value.turnId, "turn-Z", "a rewind names its cut by the turn, whoever started it");
   assert.equal("messageId" in ev.value, false);
 });
 
