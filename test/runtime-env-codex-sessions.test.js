@@ -111,6 +111,7 @@ var server = null;
 var alpha = null;
 var ownerWs = null;
 var codexAdapter = null;
+var adaptersOfProject = null;
 
 function sleep(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
 
@@ -202,7 +203,8 @@ test.before(async function () {
       var yoke = require("../lib/yoke");
       yoke.createAdapters = function (opts) {
         codexAdapter = yoke.createAdapter({ vendor: "codex", cwd: opts.cwd, slug: opts.slug });
-        return { adapters: { codex: codexAdapter }, auth: { codex: true } };
+        adaptersOfProject = { codex: codexAdapter };
+        return { adapters: adaptersOfProject, auth: { codex: true } };
       };
     },
   });
@@ -404,6 +406,64 @@ test("a rewound session is one session on the new thread after a reload, with th
     assert.deepEqual(turnsOf("thread-fork-" + n), ["t1", "t2"], "the source thread is whole");
     assert.deepEqual(forked.messageUUIDs.map(function (m) { return m.turnId; }), row.lastTurnId === "t1" ? ["t1", "t1"] : ["t1", "t1", "t2", "t2"], "the turn ids survive the copy");
   });
+});
+
+// A session's history is bounded in the heap but whole on disk. A rewind or a
+// fork that leaves more entries than the heap cap must still write all of them:
+// a reload from disk yields every kept entry, not the heap's tail.
+function longHistorySession(vendor, threadId) {
+  var filler = alpha.sm.HISTORY_INMEM_MAX + 200;
+  var session = alpha.sm.createSessionRaw({ ownerId: server.people.owner.id });
+  session.vendor = vendor;
+  session.cliSessionId = threadId;
+  // A thread that numbers its turns names them on the messages.
+  var turn = function (id) { return vendor === "codex" ? { turnId: id } : {}; };
+  session.history = [{ type: "user_message", text: "first" }, Object.assign({ type: "message_uuid", uuid: "u1", messageType: "user" }, turn("t1"))];
+  for (var i = 0; i < filler; i++) session.history.push({ type: "delta", text: "d" + i });
+  session.history.push({ type: "user_message", text: "second" }, Object.assign({ type: "message_uuid", uuid: "u2", messageType: "user" }, turn("t2")), { type: "delta", text: "tail" });
+  session.messageUUIDs = [
+    Object.assign({ uuid: "u1", type: "user", historyIndex: 1 }, turn("t1")),
+    Object.assign({ uuid: "u2", type: "user", historyIndex: filler + 3 }, turn("t2")),
+  ];
+  if (vendor === "codex") seedThread(threadId, ["t1", "t2"]);
+  alpha.sm.saveSessionFile(session);
+  return { session: session, kept: filler + 2 };
+}
+
+test("a Claude rewind to a point over the heap cap leaves every kept entry on disk", async function () {
+  // Claude is a stand-in the rewind never calls: a chat rewind restores no files.
+  adaptersOfProject.claude = { vendor: "claude" };
+  var built = longHistorySession("claude", "claude-long-rewind");
+  assert.ok(built.kept > alpha.sm.HISTORY_INMEM_MAX, "the kept history is longer than the heap holds");
+
+  var outcome;
+  try {
+    outcome = await rewind(built.session, "u2");
+  } finally {
+    delete adaptersOfProject.claude;
+  }
+  assert.equal(outcome.type, "rewind_complete", outcome.text);
+
+  var files = sessionFilesOf(built.session.localId);
+  assert.equal(files.length, 1);
+  assert.equal(conversationOf(files[0].entries).length, built.kept, "the file holds the whole kept history, not the heap tail");
+});
+
+test("a fork at a point over the heap cap writes the whole copied history to the new session's file", async function () {
+  var built = longHistorySession("codex", "thread-long-fork");
+  var total = built.session.history.length;
+  ownerWs.inbox.length = 0;
+  ownerWs.send({ type: "switch_session", id: built.session.localId });
+  await ownerWs.waitFor(function (m) { return m.type === "session_switched"; });
+  ownerWs.inbox.length = 0;
+  ownerWs.send({ type: "fork_session", uuid: "u2" });
+  var done = await ownerWs.waitFor(function (m) { return m.type === "fork_complete" || m.type === "error"; });
+  assert.equal(done.type, "fork_complete", done.text);
+
+  var files = sessionFilesOf(done.sessionId);
+  assert.equal(files.length, 1);
+  assert.equal(files[0].entries.length, total, "the file holds every copied entry, not the heap tail");
+  assert.ok(files[0].entries.length > alpha.sm.HISTORY_INMEM_MAX);
 });
 
 // A fork may number its turns afresh. The kept messages are re-mapped onto the
