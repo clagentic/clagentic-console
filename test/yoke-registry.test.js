@@ -175,6 +175,28 @@ test("every registered agent declares every ledger key, independent of the proje
   assert.equal(registry.declaredCapabilities("codex").agentInjection, false);
 });
 
+// What each shipped agent declares of session management: the app-server lists,
+// renames, archives and deletes a thread but has no pin, and its history is not
+// readable by the console yet; Claude's sessions are the console's to import and
+// it takes the first-line title.
+[
+  { key: "sessionList", claude: true, codex: true },
+  { key: "sessionRename", claude: true, codex: true },
+  { key: "sessionArchive", claude: false, codex: true },
+  { key: "sessionDelete", claude: false, codex: true },
+  { key: "sessionImport", claude: true, codex: false },
+  { key: "provisionalTitleSync", claude: true, codex: false },
+].forEach(function (row) {
+  test("session management ledger: " + row.key, function () {
+    assert.equal(registry.declaredCapabilities("claude")[row.key], row.claude);
+    assert.equal(registry.declaredCapabilities("codex")[row.key], row.codex);
+  });
+});
+
+test("the ledger has no pin capability: the app-server has no thread pin, so Favorites stay the console's", function () {
+  assert.equal(iface.isCapabilityKey("sessionPin"), false);
+});
+
 test("adapter traits are descriptor booleans outside the ledger: never resolved, and a declaration that smuggles one in is refused", function () {
   iface.TRAIT_KEYS.forEach(function (key) {
     assert.equal(iface.isCapabilityKey(key), false, key + " is not a capability");
@@ -206,7 +228,7 @@ test("the ledger's keys are defined once, each with a kind and a one-line reason
     assert.ok(def.kind === "flag" || def.kind === "list", key);
     assert.ok(typeof def.reason === "string" && def.reason.length > 0 && def.reason.indexOf("\n") === -1, key);
   });
-  ["effort", "permissionModes", "fork", "rewind", "rollback", "sessionList", "sessionRename", "sessionArchive", "mcpPanel", "backgroundTasks", "mcpRuntime", "extensibility", "contextCompacting", "steering"].forEach(function (key) {
+  ["effort", "permissionModes", "fork", "rewind", "rollback", "sessionList", "sessionRename", "sessionArchive", "sessionDelete", "sessionImport", "provisionalTitleSync", "mcpPanel", "backgroundTasks", "mcpRuntime", "extensibility", "contextCompacting", "steering"].forEach(function (key) {
     assert.ok(iface.isCapabilityKey(key), key + " is a ledger key");
   });
   assert.equal(iface.isCapabilityKey("constructor"), false);
