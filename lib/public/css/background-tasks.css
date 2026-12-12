@@ -1,11 +1,62 @@
 /* The background tasks panel (background-tasks-panel.js) and the subagent
    list and read-only transcript view (subagent-view.js). */
 
-#bg-tasks-panel {
+/* The activity strip above the message box: one summary line that expands in
+   place to the scheduled inputs and the background tasks. Collapsed, it is the
+   only height they take, so the chat keeps the screen. */
+#activity-strip {
   flex-shrink: 0;
   max-width: var(--content-width);
   width: 100%;
   margin: 0 auto var(--space-4);
+  font-size: var(--font-size-sm);
+}
+#activity-strip.hidden { display: none; }
+#activity-strip-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  width: 100%;
+  padding: var(--space-3) var(--space-6);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-5);
+  background: var(--bg-alt);
+  color: var(--text-secondary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+#activity-strip-summary {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.activity-strip-chevron {
+  flex-shrink: 0;
+  width: var(--space-4);
+  height: var(--space-4);
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-135deg);
+}
+#activity-strip.is-collapsed .activity-strip-chevron { transform: rotate(45deg); }
+#activity-strip-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+  /* Expanded rows scroll inside the strip rather than pushing the chat away. */
+  max-height: 40vh;
+  overflow-y: auto;
+}
+#activity-strip.is-collapsed #activity-strip-body { display: none; }
+
+#bg-tasks-panel {
+  flex-shrink: 0;
+  width: 100%;
+  margin: 0;
   padding: var(--space-3) var(--space-6);
   border: 1px solid var(--border);
   border-radius: var(--radius-5);

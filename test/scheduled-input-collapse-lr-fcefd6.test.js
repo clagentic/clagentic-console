@@ -40,7 +40,8 @@ test("the outbox row has a real expand and collapse beside Fire now and Cancel, 
   dom.setupGlobals();
   document.removeEventListener = function () {};
   var messages = new dom.FakeElement("div");
-  document.getElementById = function (id) { return id === "messages" ? messages : null; };
+  // The rows are drawn into the activity strip's body; one fake element stands for it here.
+  document.getElementById = function (id) { return id === "messages" || id === "activity-strip-body" ? messages : null; };
   var ob = await import(dom.moduleUrl("scheduled-outbox.js"));
   var long = Array.from({ length: 10 }, function (_, i) { return "line " + (i + 1); }).join("\n");
   // The fake element's click passes an empty event; the toggle stops propagation.

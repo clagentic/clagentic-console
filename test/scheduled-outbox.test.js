@@ -12,23 +12,29 @@ var dom = require("./fake-dom-prompt-cards");
 // The page's message list is looked up once by the rendering module, so every
 // test draws into the same element, emptied between tests.
 var sharedMessages = null;
+// The activity strip's body, where the rows are drawn (not in the message list).
+var sharedStrip = null;
+var byId = null;
 
 async function boot() {
   if (!sharedMessages) {
     dom.setupGlobals();
     document.removeEventListener = function () {};
     sharedMessages = new dom.FakeElement("div");
-    document.getElementById = function (id) { return id === "messages" ? sharedMessages : null; };
+    sharedStrip = new dom.FakeElement("div");
+    byId = { "messages": sharedMessages, "activity-strip-body": sharedStrip };
+    document.getElementById = function (id) { return byId[id] || null; };
   }
   var messages = sharedMessages;
   messages._children = [];
+  sharedStrip._children = [];
   var storeMod = await import(dom.moduleUrl("store.js"));
   storeMod.createStore({ connected: true, activeSessionId: "A", currentVendor: "claude", replayingHistory: false, processing: false, myUserId: "me", cachedAllUsers: [] });
   var wsRef = await import(dom.moduleUrl("ws-ref.js"));
   var frames = [];
   wsRef.setWs({ readyState: 1, send: function (body) { frames.push(JSON.parse(body)); } });
   var rl = await import(dom.moduleUrl("app-rate-limit.js"));
-  return { messages: messages, store: storeMod.store, frames: frames, rl: rl, wsRef: wsRef };
+  return { messages: messages, strip: sharedStrip, store: storeMod.store, frames: frames, rl: rl, wsRef: wsRef };
 }
 
 function done(env) {
@@ -44,7 +50,7 @@ function once(id, text, ms) {
   return { id: id, kind: "once", createdBy: "browser", text: text, nextAt: Date.now() + (ms || 60000), firedCount: 0 };
 }
 
-function rows(env) { return env.messages.querySelectorAll(".scheduled-queued"); }
+function rows(env) { return env.strip.querySelectorAll(".scheduled-queued"); }
 
 // The page mints a requestId per request; the tests that name the frame's other
 // fields compare without it, and the ones about the id read it from the frame.
@@ -234,7 +240,7 @@ test("the outbox follows the service's list: a fired or cancelled schedule leave
     assert.equal(left[0].getAttribute("data-id"), "si_2");
     env.rl.applyScheduledInputList(list("B", [once("si_9", "elsewhere")]));
     assert.equal(rows(env).length, 1);
-    assert.equal(env.messages.textContent.indexOf("elsewhere"), -1);
+    assert.equal(env.strip.textContent.indexOf("elsewhere"), -1);
     env.rl.applyScheduledInputList(list("A", []));
     assert.equal(rows(env).length, 0);
     assert.equal(env.rl.getScheduledMsgEl(), null);
@@ -258,17 +264,65 @@ test("switching away and back draws exactly the session's list and asks the serv
   } finally { done(env); }
 });
 
-test("the schedules stay after the queued items of the message list", async function () {
+test("AC5: the schedules are rows of the activity strip; none is pinned into the message list", async function () {
   var env = await boot();
   try {
     env.rl.applyScheduledInputList(list("A", [once("si_1", "one")]));
     var rendering = await import(dom.moduleUrl("app-rendering.js"));
     var queued = new dom.FakeElement("div");
     rendering.addToMessages(queued);
-    var kids = env.messages.children;
-    assert.equal(kids[kids.length - 1], env.rl.getScheduledMsgEl(), "the schedules are last");
-    assert.equal(kids[kids.length - 2], queued);
+    assert.equal(env.messages.querySelectorAll(".scheduled-queued").length, 0, "no row in the transcript");
+    assert.deepEqual(env.messages.children, [queued], "the message list holds only its own items");
+    assert.equal(env.strip.querySelectorAll(".scheduled-queued").length, 1, "the row is in the strip");
   } finally { done(env); }
+});
+
+var STRIP_ROWS = [
+  { name: "a phone starts collapsed", width: 390, collapsed: true },
+  { name: "a desktop starts expanded", width: 1280, collapsed: false },
+];
+
+test("AC5: one line above the composer sums up the schedules and tasks, collapsed on a phone, and expands in place", async function () {
+  for (var i = 0; i < STRIP_ROWS.length; i++) {
+    var row = STRIP_ROWS[i];
+    var env = await boot();
+    try {
+      global.window.innerWidth = row.width;
+      var strip = new dom.FakeElement("div");
+      var toggle = new dom.FakeElement("button");
+      var summary = new dom.FakeElement("span");
+      byId["activity-strip"] = strip;
+      byId["activity-strip-toggle"] = toggle;
+      byId["activity-strip-summary"] = summary;
+      // A fresh module instance per row, so the person's toggle choice starts unset.
+      var stripMod = await import(dom.moduleUrl("activity-strip.js") + "?row=" + i);
+      env.store.set({ backgroundTasks: [
+        { id: "t1", type: "local_bash", label: "build", started: Date.now(), status: "running" },
+        { id: "t2", type: "monitor_mcp", label: "watch", started: Date.now(), status: "running" },
+      ] });
+      stripMod.initActivityStrip();
+      env.rl.applyScheduledInputList(list("A", [once("si_1", "wake up", 90000), once("si_2", "later", 600000)]));
+
+      assert.match(summary.textContent, /^2 scheduled inputs, next in 1m \d+s · 2 background tasks running$/, row.name + ": the line");
+      assert.equal(strip.classList.contains("hidden"), false, row.name + ": shown");
+      assert.equal(strip.classList.contains("is-collapsed"), row.collapsed, row.name + ": its starting state");
+      assert.equal(toggle.getAttribute("aria-expanded"), row.collapsed ? "false" : "true");
+      assert.equal(rows(env).length, 2, row.name + ": the rows are in the strip body whichever state it is in");
+      assert.ok(rows(env)[0].querySelector(".scheduled-queued-fire") && rows(env)[0].querySelector(".scheduled-queued-cancel"), row.name + ": with their actions");
+
+      toggle.click();
+      assert.equal(strip.classList.contains("is-collapsed"), !row.collapsed, row.name + ": the toggle flips it");
+      assert.equal(toggle.getAttribute("aria-expanded"), row.collapsed ? "true" : "false");
+
+      env.store.set({ backgroundTasks: [] });
+      env.rl.applyScheduledInputList(list("A", []));
+      assert.equal(summary.textContent, "", row.name + ": nothing to say");
+      assert.equal(strip.classList.contains("hidden"), true, row.name + ": hidden when empty");
+    } finally {
+      global.window.innerWidth = 1280;
+      done(env);
+    }
+  }
 });
 
 test("queued in-flight messages stay at the bottom in queue order, below new turn output, until each leaves", async function () {
