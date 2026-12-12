@@ -219,7 +219,18 @@ A rewind is a fork. The session moves to a copy of its thread cut before the tar
 
 `turn/start` takes `turnTrigger` (Codex 0.151.0 and later). Codex counts a turn as automated only for the exact value `automation_heartbeat_scheduled`. Typed turns omit the field. Do not invent other values: they are treated as a user turn.
 
-### 15. One app-server per account under OS user isolation
+### 15. Session list, info, rename, archive and delete
+
+Read from the app-server schema of codex 0.167.2 (`codex app-server generate-json-schema`). Each call runs on the server of the environment the caller states (`runtimeEnv`, as for a fork), and rejects when the server could not do it.
+
+- `listSessions` pages `thread/list` for the project directory (`cwd`) until `nextCursor` is null, 100 threads a page and at most 20 pages (the cut is logged). `sourceKinds` is `cli`, `vscode`, `exec` and `appServer`: `appServer` is the kind of the threads the console's own app-server starts, and the default (interactive sources only) would leave them out. Each thread is mapped to the row every agent lists: `sessionId`, `summary` (name, else preview), `firstPrompt` (preview), `customTitle` (the name, when there is one), `createdAt` and `lastModified` (the app-server counts seconds; the row is milliseconds) and `gitBranch`. Archived threads are not listed (`archived` defaults to false).
+- `getSessionInfo` is `thread/read` with `includeTurns: false`, mapped to the same row. A JSON-RPC refusal (no such thread) is `null`; a call that got no answer (a timeout, a dead process) rejects.
+- `renameSession` is `thread/name/set`. It is the one helper the fork's carried name uses. The console's first-line title is never sent (capability `provisionalTitleSync` is false); only the operator's rename is.
+- `archiveSession` / `unarchiveSession` / `deleteSession` are `thread/archive`, `thread/unarchive` and `thread/delete` with `{ threadId }`. The console runs them before it changes its own state and reports a refusal. Delete is opt-in per deletion; the thread is kept by default.
+- There is no thread pin in the schema (no method, no field on `Thread`), so there is no pin capability.
+- `sessionImport` is false: the console lists a thread it did not start but has no reader of a Codex thread's history, so such a row is shown disabled with a reason.
+
+### 16. One app-server per account under OS user isolation
 
 In os-users mode each mapped Linux account gets its own app-server, started through `os-users.asUser` with that account's uid, gid, supplementary groups, HOME and minimal environment, and keyed by the account so it is never shared. A caller that names no account is refused (`CODEX_OS_USER_REQUIRED`); never start an app-server as the daemon's account in that mode.
 

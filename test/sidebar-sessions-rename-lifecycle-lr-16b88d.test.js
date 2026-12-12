@@ -537,3 +537,115 @@ test("lr-16b88d: re-opening a suspended rename does not itself send a second par
     assert.equal(finalInput.value, "in progress", "the value must still be the original in-progress edit after two suspend/resume cycles");
   });
 });
+
+// --- Session management: archive, the Archived section, the import picker ---
+// Two agents known only by what they declare: gating reads the registry, never a name.
+
+var VENDOR_REGISTRY_URL = pathToFileURL(
+  path.join(__dirname, "..", "lib", "public", "modules", "vendor-registry.js")
+).href;
+
+async function withAgentsDeclared(sessionListEl, fn) {
+  var m = await setupModules(sessionListEl);
+  var registry = await import(VENDOR_REGISTRY_URL);
+  registry.applyVendorRegistry({
+    vendors: [
+      { id: "plain-agent", displayName: "Plain Agent", capabilities: { sessionArchive: false, sessionDelete: false, sessionImport: true } },
+      { id: "full-agent", displayName: "Full Agent", capabilities: { sessionArchive: true, sessionDelete: true, sessionImport: false } },
+    ],
+    reasons: {
+      sessionArchive: "This agent cannot archive its own sessions.",
+      sessionImport: "The console cannot read this agent's session history yet, so its sessions cannot be imported.",
+    },
+  });
+  return fn(m);
+}
+
+function openSessionMenu(sessionListEl, session) {
+  sidebarSessions.renderSessionList([session]);
+  var itemEl = sessionListEl.querySelector('[data-session-id="' + session.id + '"]');
+  assert.ok(itemEl, "the session row is drawn");
+  itemEl.dispatch("contextmenu", { preventDefault: function () {}, stopPropagation: function () {} });
+  var items = {};
+  fakeDoc.body._children.forEach(function (menu) {
+    (menu._children || []).forEach(function (btn) {
+      var label = (btn._html || "").replace(/<[^>]*>/g, "").trim();
+      items[label] = btn;
+    });
+  });
+  return items;
+}
+
+test("the session menu: Archive is disabled with the agent's reason when it cannot archive, Rename stays enabled, and an agent that can sends archive_session", function () {
+  var sessionListEl = setupFakeGlobals();
+  return withAgentsDeclared(sessionListEl, function () {
+    var plain = openSessionMenu(sessionListEl, { id: 11, title: "On a plain agent", vendor: "plain-agent", lastActivity: 1 });
+    assert.equal(plain.Archive.disabled, true);
+    assert.match(plain.Archive.title, /Archive \(unavailable\): This agent cannot archive its own sessions\./);
+    plain.Archive.dispatch("click", { stopPropagation: function () {} });
+    assert.equal(sentMessages.filter(function (m) { return m.type === "archive_session"; }).length, 0, "a disabled item sends nothing");
+    assert.ok(plain.Rename && !plain.Rename.disabled, "a console rename is available for every agent");
+
+    var full = openSessionMenu(sessionListEl, { id: 12, title: "On a full agent", vendor: "full-agent", lastActivity: 2 });
+    assert.ok(!full.Archive.disabled);
+    full.Archive.dispatch("click", { stopPropagation: function () {} });
+    assert.deepEqual(sentMessages.filter(function (m) { return m.type === "archive_session"; }), [{ type: "archive_session", id: 12 }]);
+  });
+});
+
+test("an archived session leaves the main list for a visible Archived section, where Unarchive restores it", function () {
+  var sessionListEl = setupFakeGlobals();
+  return withAgentsDeclared(sessionListEl, function () {
+    sidebarSessions.renderSessionList([
+      { id: 21, title: "Kept", vendor: "full-agent", lastActivity: 2 },
+      { id: 22, title: "Shelved", vendor: "full-agent", archived: true, lastActivity: 1 },
+    ]);
+    assert.ok(sessionListEl.querySelector('[data-session-id="21"]'), "the unarchived session stays in the list");
+    assert.equal(sessionListEl.querySelector('[data-session-id="22"]'), null, "the archived one is not in the main list");
+    var toggle = sessionListEl.querySelector(".session-archived-toggle");
+    assert.ok(toggle, "the Archived section is visible");
+    assert.equal(toggle.textContent, "Archived (1)");
+
+    toggle.dispatch("click", {});
+    var shelved = sessionListEl.querySelector('[data-session-id="22"]');
+    assert.ok(shelved && sessionListEl.querySelector(".session-archived-section").contains(shelved), "opened, the section lists the archived session");
+    var restore = sessionListEl.querySelector(".session-unarchive-btn");
+    restore.dispatch("click", { stopPropagation: function () {} });
+    assert.deepEqual(sentMessages.filter(function (m) { return m.type === "unarchive_session"; }), [{ type: "unarchive_session", id: 22 }]);
+
+    // The menu of an archived row offers Unarchive, never Archive.
+    var menu = openSessionMenu(sessionListEl, { id: 22, title: "Shelved", vendor: "plain-agent", archived: true, lastActivity: 1 });
+    assert.equal(menu.Archive, undefined);
+    assert.ok(menu.Unarchive && !menu.Unarchive.disabled, "unarchive is offered even for an agent that cannot archive");
+
+    // Leave the section closed for the next test.
+    sidebarSessions.renderSessionList([{ id: 21, title: "Kept", lastActivity: 2 }, { id: 22, title: "Shelved", archived: true, lastActivity: 1 }]);
+    sessionListEl.querySelector(".session-archived-toggle").dispatch("click", {});
+  });
+});
+
+test("the import picker tags each row with its agent and shows a row the console cannot import disabled, with the reason", function () {
+  var sessionListEl = setupFakeGlobals();
+  var pickerList = new FakeElement(fakeDoc, "div");
+  fakeDoc.registerById("resume-picker-list", pickerList);
+  fakeDoc.registerById("resume-picker-loading", new FakeElement(fakeDoc, "div"));
+  fakeDoc.registerById("resume-picker-empty", new FakeElement(fakeDoc, "div"));
+  return withAgentsDeclared(sessionListEl, function () {
+    sidebarSessions.populateCliSessionList([
+      { sessionId: "p-1", firstPrompt: "from the plain agent", vendor: "plain-agent" },
+      { sessionId: "f-1", firstPrompt: "from the full agent", vendor: "full-agent" },
+    ]);
+    var rows = pickerList._children;
+    assert.equal(rows.length, 2);
+    var texts = rows.map(function (row) { return JSON.stringify(row._children.map(function (c) { return c._html + c._children.map(function (b) { return b._html; }).join(""); })); });
+    assert.match(texts[0], /Plain Agent/);
+    assert.match(texts[1], /Full Agent/);
+    assert.match(texts[1], /Import unavailable: The console cannot read this agent's session history yet/);
+    assert.equal(rows[1]["aria-disabled"], "true");
+
+    rows[1].dispatch("click", {});
+    assert.equal(sentMessages.filter(function (m) { return m.type === "resume_session"; }).length, 0, "a row that cannot be imported sends nothing");
+    rows[0].dispatch("click", {});
+    assert.deepEqual(sentMessages.filter(function (m) { return m.type === "resume_session"; }), [{ type: "resume_session", cliSessionId: "p-1" }]);
+  });
+});

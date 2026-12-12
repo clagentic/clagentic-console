@@ -472,6 +472,336 @@ test("the default agent's recorded capabilities are what its live session advert
   });
 });
 
+// --- Session management goes to the session's OWN agent ---
+
+// Both shipped agents, answering the session calls and recording each call and the
+// options it was made with. Claude's adapter is the harness's own (its methods are
+// restored); Codex's is added for the test.
+async function withSessionAgents(fn, behaviour) {
+  behaviour = behaviour || {};
+  await withHarness(async function (server) {
+    var calls = [];
+    function answer(vendor, method) {
+      return function () {
+        var args = Array.prototype.slice.call(arguments);
+        calls.push({ vendor: vendor, method: method, args: args });
+        if (behaviour.refuse && behaviour.refuse[vendor] === method) return Promise.reject(new Error(vendor + " refused " + method));
+        if (method === "listSessions") return Promise.resolve((behaviour.rows && behaviour.rows[vendor]) || []);
+        if (method === "getSessionInfo") return Promise.resolve((behaviour.info && behaviour.info[vendor]) || null);
+        return Promise.resolve();
+      };
+    }
+    var methods = ["getSessionInfo", "listSessions", "renameSession", "archiveSession", "unarchiveSession", "deleteSession"];
+    methods.forEach(function (m) { server.adapter[m] = answer("claude", m); });
+    server.adapters.codex = Object.assign(fakeAdapter("codex"), {});
+    methods.forEach(function (m) { server.adapters.codex[m] = answer("codex", m); });
+    try {
+      await fn(server, calls);
+    } finally {
+      methods.forEach(function (m) { delete server.adapter[m]; });
+      delete server.adapters.codex;
+    }
+  });
+}
+
+function sessionOf(server, vendor, threadId, fields) {
+  var session = server.sm.createSessionRaw({});
+  session.vendor = vendor;
+  session.cliSessionId = threadId;
+  session.title = "Old title";
+  Object.assign(session, fields || {});
+  server.sm.saveSessionFile(session);
+  return session;
+}
+
+// A connection of the single-user operator: the implicit owner of every session.
+function operator() {
+  var c = world.client();
+  c.ws._clagenticAuthenticated = true;
+  return c;
+}
+
+function settle() { return new Promise(function (resolve) { setTimeout(resolve, 30); }); }
+function callsOn(calls, vendor, method) {
+  return calls.filter(function (c) { return c.vendor === vendor && (!method || c.method === method); });
+}
+
+[
+  { sessionVendor: "claude", defaultVendor: "codex" },
+  { sessionVendor: "codex", defaultVendor: "claude" },
+].forEach(function (row) {
+  test("a " + row.sessionVendor + " session renamed in a " + row.defaultVendor + "-default project reaches only its own agent, in its own environment", async function () {
+    await withSessionAgents(async function (server, calls) {
+      server.sm.defaultVendor = row.defaultVendor;
+      var session = sessionOf(server, row.sessionVendor, "cli-routed-" + row.sessionVendor);
+      var c = operator();
+      server.connect(c.ws);
+      server.handlers.handleSessionsMessage(c.ws, { type: "rename_session", id: session.localId, title: "Operator title" });
+      await settle();
+
+      var other = row.sessionVendor === "claude" ? "codex" : "claude";
+      assert.equal(callsOn(calls, other).length, 0, "no call reaches the other agent");
+      var own = callsOn(calls, row.sessionVendor, "renameSession");
+      assert.equal(own.length, 1);
+      assert.deepEqual(own[0].args.slice(0, 2), ["cli-routed-" + row.sessionVendor, "Operator title"]);
+      assert.equal("runtimeEnv" in own[0].args[2], row.sessionVendor === "codex", "only an agent that keeps its own servers is told the environment");
+      assert.equal(c.inbox.filter(function (m) { return m.type === "error"; }).length, 0, "no runtimeEnv rejection");
+    });
+  });
+});
+
+test("a rename the agent refuses keeps the console title and tells the client, visibly", async function () {
+  await withSessionAgents(async function (server, calls) {
+    var session = sessionOf(server, "codex", "cli-rename-refused");
+    var c = operator();
+    server.connect(c.ws);
+    c.inbox.length = 0;
+    server.handlers.handleSessionsMessage(c.ws, { type: "rename_session", id: session.localId, title: "Kept here" });
+    await settle();
+    assert.equal(callsOn(calls, "codex", "renameSession").length, 1);
+    assert.equal(session.title, "Kept here", "the console title stands");
+    var shown = c.inbox.filter(function (m) { return m.type === "error"; });
+    assert.equal(shown.length, 1);
+    assert.match(shown[0].text, /Renamed here, but the session's agent could not take the new name: codex refused renameSession/);
+  }, { refuse: { codex: "renameSession" } });
+});
+
+// Every vendor session call builds its options through the one primitive, so an
+// agent that keeps its own servers is told the environment and, in os-users mode,
+// the account, whichever method it is; an agent that does not is told neither.
+[
+  { shape: "list", call: function (b) { return b.listVendorSessions("codex", { linuxUser: "root" }); }, method: "listSessions" },
+  { shape: "info", call: function (b) { return b.findVendorSessionInfo("cli-os-x", { linuxUser: "root" }); }, method: "getSessionInfo" },
+  { shape: "rename", call: function (b, s) { return b.renameVendorSession(s, "t"); }, method: "renameSession" },
+  { shape: "archive", call: function (b, s) { return b.setVendorSessionArchived(s, true); }, method: "archiveSession" },
+  { shape: "unarchive", call: function (b, s) { return b.setVendorSessionArchived(s, false); }, method: "unarchiveSession" },
+  { shape: "delete", call: function (b, s) { return b.deleteVendorSession(s); }, method: "deleteSession" },
+  { shape: "fork", call: function (b, s) { return b.forkSession(s, null, { lastTurnId: "t1" }); }, method: "forkSession" },
+].forEach(function (row) {
+  test("os-users mode, " + row.shape + ": the options carry the environment and the account for a server-keeping agent only", async function () {
+    var server = await world.createServer({ users: [{ id: "u-os", username: "osuser", role: "user", linuxUser: "root" }] });
+    try {
+      var calls = [];
+      function spy(vendor) {
+        var a = fakeAdapter(vendor);
+        ["listSessions", "getSessionInfo", "renameSession", "archiveSession", "unarchiveSession", "deleteSession", "forkSession"].forEach(function (m) {
+          a[m] = function () { calls.push({ vendor: vendor, method: m, opts: arguments[arguments.length - 1] }); return Promise.resolve(m === "forkSession" ? { sessionId: "f" } : (m === "listSessions" ? [] : null)); };
+        });
+        return a;
+      }
+      var adapters = { claude: spy("claude"), codex: spy("codex") };
+      var bridge = lib("sdk-bridge").createSDKBridge({
+        cwd: server.home, slug: "os", sessionManager: server.sm, send: function () {},
+        adapter: adapters.claude, adapters: adapters, osUsers: true, onProcessingChanged: function () {},
+      });
+      var results = {};
+      for (var vendor of ["claude", "codex"]) {
+        var session = sessionOf(server, vendor, "cli-os-" + vendor, { ownerId: "u-os" });
+        await row.call(bridge, session).catch(function (e) { results[vendor] = e; });
+      }
+      var own = calls.filter(function (c) { return c.method === row.method; });
+      var codexCall = own.filter(function (c) { return c.vendor === "codex"; })[0];
+      assert.ok(codexCall, row.shape + ": reached Codex (" + (results.codex && results.codex.message) + ")");
+      assert.equal(codexCall.opts.runtimeEnv, null);
+      assert.equal(codexCall.opts.linuxUser, "root", "the account is named");
+      var claudeCall = own.filter(function (c) { return c.vendor === "claude"; })[0];
+      if (claudeCall) {
+        assert.equal("runtimeEnv" in claudeCall.opts, false);
+        assert.equal("linuxUser" in claudeCall.opts, false);
+      }
+    } finally {
+      server.shutdown();
+      world.removeHome(server.home);
+    }
+  });
+});
+
+test("two archive requests in flight for one session ask the agent once and report no error", async function () {
+  await withSessionAgents(async function (server, calls) {
+    var c = operator();
+    server.connect(c.ws);
+    var session = sessionOf(server, "codex", "cli-arch-twice");
+    c.inbox.length = 0;
+    server.handlers.handleSessionsMessage(c.ws, { type: "archive_session", id: session.localId });
+    server.handlers.handleSessionsMessage(c.ws, { type: "archive_session", id: session.localId });
+    await settle();
+    assert.equal(callsOn(calls, "codex", "archiveSession").length, 1, "the second finds the session archived");
+    assert.equal(session.archived, true);
+    assert.equal(c.inbox.filter(function (m) { return m.type === "error"; }).length, 0);
+  });
+});
+
+// The resume path asks an agent about a session the console has no record of: any
+// loaded agent that lists sessions, each in its own environment, never the
+// project default adapter alone.
+test("looking up an unrecorded session asks every listing agent in its own environment", async function () {
+  await withSessionAgents(async function (server, calls) {
+    var info = await server.bridge.findVendorSessionInfo("cli-unrecorded");
+    assert.equal(info.summary, "a codex thread");
+    var asked = calls.filter(function (x) { return x.method === "getSessionInfo"; });
+    assert.deepEqual(asked.map(function (x) { return x.vendor; }), ["claude", "codex"]);
+    assert.equal("runtimeEnv" in asked[0].args[1], false);
+    assert.equal(asked[1].args[1].runtimeEnv, null, "an agent that keeps its own servers is told the environment");
+  }, { info: { codex: { sessionId: "cli-unrecorded", summary: "a codex thread" } } });
+});
+
+test("the console's first-line title is sent only to an agent that takes it as its own title", async function () {
+  await withSessionAgents(async function (server, calls) {
+    var claude = sessionOf(server, "claude", "cli-prov-claude");
+    var codex = sessionOf(server, "codex", "cli-prov-codex");
+    await server.bridge.renameVendorSession(claude, "first line", { provisional: true });
+    await server.bridge.renameVendorSession(codex, "first line", { provisional: true });
+    assert.equal(callsOn(calls, "claude", "renameSession").filter(function (c) { return c.args[0] === "cli-prov-claude"; }).length, 1);
+    assert.equal(callsOn(calls, "codex", "renameSession").filter(function (c) { return c.args[0] === "cli-prov-codex"; }).length, 0);
+  });
+});
+
+test("migrating titles asks each session's own agent, and never one that cannot list and rename", async function () {
+  var registry = null;
+  try {
+    await withSessionAgents(async function (server, calls) {
+      registry = lib("yoke").registry;
+      registry.register(fakeDescriptor({ capabilities: { sessionList: true, sessionRename: false } }));
+      lib("session-capabilities").recordCapabilities(server.sm, "fake", null);
+      server.adapters.fake = Object.assign(fakeAdapter("fake"), {
+        listSessions: function () { calls.push({ vendor: "fake", method: "listSessions" }); return Promise.resolve([]); },
+        renameSession: function () { calls.push({ vendor: "fake", method: "renameSession" }); return Promise.resolve(); },
+      });
+      try {
+        sessionOf(server, "claude", "cli-mig-claude", { title: "Claude title", titleProvisional: true });
+        sessionOf(server, "codex", "cli-mig-codex-manual", { title: "Codex manual", titleManuallySet: true });
+        sessionOf(server, "codex", "cli-mig-codex-first-line", { title: "Codex first line", titleProvisional: true });
+        sessionOf(server, "fake", "cli-mig-fake", { title: "Fake title", titleManuallySet: true });
+        server.sm.migrateSessionTitles(server.bridge);
+        await settle();
+
+        assert.equal(callsOn(calls, "fake").length, 0, "an agent without sessionRename is never asked or told");
+        assert.deepEqual(callsOn(calls, "claude", "renameSession").map(function (c) { return c.args[0]; }), ["cli-mig-claude"]);
+        assert.deepEqual(callsOn(calls, "codex", "renameSession").map(function (c) { return c.args[0]; }), ["cli-mig-codex-manual"], "only the operator's own title reaches Codex");
+        assert.equal(callsOn(calls, "claude", "listSessions").length, 1);
+        assert.equal(callsOn(calls, "codex", "listSessions").length, 1);
+        assert.equal(callsOn(calls, "codex", "listSessions")[0].args[0].runtimeEnv, null, "listed in the environment no session adds to");
+      } finally {
+        delete server.adapters.fake;
+      }
+    });
+  } finally {
+    if (registry) registry.unregister("fake");
+  }
+});
+
+function archiveRequest(server, c, type, session) {
+  c.inbox.length = 0;
+  server.handlers.handleSessionsMessage(c.ws, { type: type, id: session.localId });
+}
+
+test("archive: the agent's own call must succeed first; a failure is reported and changes nothing; an agent that cannot archive is refused with the ledger reason", async function () {
+  await withSessionAgents(async function (server, calls) {
+    var c = operator();
+    server.connect(c.ws);
+
+    var codex = sessionOf(server, "codex", "cli-arch-codex");
+    archiveRequest(server, c, "archive_session", codex);
+    await settle();
+    assert.deepEqual(callsOn(calls, "codex", "archiveSession").map(function (x) { return x.args[0]; }), ["cli-arch-codex"]);
+    assert.equal(codex.archived, true);
+    assert.equal(server.sm.readMetaVendor(codex), "codex", "the session file is kept");
+    var listed = c.inbox.filter(function (m) { return m.type === "session_list"; }).pop();
+    assert.equal(listed.sessions.filter(function (s) { return s.id === codex.localId; })[0].archived, true);
+
+    archiveRequest(server, c, "unarchive_session", codex);
+    await settle();
+    assert.equal(callsOn(calls, "codex", "unarchiveSession").length, 1);
+    assert.equal(codex.archived, false);
+
+    var claude = sessionOf(server, "claude", "cli-arch-claude");
+    archiveRequest(server, c, "archive_session", claude);
+    await settle();
+    assert.equal(callsOn(calls, "claude", "archiveSession").length, 0, "Claude does not declare sessionArchive: not called");
+    assert.equal(!!claude.archived, false);
+    var refused = c.inbox.filter(function (m) { return m.type === "error"; });
+    assert.equal(refused.length, 1);
+    assert.match(refused[0].text, /This agent cannot archive its own sessions\./);
+  });
+
+  await withSessionAgents(async function (server, calls) {
+    var c = operator();
+    server.connect(c.ws);
+    var codex = sessionOf(server, "codex", "cli-arch-refused");
+    archiveRequest(server, c, "archive_session", codex);
+    await settle();
+    assert.equal(!!codex.archived, false, "the console's state is unchanged");
+    var failed = c.inbox.filter(function (m) { return m.type === "error"; });
+    assert.equal(failed.length, 1);
+    assert.match(failed[0].text, /Could not archive this session: codex refused archiveSession/);
+  }, { refuse: { codex: "archiveSession" } });
+});
+
+test("delete with the agent's own session: opt-in, the agent's call first, and a failure or an agent without sessionDelete deletes nothing", async function () {
+  await withSessionAgents(async function (server, calls) {
+    var c = operator();
+    server.connect(c.ws);
+
+    var plain = sessionOf(server, "codex", "cli-del-plain");
+    server.handlers.handleSessionsMessage(c.ws, { type: "delete_session", id: plain.localId });
+    await settle();
+    assert.equal(server.sm.sessions.has(plain.localId), false);
+    assert.equal(callsOn(calls, "codex", "deleteSession").length, 0, "default off: the agent's thread is kept");
+
+    var both = sessionOf(server, "codex", "cli-del-both");
+    server.handlers.handleSessionsMessage(c.ws, { type: "delete_session", id: both.localId, deleteVendorSession: true });
+    await settle();
+    assert.deepEqual(callsOn(calls, "codex", "deleteSession").map(function (x) { return x.args[0]; }), ["cli-del-both"]);
+    assert.equal(server.sm.sessions.has(both.localId), false);
+
+    var claude = sessionOf(server, "claude", "cli-del-claude");
+    c.inbox.length = 0;
+    server.handlers.handleSessionsMessage(c.ws, { type: "delete_session", id: claude.localId, deleteVendorSession: true });
+    await settle();
+    assert.equal(server.sm.sessions.has(claude.localId), true, "nothing was deleted");
+    assert.equal(callsOn(calls, "claude", "deleteSession").length, 0);
+    assert.match(c.inbox.filter(function (m) { return m.type === "error"; })[0].text, /This agent cannot delete its own sessions\./);
+  });
+
+  await withSessionAgents(async function (server) {
+    var c = operator();
+    server.connect(c.ws);
+    var kept = sessionOf(server, "codex", "cli-del-refused");
+    server.handlers.handleSessionsMessage(c.ws, { type: "delete_session", id: kept.localId, deleteVendorSession: true });
+    await settle();
+    assert.equal(server.sm.sessions.has(kept.localId), true);
+    assert.match(c.inbox.filter(function (m) { return m.type === "error"; })[0].text, /nothing was deleted: codex refused deleteSession/);
+  }, { refuse: { codex: "deleteSession" } });
+});
+
+test("the import picker asks every agent that lists its sessions, tags each row with its agent, and one agent failing hides no other", async function () {
+  var rows = {
+    claude: [{ sessionId: "c-1", summary: "a claude session", createdAt: 1000, lastModified: 2000 }, { sessionId: "known-1", summary: "already here", createdAt: 1, lastModified: 2 }],
+    codex: [{ sessionId: "x-1", summary: "a codex thread", createdAt: 3000, lastModified: 4000, gitBranch: "main" }],
+  };
+  await withSessionAgents(async function (server, calls) {
+    sessionOf(server, "claude", "known-1");
+    var c = operator();
+    server.connect(c.ws);
+    c.inbox.length = 0;
+    server.handlers.handleSessionsMessage(c.ws, { type: "list_cli_sessions" });
+    await settle();
+    var list = c.inbox.filter(function (m) { return m.type === "cli_session_list"; })[0];
+    assert.deepEqual(list.sessions.map(function (s) { return [s.sessionId, s.vendor]; }).sort(), [["c-1", "claude"], ["x-1", "codex"]], "rows are tagged by agent; sessions the console already has are left out");
+    assert.equal(list.sessions.filter(function (s) { return s.sessionId === "x-1"; })[0].gitBranch, "main");
+  }, { rows: rows });
+
+  await withSessionAgents(async function (server) {
+    var c = operator();
+    server.connect(c.ws);
+    c.inbox.length = 0;
+    server.handlers.handleSessionsMessage(c.ws, { type: "list_cli_sessions" });
+    await settle();
+    var list = c.inbox.filter(function (m) { return m.type === "cli_session_list"; })[0];
+    assert.deepEqual(list.sessions.map(function (s) { return s.sessionId; }), ["c-1", "known-1"], "Claude's rows are listed though Codex failed");
+  }, { rows: rows, refuse: { codex: "listSessions" } });
+});
+
 test("recheck_vendors looks again and tells every client which agents are installed now", async function () {
   await withHarness(async function (server) {
     var registry = lib("yoke").registry;

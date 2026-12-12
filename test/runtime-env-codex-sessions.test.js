@@ -23,19 +23,45 @@ var appServers = [];
 // ids, shared by every server. thread/revert is modelled as the schema states
 // it: it replaces the history with the prefix before one turn and takes no
 // expected state, so a later turn goes with the rest.
-var threadStore = { threads: {}, nextFork: 1, forkMode: "keep" };
+var threadStore = { threads: {}, nextFork: 1, forkMode: "keep", pageSize: 2, refuseLifecycle: false };
 function seedThread(id, turnIds, name) {
   threadStore.threads[id] = { turns: turnIds.slice(), name: name || null };
 }
 function turnsOf(id) { return threadStore.threads[id].turns.slice(); }
 function appendTurn(id, turnId) { threadStore.threads[id].turns.push(turnId); }
+// A thread as the app-server's thread/list and thread/read describe it, times in seconds.
+function describedThread(id) {
+  var thread = threadStore.threads[id];
+  return Object.assign({ id: id, name: thread.name }, thread.described || {});
+}
+// The server's answer to a call it refuses: a JSON-RPC error carries a code.
+function refusal(message) {
+  return Object.assign(new Error(message), { rpcCode: -32600 });
+}
 function storeAnswer(method, params) {
   var thread = threadStore.threads[params.threadId];
   if (method === "thread/read") {
-    if (!thread) return Promise.reject(new Error("thread not found"));
-    var shown = { id: params.threadId, name: thread.name };
+    if (!thread) return Promise.reject(refusal("thread not found"));
+    var shown = describedThread(params.threadId);
     if (!thread.hidesTurns) shown.turns = thread.turns.map(function (id) { return { id: id }; });
     return Promise.resolve({ thread: shown });
+  }
+  // The store pages by threadStore.pageSize whatever limit is asked, as a server may.
+  if (method === "thread/list") {
+    var ids = Object.keys(threadStore.threads).filter(function (id) {
+      var t = threadStore.threads[id];
+      return !t.archived && !t.deleted && (!params.cwd || (t.described && t.described.cwd === params.cwd));
+    });
+    var start = params.cursor ? Number(params.cursor) : 0;
+    var page = ids.slice(start, start + threadStore.pageSize);
+    return Promise.resolve({ data: page.map(describedThread), nextCursor: start + page.length < ids.length ? String(start + page.length) : null });
+  }
+  if (method === "thread/archive" || method === "thread/unarchive" || method === "thread/delete") {
+    if (!thread) return Promise.reject(refusal("thread not found"));
+    if (threadStore.refuseLifecycle) return Promise.reject(refusal("the store refused " + method));
+    if (method === "thread/delete") thread.deleted = true;
+    else thread.archived = method === "thread/archive";
+    return Promise.resolve({});
   }
   if (method === "thread/fork") {
     if (!thread) return Promise.reject(new Error("thread not found"));
@@ -539,4 +565,177 @@ function addThirdTurn(session) {
       threadStore.forkMode = "keep";
     }
   });
+});
+
+// --- Listing, info, rename, archive and delete of Codex threads ---
+
+var LISTING_DIR = "/listing-project";
+function seedListed(id, described) {
+  seedThread(id, [], described.name || null);
+  threadStore.threads[id].described = Object.assign({ cwd: LISTING_DIR }, described);
+}
+// What a caller states: its directory and its environment (null: none).
+function callerOpts() { return { dir: LISTING_DIR, runtimeEnv: null }; }
+function callsSince(method, before) {
+  var found = [];
+  appServers.forEach(function (s, i) { found = found.concat(s.calls.slice(before[i] || 0).filter(function (c) { return c.method === method; })); });
+  return found;
+}
+
+test("listSessions follows the cursor over every page and maps each thread to the row the other agents list", async function () {
+  for (var n = 1; n <= 5; n++) {
+    seedListed("list-" + n, {
+      preview: "first prompt " + n, createdAt: 1000 + n, updatedAt: 2000 + n,
+      gitInfo: n === 1 ? { branch: "main" } : null, name: n === 2 ? "named two" : null, source: "appServer",
+    });
+  }
+  var before = callCounts();
+  var rows = await codexAdapter.listSessions(callerOpts());
+
+  assert.deepEqual(rows.map(function (r) { return r.sessionId; }), ["list-1", "list-2", "list-3", "list-4", "list-5"], "every page, in order");
+  assert.deepEqual(rows[0], { sessionId: "list-1", summary: "first prompt 1", firstPrompt: "first prompt 1", createdAt: 1001000, lastModified: 2001000, gitBranch: "main" });
+  assert.deepEqual(rows[1], { sessionId: "list-2", summary: "named two", firstPrompt: "first prompt 2", createdAt: 1002000, lastModified: 2002000, gitBranch: null, customTitle: "named two" });
+
+  var asked = callsSince("thread/list", before).map(function (c) { return c.params; });
+  assert.deepEqual(asked.map(function (p) { return p.cursor || null; }), [null, "2", "4"], "the cursor is followed until the server sends none");
+  assert.ok(asked.every(function (p) { return p.cwd === LISTING_DIR; }), "only this project's directory");
+  assert.ok(asked.every(function (p) { return p.sourceKinds.indexOf("appServer") !== -1; }), "the threads the console's own app-server starts are listed");
+});
+
+test("getSessionInfo reads the thread without its turns, answers null for an unknown thread, and refuses a caller with no environment", async function () {
+  var before = callCounts();
+  var info = await codexAdapter.getSessionInfo("list-2", callerOpts());
+  assert.equal(info.summary, "named two");
+  assert.equal(info.customTitle, "named two");
+  assert.deepEqual(callsSince("thread/read", before).map(function (c) { return c.params; }), [{ threadId: "list-2", includeTurns: false }]);
+  assert.equal(await codexAdapter.getSessionInfo("no-such-thread", callerOpts()), null);
+  await assert.rejects(codexAdapter.getSessionInfo("list-2", { dir: LISTING_DIR }), /needs runtimeEnv/);
+  await assert.rejects(codexAdapter.listSessions({ dir: LISTING_DIR }), /needs runtimeEnv/);
+});
+
+test("rename, archive, unarchive and delete reach the thread, and a refusal rejects with the thread unchanged", async function () {
+  await codexAdapter.renameSession("list-1", "Renamed here", callerOpts());
+  assert.equal(threadStore.threads["list-1"].name, "Renamed here");
+
+  await codexAdapter.archiveSession("list-3", callerOpts());
+  assert.equal(threadStore.threads["list-3"].archived, true);
+  var listed = (await codexAdapter.listSessions(callerOpts())).map(function (r) { return r.sessionId; });
+  assert.equal(listed.indexOf("list-3"), -1, "an archived thread is not listed");
+  await codexAdapter.unarchiveSession("list-3", callerOpts());
+  assert.equal(threadStore.threads["list-3"].archived, false);
+
+  threadStore.refuseLifecycle = true;
+  try {
+    await assert.rejects(codexAdapter.archiveSession("list-3", callerOpts()), /refused thread\/archive/);
+    await assert.rejects(codexAdapter.deleteSession("list-3", callerOpts()), /refused thread\/delete/);
+  } finally {
+    threadStore.refuseLifecycle = false;
+  }
+  assert.equal(threadStore.threads["list-3"].archived, false);
+  assert.notEqual(threadStore.threads["list-3"].deleted, true);
+  await codexAdapter.deleteSession("list-3", callerOpts());
+  assert.equal(threadStore.threads["list-3"].deleted, true);
+});
+
+// The operator's actions through the real handler: the agent's own call runs on
+// the server of the session's own environment, and the console follows it.
+function sessionListEntry(msg, id) {
+  return msg.sessions.filter(function (s) { return s.id === id; })[0];
+}
+
+test("a rename in the sidebar sets the thread's name through the session's own environment, and the console title changes", async function () {
+  var session = sessionWithTwoTurns("thread-ui-rename");
+  ownerWs.inbox.length = 0;
+  var before = callCounts();
+  ownerWs.send({ type: "rename_session", id: session.localId, title: "Operator name" });
+  await until(function () { return callsSince("thread/name/set", before).length > 0; }, "the thread to be renamed");
+
+  assert.equal(session.title, "Operator name");
+  assert.equal(session.titleManuallySet, true);
+  assert.equal(threadStore.threads["thread-ui-rename"].name, "Operator name");
+  var sent = [];
+  appServers.forEach(function (s, i) { s.calls.slice(before[i] || 0).forEach(function (c) { if (c.method === "thread/name/set") sent.push(s); }); });
+  assert.ok(sent[0].opts.env && sent[0].opts.env.MODEL_TAG === "owner", "sent on the server of the session's own environment");
+});
+
+test("archiving a Codex session archives the thread first, keeps the session file and flags the session; unarchiving restores it", async function () {
+  var session = sessionWithTwoTurns("thread-ui-archive");
+  ownerWs.inbox.length = 0;
+  ownerWs.send({ type: "archive_session", id: session.localId });
+  var archivedList = await ownerWs.waitFor(function (m) { return m.type === "session_list" && sessionListEntry(m, session.localId) && sessionListEntry(m, session.localId).archived === true; });
+  assert.equal(sessionListEntry(archivedList, session.localId).archived, true);
+  assert.equal(threadStore.threads["thread-ui-archive"].archived, true, "the vendor call ran");
+  assert.equal(sessionFilesOf(session.localId)[0].meta.archived, true, "the session file is kept and carries the flag");
+
+  ownerWs.inbox.length = 0;
+  ownerWs.send({ type: "unarchive_session", id: session.localId });
+  await ownerWs.waitFor(function (m) { return m.type === "session_list" && sessionListEntry(m, session.localId) && sessionListEntry(m, session.localId).archived === false; });
+  assert.equal(threadStore.threads["thread-ui-archive"].archived, false);
+  assert.equal(sessionFilesOf(session.localId)[0].meta.archived, undefined);
+});
+
+test("when the thread cannot be archived the client is told and the console's state is unchanged", async function () {
+  var session = sessionWithTwoTurns("thread-ui-archive-refused");
+  threadStore.refuseLifecycle = true;
+  try {
+    ownerWs.inbox.length = 0;
+    ownerWs.send({ type: "archive_session", id: session.localId });
+    var failure = await ownerWs.waitFor(function (m) { return m.type === "error"; });
+    assert.match(failure.text, /Could not archive this session.*refused thread\/archive/);
+    assert.equal(!!session.archived, false);
+    assert.equal(sessionFilesOf(session.localId)[0].meta.archived, undefined);
+  } finally {
+    threadStore.refuseLifecycle = false;
+  }
+});
+
+test("a rewind of an archived Codex session archives the thread it moves to; when that is refused nothing changes", async function () {
+  var refused = sessionWithTwoTurns("thread-archived-rewind-refused");
+  refused.archived = true;
+  alpha.sm.saveSessionFile(refused);
+  threadStore.refuseLifecycle = true;
+  try {
+    var failure = await rewind(refused, "u2");
+    assert.equal(failure.type, "rewind_error");
+    assert.match(failure.text, /refused thread\/archive/);
+    assert.equal(refused.cliSessionId, "thread-archived-rewind-refused", "the session stays on its thread");
+  } finally {
+    threadStore.refuseLifecycle = false;
+  }
+
+  var session = sessionWithTwoTurns("thread-archived-rewind");
+  session.archived = true;
+  alpha.sm.saveSessionFile(session);
+  var before = callCounts();
+  var done = await rewind(session, "u2");
+  assert.equal(done.type, "rewind_complete", done.text);
+  assert.notEqual(session.cliSessionId, "thread-archived-rewind");
+  assert.deepEqual(callsSince("thread/archive", before).map(function (c) { return c.params.threadId; }), [session.cliSessionId], "the new thread is archived, not the old one");
+  assert.equal(threadStore.threads[session.cliSessionId].archived, true);
+  assert.equal(!!threadStore.threads["thread-archived-rewind"].archived, false);
+  assert.equal(session.archived, true);
+});
+
+test("deleting with the agent's own session as well deletes the thread first; a refusal keeps the session; plain delete keeps the thread", async function () {
+  var refused = sessionWithTwoTurns("thread-ui-delete-refused");
+  threadStore.refuseLifecycle = true;
+  try {
+    ownerWs.inbox.length = 0;
+    ownerWs.send({ type: "delete_session", id: refused.localId, deleteVendorSession: true });
+    var failure = await ownerWs.waitFor(function (m) { return m.type === "error"; });
+    assert.match(failure.text, /Could not delete this session in its agent, so nothing was deleted/);
+    assert.ok(alpha.sm.sessions.has(refused.localId), "the console session is kept");
+  } finally {
+    threadStore.refuseLifecycle = false;
+  }
+
+  var both = sessionWithTwoTurns("thread-ui-delete-both");
+  ownerWs.send({ type: "delete_session", id: both.localId, deleteVendorSession: true });
+  await until(function () { return !alpha.sm.sessions.has(both.localId); }, "the console session to be deleted");
+  assert.equal(threadStore.threads["thread-ui-delete-both"].deleted, true);
+
+  var plain = sessionWithTwoTurns("thread-ui-delete-plain");
+  ownerWs.send({ type: "delete_session", id: plain.localId });
+  await until(function () { return !alpha.sm.sessions.has(plain.localId); }, "the console session to be deleted");
+  assert.notEqual(threadStore.threads["thread-ui-delete-plain"].deleted, true, "the vendor thread is kept unless the operator opts in");
 });
