@@ -1,33 +1,6 @@
-/* Notification Center - Banners + Dropdown */
-
-/* ========================================================
-   Bell button (topbar) - inherits .top-bar-actions button styles
-   ======================================================== */
-#notif-center-btn {
-  position: relative;
-}
-#notif-center-btn.active {
-  color: var(--accent);
-}
-
-.notif-badge {
-  position: absolute;
-  top: -3px;
-  right: -3px;
-  background: var(--error);
-  color: var(--on-error);
-  font-size: var(--font-size-2xs);
-  font-weight: 700;
-  min-width: 15px;
-  height: 15px;
-  line-height: var(--line-height-xs);
-  border-radius: var(--radius-4);
-  text-align: center;
-  padding: 0 var(--space-2);
-  pointer-events: none;
-  font-family: inherit;
-}
-.notif-badge.hidden { display: none; }
+/* Notification banners - the card of a prompt, a sign-in or an update notice.
+   The prompt banner in the toast stack and the same card in a row of the Activity
+   tray (activity-tray.css) read left to right: an icon, then text. */
 
 /* ========================================================
    Notification banner content
@@ -35,47 +8,9 @@
    (overlay.css); only what is inside it is styled here.
    ======================================================== */
 
-/* "Clear all" pill — appears at the top of the stack when 2+ banners
-   are showing. Small, muted, aligned to the right so it sits above the
-   banners' corner without stealing attention. */
-.notif-banner-clear-all {
-  align-self: flex-end;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-5);
-  background: var(--bg-alt, var(--bg));
-  border: 1px solid var(--border);
-  border-radius: var(--radius-pill);
-  font-family: var(--font-mono, monospace);
-  font-size: var(--font-size-2xs);
-  font-weight: 400;
-  letter-spacing: 0.08em;
-  color: var(--text-muted);
+/* A banner opens its session when tapped. */
+.notif-banner {
   cursor: pointer;
-  box-shadow: 0 2px 8px rgba(var(--shadow-rgb), 0.16);
-  transition: color 0.15s, border-color 0.15s;
-}
-.notif-banner-clear-all:hover {
-  color: var(--text);
-  border-color: var(--border-bright, var(--border));
-}
-.notif-banner-clear-all .lucide {
-  width: 12px;
-  height: 12px;
-}
-
-/* A banner, or a row in the bell's panel, opens its session when tapped. The
-   panel's shell is the shared list panel (menus.css); a row's content is the
-   banner's, read left to right (an icon, then text). */
-.notif-banner,
-.list-panel-row.notif-row {
-  cursor: pointer;
-}
-.list-panel-row.notif-row {
-  flex-direction: row;
-  align-items: flex-start;
-  gap: var(--overlay-banner-gap);
 }
 
 .notif-banner-icon {
@@ -186,7 +121,7 @@
 .notif-banner-goto:hover { color: var(--text); }
 .notif-banner-goto .lucide { width: 13px; height: 13px; }
 
-/* Update available banner */
+/* Update available notice */
 .notif-banner-update .notif-banner-icon {
   background: none;
   border-color: transparent;
@@ -234,4 +169,3 @@
 }
 .notif-banner-update-now:hover { opacity: 0.85; }
 .notif-banner-update-now:disabled { opacity: 0.6; cursor: default; }
-
