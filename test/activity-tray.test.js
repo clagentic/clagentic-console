@@ -133,6 +133,74 @@ var ROWS = [
       assert.equal(theirs.querySelector(".notif-banner-actions"), null, "another session: none");
       assert.ok(theirs.querySelector(".activity-row-action"), "Open is there");
     } },
+  { name: "rows keep their actions: an own-session permission prompt is answered in its row with the frame the banner sends",
+    run: async function (p) {
+      p.snapshot([prompt("own", { slug: "proj-a", sessionId: "1" })]);
+      p.activityBtn.click();
+      var row = rowOf(p, "own");
+      assert.deepEqual(row.querySelectorAll("button[data-decision]").map(function (b) { return b.getAttribute("data-decision"); }), ["allow", "allow_always", "deny"]);
+      row.querySelector('button[data-decision="deny"]').click();
+      assert.equal(p.sent.length, 1);
+      assert.equal(p.sent[0].type, "prompt_response");
+      assert.equal(p.sent[0].requestId, "r-own");
+      assert.equal(p.sent[0].decision, "deny");
+      assert.equal(p.sent[0].targetSlug, "proj-a");
+    } },
+  { name: "rows keep their actions: Open on another session's prompt switches to that session, and leaves the tray",
+    run: async function (p) {
+      p.snapshot([prompt("far", { slug: "proj-a", sessionId: "9" })]);
+      p.activityBtn.click();
+      var open = rowOf(p, "far").querySelectorAll(".activity-row-action").filter(function (b) { return b.textContent === "Open"; })[0];
+      assert.ok(open, "the row offers Open");
+      open.click();
+      assert.equal(p.sent.length, 1);
+      assert.equal(p.sent[0].type, "switch_session");
+      assert.equal(String(p.sent[0].id), "9");
+      assert.equal(p.isOpen(p.trayPanel), false, "an Open leaves the tray");
+    } },
+  { name: "rows keep their actions: the update notice's Update now sends update_now and waits",
+    run: async function (p) {
+      p.snapshot([item({ id: "system:update_available:1", source: "system", kind: "update_available", slug: null, sessionId: null, audience: "admins",
+        state: "waiting", needsAttention: false, actionable: [], title: "Update", notifyType: "update_available", category: "system", meta: { version: "9.9.9", current: "1.0.0" } })]);
+      p.activityBtn.click();
+      var row = rowOf(p, "system:update_available:1");
+      assert.equal(row.querySelector(".notif-banner-title").textContent, "v9.9.9 is available");
+      var btn = row.querySelector(".notif-banner-update-now");
+      btn.click();
+      assert.deepEqual(p.sent, [{ type: "update_now" }]);
+      assert.equal(btn.disabled, true);
+      assert.equal(btn.textContent, "Updating...");
+    } },
+  { name: "rows keep their actions: a sign-in row's login becomes a reminder row that offers a new session, and clears itself",
+    run: async function (p) {
+      // An agent with no registered login command: the terminal is not started
+      // (it needs the whole terminal UI); the row's change is what is checked.
+      var sign = item({ id: "system:auth:2", source: "system", kind: "auth_required", state: "waiting", needsAttention: true,
+        notifyType: "auth_required", category: "system", meta: { vendor: "unregistered-agent" }, title: "Not logged in" });
+      p.snapshot([sign]);
+      p.activityBtn.click();
+      rowOf(p, "system:auth:2").querySelector(".notif-banner-auth-login").click();
+      var reminder = rowOf(p, "system:auth:2");
+      assert.ok(reminder.getAttribute("data-auth-reminder"), "the row now says what to do once the login ends");
+      p.snapshot([sign], 6000);
+      assert.ok(rowOf(p, "system:auth:2").getAttribute("data-auth-reminder"), "and outlasts a refresh");
+      p.sent.length = 0;
+      rowOf(p, "system:auth:2").querySelector(".notif-banner-new-session").click();
+      assert.deepEqual(p.sent, [{ type: "new_session" }, { type: "activity_ack", ids: ["system:auth:2"] }]);
+    } },
+  { name: "rows keep their actions: a clear pressed while offline sends nothing and leaves the row, and works once connected",
+    run: async function (p) {
+      var done = item({ id: "done-offline" });
+      p.snapshot([done]);
+      p.activityBtn.click();
+      p.setConnected(false);
+      rowOf(p, "done-offline").querySelector(".list-panel-row-dismiss").click();
+      assert.deepEqual(p.sent, []);
+      assert.ok(rowOf(p, "done-offline"), "the clear is the server's to confirm: the row stays");
+      p.setConnected(true);
+      rowOf(p, "done-offline").querySelector(".list-panel-row-dismiss").click();
+      assert.deepEqual(p.sent, [{ type: "activity_ack", ids: ["done-offline"] }]);
+    } },
   { name: "AC4: the build offer is a Needs-you row with Restart and Decline; Decline sends the decline",
     run: async function (p) {
       p.snapshot([offer()]);
@@ -173,6 +241,37 @@ var ROWS = [
       p.escape();
       assert.equal(p.isOpen(p.trayPanel), false, "Escape closes the tray");
       assert.deepEqual(p.focused, [p.activityBtn]);
+    } },
+  { name: "AC4: the same offer arriving again (a reconnect's snapshot, a re-issue) leaves one row and the confirm step the operator is reading",
+    run: async function (p) {
+      p.snapshot([offer()]);
+      p.activityBtn.click();
+      p.diagnostics.addDiagnostic({
+        type: "diagnostic", severity: "warning", source: "build-update", message: "A restart now would end 1 live session.",
+        buildUpdate: { token: "tok-again", loadedBuildSha: "a".repeat(40), installedBuildSha: "b".repeat(40), reason: "sha" },
+        actionable: { label: "Restart now", action: "confirm_build_update_restart" },
+      });
+      p.snapshot([offer()]);
+      p.arrive(offer({ updatedAt: 99999 }));
+      var rows = p.rows(p.trayPanel).filter(function (r) { return r.getAttribute("data-activity-id") === "system:build_update_offer:1"; });
+      assert.equal(rows.length, 1, "one row for one offer");
+      assert.deepEqual(rows[0].querySelectorAll(".activity-row-action").map(function (b) { return b.textContent; }), ["Restart now", "Decline"]);
+      assert.deepEqual(p.sent, []);
+    } },
+  { name: "AC4: withdrawing the offer removes its row and its confirm step, and sends nothing",
+    run: async function (p) {
+      p.snapshot([offer()]);
+      p.diagnostics.addDiagnostic({
+        type: "diagnostic", severity: "warning", source: "build-update", message: "A restart now would end 1 live session.",
+        buildUpdate: { token: "tok-gone", loadedBuildSha: "a".repeat(40), installedBuildSha: "b".repeat(40), reason: "sha" },
+        actionable: { label: "Restart now", action: "confirm_build_update_restart" },
+      });
+      assert.equal(p.offer.buildConfirmHeld(), true);
+      p.leave("system:build_update_offer:1");
+      assert.equal(p.offer.buildConfirmHeld(), false, "the confirm step went with its offer");
+      p.activityBtn.click();
+      assert.equal(rowOf(p, "system:build_update_offer:1"), undefined);
+      assert.deepEqual(p.sent, [], "withdrawing is local: it asks the server nothing");
     } },
   { name: "AC4: a pending Decline is dropped when the offer is gone by the time the connection is back",
     run: async function (p) {

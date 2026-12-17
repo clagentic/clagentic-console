@@ -267,9 +267,7 @@ test("one resolve() closes the feed item and the push of a prompt together (AC1)
   assert.equal(push.sent.filter(function (s) { return s.payload.type === "notify_close"; }).length, 1, "the push is closed");
 });
 
-// The push close is the row above (a resolve closes the item and the push); this
-// notification names no push text, so the registry's settle has only the item to close.
-test("a prompt settled through the registry closes its feed item (AC1)", function () {
+test("a prompt settled through the registry closes its feed item and its push (AC1)", function () {
   var push = fakePush();
   var session = { localId: 6, title: "S", ownerId: "u1" };
   var registry = createPromptRegistry({
@@ -281,12 +279,13 @@ test("a prompt settled through the registry closes its feed item (AC1)", functio
     getPushModule: function () { return push; },
   });
   var opened = registry.open(session, "permission", { toolName: "Bash", toolInput: { command: "ls" } },
-    { toolUseId: "t1", notification: { title: "Run", body: "", slug: "p", sessionId: 6, ownerId: "u1", toolName: "Bash", toolInput: {} } });
+    { toolUseId: "t1", notification: { title: "Run", body: "ls", push: { title: "Run", body: "ls" }, slug: "p", sessionId: 6, ownerId: "u1", toolName: "Bash", toolInput: {} } });
   assert.equal(items().length, 1, "the registry's item and the push share one request");
-  assert.equal(push.sent.length, 0, "this notification names no push text");
+  assert.equal(push.sent.length, 1, "the prompt is pushed once");
   push.sent.length = 0;
   registry.respond(opened.requestId, { behavior: "allow" }, { session: session });
   assert.equal(items().length, 0);
+  assert.equal(push.sent.filter(function (s) { return s.payload.type === "notify_close"; }).length, 1, "and the push is closed");
 });
 
 test("repeats for one target show one item, through the registry's collapse rule (AC2)", function () {

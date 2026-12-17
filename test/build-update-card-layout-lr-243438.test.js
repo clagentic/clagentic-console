@@ -72,7 +72,7 @@ async function client(t) {
   wsRef.setWs({ readyState: 1, send: function () {} });
   var offer = await import(dom.moduleUrl("build-offer.js"));
   var diagnostics = await import(dom.moduleUrl("diagnostics.js"));
-  offer.clearBuildConfirm();
+  offer.resetBuildOffer();
   var c = {
     diagnostics: diagnostics,
     // The offer's row body as the tray draws it now.

@@ -57,7 +57,7 @@ async function page(t) {
   p.notif = await import(dom.moduleUrl("app-notifications.js"));
   p.diagnostics = await import(dom.moduleUrl("diagnostics.js"));
   p.offer = await import(dom.moduleUrl("build-offer.js"));
-  p.offer.clearBuildConfirm();
+  p.offer.resetBuildOffer();
   p.tray.initActivityTray();
   p.notif.initAppNotifications();
   p.diagnostics.initDiagnostics();

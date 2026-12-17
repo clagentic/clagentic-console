@@ -154,9 +154,11 @@ test("a different installed build is stale, offered, and restarts nothing until 
     assert.equal(announced.buildUpdate.token, undefined, "the notification carries no confirmation token");
     // The offer is shown at once; when git answers, the core replaces it with the
     // one that lists the changes, so exactly one offer is ever held.
-    var listed = (await waitUntil(function () {
+    var listedItem = await waitUntil(function () {
       return heldOffers(sock).find(function (n) { return n.meta.buildUpdate && n.meta.buildUpdate.changes.available; });
-    }, 15000, "the offer refreshed with its change list")).meta;
+    }, 15000, "the offer refreshed with its change list");
+    var listed = listedItem.meta;
+    assert.deepEqual(listedItem.actionable, ["restart", "decline"], "the refreshed offer still carries its actions");
     assert.equal(heldOffers(sock).length, 1, "the change list replaces the offer rather than adding a second one");
     assert.ok(listed.buildUpdate.changes.commits.length >= 1, "the commits between the builds are listed");
 

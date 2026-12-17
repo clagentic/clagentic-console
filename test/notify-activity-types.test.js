@@ -181,6 +181,7 @@ test("a turn of a loop's own session pushes and raises no banner: it is a quiet 
     finish(server);
   });
   assert.equal(r.push.filter(function (c) { return c.payload.type === "response_done"; }).length, 1);
+  assert.ok(r.items.length > 0, "the turn is in the feed, or the check below proves nothing");
   r.items.forEach(function (i) { assert.equal(i.needsAttention, false, "nothing in the feed interrupts for it"); });
 });
 

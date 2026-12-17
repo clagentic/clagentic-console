@@ -109,7 +109,12 @@ test("diagnostics.css: the toast content rules carry no position of their own", 
 });
 
 test("diagnostics.js: a diagnostic draws no card of its own, in the stack or on document.body (AC5)", () => {
-  assert.doesNotMatch(DIAGNOSTICS_JS, /showOverlay|appendChild\(\s*document\.body|_showDiagnosticToast/,
+  var draws = /showOverlay|showToast|document\.body\s*\.\s*appendChild\s*\(|_showDiagnosticToast/;
+  // The guard matches the call shapes a card would be drawn with, or it guards nothing.
+  ["showOverlay({ kind: 'toast' })", "showToast(msg)", "document.body.appendChild(el)", "document.body\n  .appendChild(el)", "_showDiagnosticToast(entry)"].forEach(function (sample) {
+    assert.match(sample, draws, "the guard catches: " + sample);
+  });
+  assert.doesNotMatch(DIAGNOSTICS_JS, draws,
     "the Diagnostics panel is a passive log: no pop-up, whatever the severity");
 });
 

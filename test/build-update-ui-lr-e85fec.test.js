@@ -53,7 +53,7 @@ async function client(t) {
   // build-offer, so both are the same module the page loads.
   var offer = await import(dom.moduleUrl("build-offer.js"));
   var diagnostics = await import(dom.moduleUrl("diagnostics.js"));
-  offer.clearBuildConfirm();
+  offer.resetBuildOffer();
   var c = {
     sent: sent,
     offer: offer,

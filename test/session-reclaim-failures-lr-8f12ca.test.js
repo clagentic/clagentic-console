@@ -20,9 +20,11 @@ function announce(overrides) {
   var errors = [];
   var realError = console.error;
   console.error = function () { errors.push(Array.prototype.join.call(arguments, " ")); };
-  var feed = testFeed.installFeed();
+  var feed = null;
   var result;
+  var items;
   try {
+    feed = testFeed.installFeed();
     result = reclaim.announceLiveAgentReclaim(Object.assign({
       session: sessionWithAgent(),
       sm: { saveSessionFile: function () {}, sendAndRecord: function () {} },
@@ -30,11 +32,11 @@ function announce(overrides) {
       reason: "idle_reap",
       cause: "Ended.",
     }, overrides));
+    items = feed.list();
   } finally {
     console.error = realError;
+    if (feed) testFeed.removeFeed(feed);
   }
-  var items = feed.list();
-  testFeed.removeFeed(feed);
   return { result: result, errors: errors, items: items };
 }
 

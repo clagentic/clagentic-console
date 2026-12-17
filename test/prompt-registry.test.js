@@ -42,8 +42,14 @@ function makeRegistry() {
   var sessions = new Map();
   var index = {};
   var feed = makeFeed();
+  var pushes = [];
+  var push = {
+    sendPush: function (p) { pushes.push(p); },
+    sendPushToUser: function (u, p) { pushes.push(p); },
+  };
   var registry = createPromptRegistry({
     index: index,
+    getPushModule: function () { return push; },
     getSession: function (id) { return sessions.get(id) || null; },
     sendAndRecord: function (session, msg) { recorded.push(msg); },
     saveSessionFile: function (session) { saved.push(session.localId); },
@@ -60,6 +66,8 @@ function makeRegistry() {
     notified: function () {
       return feed.list(function (item) { return item.source === "prompt"; }).map(function (item) { return item.requestId; });
     },
+    // The pushes that closed a shown notification on the person's devices.
+    pushCloses: function () { return pushes.filter(function (p) { return p.type === "notify_close"; }); },
     addSession: addSession, badgeRefreshes: function () { return badgeRefreshes; },
   };
 }
@@ -136,10 +144,14 @@ test("each kind keeps its prompts in its own store and the ask prompt takes its 
 test("an answer settles exactly once; a second answer is stale and still retires the banner", async function () {
   var h = makeRegistry();
   var s = h.addSession(1);
-  var opened = openBash(h, s, "tu-1");
+  var opened = openBash(h, s, "tu-1", { notification: { title: "t", body: "b", slug: "p", push: { title: "t", body: "b" } } });
+  assert.equal(h.pushCloses().length, 0);
 
   var first = h.registry.respond(opened.requestId, { decision: "allow" });
+  var closedByFirst = h.pushCloses().length;
+  assert.ok(closedByFirst >= 1, "the answer closes the shown notification on the person's devices");
   var second = h.registry.respond(opened.requestId, { decision: "deny" });
+  assert.ok(h.pushCloses().length >= closedByFirst, "the stale second answer still retires it");
 
   assert.equal(first.status, "resolved");
   assert.equal(second.status, "stale");

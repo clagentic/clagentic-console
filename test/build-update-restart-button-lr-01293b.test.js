@@ -50,7 +50,7 @@ async function client(t) {
   wsRef.setWs(socket);
   var offer = await import(dom.moduleUrl("build-offer.js"));
   var diagnostics = await import(dom.moduleUrl("diagnostics.js"));
-  offer.clearBuildConfirm();
+  offer.resetBuildOffer();
   var c = {
     sent: sent,
     socket: socket,
@@ -135,26 +135,38 @@ test("a refusal from the daemon is shown to the operator, not swallowed", async 
 test("a result releases only the request it answers; an uncorrelated result releases nothing", async function (t) {
   var c = await client(t);
   c.socket.readyState = 1;
-  c.draw();
-  var offerBtn = c.button("Restart");
   c.diagnostics.addDiagnostic(confirmOffer("tok-a"));
   c.draw();
   var confirmBtn = c.button("Restart now");
-  offerBtn.click();
   confirmBtn.click();
-  assert.equal(c.sent.length, 2);
-  assert.notEqual(c.sent[0].requestId, c.sent[1].requestId);
+  assert.equal(c.sent.length, 1);
 
   c.offer.settleBuildUpdateRequest({ ok: false, error: "no id" });
   c.offer.settleBuildUpdateRequest({ requestId: "bu-unknown", ok: false });
-  assert.equal(offerBtn.disabled, true);
-  assert.equal(confirmBtn.disabled, true);
+  assert.equal(confirmBtn.disabled, true, "a result that names no pending request releases nothing");
 
-  c.offer.settleBuildUpdateRequest({ requestId: c.sent[1].requestId, ok: false, needsConfirmation: true });
+  c.offer.settleBuildUpdateRequest({ requestId: c.sent[0].requestId, ok: false, needsConfirmation: true });
   assert.equal(confirmBtn.disabled, false, "the answered request is released");
-  assert.equal(offerBtn.disabled, true, "the other request still waits for its own answer");
-  t.mock.timers.tick(15000);
-  assert.equal(offerBtn.disabled, false, "its own timeout still frees it");
+});
+
+test("a redraw of the row keeps a waiting or scheduled Restart pending: the new button, not the old node, is what is checked", async function (t) {
+  var c = await client(t);
+  c.socket.readyState = 1;
+  c.draw();
+  c.button("Restart").click();
+  // The feed changed while the request waits: the row is drawn again.
+  c.draw();
+  assert.equal(c.button("Restart").disabled, true, "still waiting for the daemon's answer");
+
+  c.offer.settleBuildUpdateRequest({ requestId: c.sent[0].requestId, ok: true });
+  c.draw();
+  assert.equal(c.button("Restart").disabled, true, "a scheduled restart stays pending across a redraw");
+  c.draw();
+  assert.equal(c.button("Restart").disabled, true, "and across the next one");
+
+  c.offer.resetBuildOffer();
+  c.draw();
+  assert.equal(c.button("Restart").disabled, false, "the offer going ends the pending state");
 });
 
 test("a re-issued confirmation replaces the spent one, even when its text is identical", async function (t) {

@@ -247,6 +247,18 @@ test("update_available reaches only the admins in a multi-user install; the emit
   assert.equal(item.meta.version, "9");
 });
 
+test("a second update notice replaces the first: one item, carrying the newer version (AC1)", function () {
+  var core = notifyApi.notifyFor(spyPush());
+  [["9.9.9", "first"], ["9.9.10", "second"]].forEach(function (v) {
+    core.notify("update_available", { slug: null, sessionId: null }, {
+      push: { title: "Update available", body: v[1] }, banner: { title: "Update available", version: v[0] },
+    }, { isMultiUser: MULTI, listAdmins: ADMINS });
+  });
+  var items = feed.list(function (i) { return i.kind === "update_available"; });
+  assert.equal(items.length, 1, "never two");
+  assert.equal(items[0].meta.version, "9.9.10");
+});
+
 test("update_available in a single-user install goes to the one person", function () {
   var push = spyPush();
   notifyApi.notifyFor(push).notify("update_available", { slug: null, sessionId: null }, { push: { title: "T", body: "B" } }, { isMultiUser: SINGLE });

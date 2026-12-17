@@ -184,11 +184,16 @@ test("a response for an unknown request gets an explicit stale reply and leaves 
     h.bridge.handleCanUseTool(session, "Write", { file_path: "/tmp/x" }, { toolUseID: "tu-4", signal: null });
     var held = promptIds(h.feed);
     assert.equal(held.length, 1);
+    // A page still shows an item for a request the registry no longer knows.
+    var real = h.feed.list(function (item) { return item.source === "prompt"; })[0];
+    require("../lib/notify").notifyFor(null).notify("permission_request",
+      { slug: real.slug || "", sessionId: session.localId, requestId: "does-not-exist" }, { banner: { toolName: "Bash" } }, { ownerId: null });
+    assert.deepEqual(promptIds(h.feed), held.concat(["does-not-exist"]).sort(), "the stale request has its item");
 
     h.handlers.handleSessionsMessage({ _session: session }, { type: "permission_response", requestId: "does-not-exist", decision: "allow_always" });
 
     assert.deepEqual(h.sent, [{ type: "permission_cancel", requestId: "does-not-exist", reason: "stale" }]);
-    assert.deepEqual(promptIds(h.feed), held, "only the named request is retired");
+    assert.deepEqual(promptIds(h.feed), held, "the stale request's item is withdrawn, and only that one");
   } finally {
     cleanup(h);
   }

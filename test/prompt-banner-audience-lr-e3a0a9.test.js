@@ -49,22 +49,35 @@ function world(multi) {
     var snapshot = null;
     var c = connections.filter(function (x) { return x.userId === userId; })[0];
     feed.connect(c.ws, function (ws, msg) { snapshot = msg; });
+    // The snapshot is also what the service worker's reconcile judges a push against: it is stamped.
+    assert.equal(typeof snapshot.at, "number");
     return snapshot.items.filter(function (i) { return i.source === "prompt"; }).length;
   }
   function recipients() {
     return live.filter(function (l) { return l.msg.type === "activity_changed" && l.msg.upserts.length; }).map(function (l) { return l.to; });
   }
-  return { request: request, connect: connect, recipients: recipients, done: function () { return testFeed.removeFeed(feed); } };
+  // A viewer pressing X on the prompt's item: what each viewer is then told.
+  function ack(userId) {
+    var id = feed.list(function (i) { return i.source === "prompt"; })[0].id;
+    var c = connections.filter(function (x) { return x.userId === userId; })[0];
+    live.length = 0;
+    feed.handleMessage(c.ws, { type: "activity_ack", ids: [id] });
+    feed.flush();
+    return live.filter(function (l) { return l.msg.type === "activity_changed"; }).map(function (l) { return l.to; }).sort();
+  }
+  return { request: request, connect: connect, recipients: recipients, ack: ack, done: function () { return testFeed.removeFeed(feed); } };
 }
 
 var ROWS = [
   {
     name: "multi-user, ownerless: the admins get the prompt, a non-admin neither live nor on connect",
     multi: true, owner: null, live: ["admin-1"], connect: { "admin-1": 1, alice: 0, bob: 0, anonymous: 0 },
+    ack: { bob: [], "admin-1": ["admin-1"] },
   },
   {
     name: "multi-user, owned: the owner gets the prompt, another user neither live nor on connect",
     multi: true, owner: "alice", live: ["alice"], connect: { alice: 1, bob: 0, "admin-1": 0 },
+    ack: { bob: [], "admin-1": [], alice: ["alice"] },
   },
   {
     name: "single-user, ownerless: shown to every connection, as before",
@@ -81,6 +94,13 @@ ROWS.forEach(function (row) {
       Object.keys(row.connect).forEach(function (who) {
         assert.equal(w.connect(who === "anonymous" ? null : who), row.connect[who], who + " on connect");
       });
+      // Clearing it follows the same audience: a viewer who may not see the item
+      // changes and is told nothing; one who may is told on their own devices.
+      if (row.ack) {
+        Object.keys(row.ack).forEach(function (who) {
+          assert.deepEqual(w.ack(who === "anonymous" ? null : who), row.ack[who], who + " pressing X");
+        });
+      }
     } finally {
       await w.done();
     }

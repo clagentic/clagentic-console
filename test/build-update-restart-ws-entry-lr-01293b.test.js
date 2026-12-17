@@ -86,7 +86,7 @@ async function rig(t) {
   var wsRef = await import(pathToFileURL(path.join(MODULES, "ws-ref.js")).href);
   var offer = await import(dom.moduleUrl("build-offer.js"));
   var diagnostics = await import(dom.moduleUrl("diagnostics.js"));
-  offer.clearBuildConfirm();
+  offer.resetBuildOffer();
 
   var sessions = new Map();
   var restarts = 0;
@@ -284,6 +284,14 @@ test("a confirmed restart tells the requester once, in its own toast, and leaves
   assert.ok(!tab.got.some(function (m) { return m.type === "diagnostic" && m.buildUpdate; }), "the repeat is issued no new confirm step to click");
   t.mock.timers.tick(400);
   assert.equal((r.container.textContent.match(pending) || []).length, 1);
+  assert.equal(r.restarts(), 1);
+
+  // Well past a toast's life, and across redraws of the row, the offer still
+  // reads as restarting until the page is replaced.
+  t.mock.timers.tick(10000);
+  var pendingButton = function () { r.draw(); return r.button("Restart now") || r.button("Restart"); };
+  assert.equal(pendingButton().disabled, true, "the redrawn row stays pending, whatever step the daemon's retraction left it on");
+  assert.equal(pendingButton().disabled, true);
   assert.equal(r.restarts(), 1);
 });
 

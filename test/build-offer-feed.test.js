@@ -118,6 +118,22 @@ test("AC4: a confirmed stale assessment is one Needs-you item for the admin, wit
   }
 });
 
+test("AC4: a viewer who is not an admin is sent no offer, in the snapshot or live", async function () {
+  var w = daemonWorld();
+  try {
+    w.poll(); w.poll();
+    await w.settle();
+    assert.equal(w.offers().length, 1);
+    var other = null;
+    w.feed.connect({ _clagenticUser: { id: "member-1" }, _clagenticAuthenticated: true }, function (ws, m) { other = m; });
+    assert.ok(other, "the member's connect is answered with a snapshot");
+    assert.deepEqual(other.items.filter(function (i) { return i.kind === "build_update_offer"; }), [], "the snapshot holds none");
+    assert.ok(w.snapshot().items.some(function (i) { return i.kind === "build_update_offer"; }), "the admin's does");
+  } finally {
+    await w.done();
+  }
+});
+
 test("AC4: the change list arriving later replaces the item in place: still one", async function () {
   var w = daemonWorld();
   try {
