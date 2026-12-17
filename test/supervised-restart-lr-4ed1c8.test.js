@@ -48,7 +48,7 @@ function supervisedCase(name, env, restart) {
       var code = await waitForExit(d.proc, 20000);
       if (sock) sock.ws.terminate();
       assert.equal(code, 120, "exit code; journal:\n" + d.journal().slice(-1500));
-      assert.match(d.journal(), /Running under a supervisor/);
+      await d.waitForJournal(/Running under a supervisor/);
       assert.doesNotMatch(d.journal(), /Spawned new daemon/, "no self-spawned replacement");
       assert.equal(d.successorPid(), null, "no replacement pid is recorded");
 
@@ -86,7 +86,7 @@ test("an unsupervised web-UI restart still brings the daemon back by itself", { 
     var code = await waitForExit(d.proc, 20000);
     sock.ws.terminate();
     assert.equal(code, 120);
-    assert.match(d.journal(), /Spawned new daemon/);
+    await d.waitForJournal(/Spawned new daemon/);
     var successor = d.successorPid();
     assert.ok(successor, "the replacement's pid is recorded");
     var answering = await waitUntil(function () { return livePid(d); }, 30000, "the self-spawned daemon");

@@ -26,6 +26,7 @@ var SETUP_CODE = "HARNESSCODE";
 var LISTEN_ATTEMPTS = 5;
 var DEFAULT_READY_MS = 20000;
 var HTTP_READY_MS = 10000; // after the listen line, HTTP must answer promptly
+var JOURNAL_WAIT_MS = 10000; // default bound on a wait for one expected journal line
 
 // Variables a supervisor sets; removed so a test run from inside a service
 // does not make the daemon under test believe it is supervised.
@@ -79,6 +80,27 @@ async function waitForRecordedPid(file, pid, ms) {
     await new Promise(function (r) { setTimeout(r, 50); });
   }
   throw new Error("the daemon did not record pid " + pid + " in " + file + " within " + ms + " ms");
+}
+
+// The journal is the child's stdout/stderr pipe, a channel separate from an IPC
+// or HTTP reply and from the "exit" event, so a line the daemon logged before
+// replying (or before exiting) can reach the journal after the test has the reply.
+// A read that asserts such a line waits for it here first: bounded, and the failure
+// names the pattern and the journal tail. `from` skips journal text before that offset.
+// Resolves to the journal text from `from`.
+async function waitForJournalLine(getJournal, pattern, o) {
+  var opts = o || {};
+  var ms = opts.ms || JOURNAL_WAIT_MS;
+  var from = opts.from || 0;
+  var end = Date.now() + ms;
+  for (;;) {
+    var text = getJournal().slice(from);
+    if (pattern.test(text)) return text;
+    if (Date.now() >= end) {
+      throw new Error("the journal had no line matching " + pattern + " within " + ms + " ms; journal tail:\n" + text.slice(-1500));
+    }
+    await new Promise(function (r) { setTimeout(r, 50); });
+  }
 }
 
 // SIGKILL the child this harness spawned and wait until it has exited.
@@ -181,6 +203,7 @@ async function bootDaemon(o) {
     proc: proc,
     sock: path.join(consoleDir, "daemon.sock"),
     journal: function () { return log.join(""); },
+    waitForJournal: function (pattern, o) { return waitForJournalLine(function () { return log.join(""); }, pattern, o); },
     // What a supervisor does after the daemon exits: start it again, same
     // home and port. The new process replaces d.proc; its output joins the journal.
     // readyMs bounds the wait for the new daemon's listen line (default 20000);
@@ -287,4 +310,4 @@ async function bootDaemon(o) {
   return d;
 }
 
-module.exports = { bootDaemon, waitForExit, signalPid, pidAlive, httpRequest, findFreePort, SETUP_CODE, SUPERVISOR_ENV, DAEMON_SCRIPT };
+module.exports = { bootDaemon, waitForJournalLine, waitForExit, signalPid, pidAlive, httpRequest, findFreePort, SETUP_CODE, SUPERVISOR_ENV, DAEMON_SCRIPT };

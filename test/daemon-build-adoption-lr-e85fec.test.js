@@ -162,7 +162,7 @@ test("a different installed build is stale, offered, and restarts nothing until 
     assert.equal(s.state, "stale");
     assert.equal(s.loadedBuildSha, shaOld);
     assert.equal(s.installedBuildSha, shaNew);
-    assert.match(d.journal(), /serving STALE code/);
+    await d.waitForJournal(/serving STALE code/);
 
     // Time passes with the offer standing: nothing restarts by itself.
     await sleep(3000);
