@@ -22,9 +22,13 @@ var fakes = require("./scheduled-input-fakes");
 var MIN = 60000;
 var SLUG = "proj";
 
-function bareFeed(dir, sessionOf) {
+var VIEWER = { userId: "owner-s", proof: { authenticated: true } };
+
+// sockets: the fake connections of the one viewer above.
+function bareFeed(dir, sessionOf, sockets) {
   var feed = activity.createActivityFeed({
-    forEachConnection: function () {},
+    forEachConnection: function (fn) { (sockets || []).forEach(function (ws) { fn(ws, VIEWER); }); },
+    viewerOf: function () { return VIEWER; },
     projectAccess: { canAccess: function () { return true; } },
     isMultiUser: function () { return true; },
     itemsFile: path.join(dir, "items.json"),
@@ -42,7 +46,8 @@ function scheduleWorld() {
   var clock = fakes.makeClock();
   var session = fakes.makeSession(3, "vendor-sched", { ownerId: "owner-s" });
   var project = fakes.makeProject("/work/proj", [session]);
-  var feed = bareFeed(dir, function (slug, record) { return records.liveSessionById(project.sm, record.sessionId); });
+  var sockets = [];
+  var feed = bareFeed(dir, function (slug, record) { return records.liveSessionById(project.sm, record.sessionId); }, sockets);
   var service = createScheduledInputService({
     dir: dir,
     getProject: function (slug) { return slug === SLUG ? project : null; },
@@ -64,7 +69,14 @@ function scheduleWorld() {
     await feed.flush();
     fakes.removeDir(dir);
   }
-  return { clock: clock, session: session, service: service, create: create, item: item, done: done, feed: feed };
+  // A connection of the viewer that records what it is sent.
+  function connect() {
+    var ws = { readyState: 1, inbox: [], send: function (data) { ws.inbox.push(JSON.parse(data)); } };
+    sockets.push(ws);
+    feed.connect(ws, function (socket, msg) { socket.send(JSON.stringify(msg)); });
+    return ws;
+  }
+  return { clock: clock, session: session, service: service, create: create, item: item, done: done, feed: feed, connect: connect };
 }
 
 var SCHEDULE_ROWS = [
@@ -114,6 +126,54 @@ var SCHEDULE_ROWS = [
       assert.equal(w.item().state, "info");
     },
   },
+  {
+    name: "a project that is removed takes its items with it and leaves the others",
+    run: async function (w) {
+      w.create({ kind: "once", at: w.clock.now() + 10 * MIN });
+      w.feed.put({ id: "task:background:other:1:t", source: "task", kind: "background", slug: "other", sessionId: 1, state: "running", title: "t" });
+      assert.equal(w.feed.list().length, 2);
+      w.feed.projectClosed(SLUG);
+      assert.deepEqual(w.feed.list().map(function (i) { return i.slug; }), ["other"]);
+    },
+  },
+  {
+    name: "an item that expires is withdrawn from a viewer who holds it with no other activity",
+    run: async function (w) {
+      var id = "task:background:proj:3:exp";
+      w.feed.put({ id: id, source: "task", kind: "background", slug: SLUG, sessionId: 3, audience: { ownerId: "owner-s" }, state: "running", title: "t", expiresAt: Date.now() + 40 });
+      var first = w.connect();
+      assert.ok(first.inbox[0].items.some(function (i) { return i.id === id; }), "held at first");
+      await new Promise(function (resolve) { setTimeout(resolve, 80); });
+      w.connect();
+      await fakes.flush();
+      var told = first.inbox.filter(function (m) { return m.type === "activity_changed" && m.removed.length; });
+      assert.equal(told.length, 1);
+      assert.deepEqual(told[0].removed, [id]);
+    },
+  },
+  {
+    name: "a message that cannot be sent leaves what the connection holds as it was",
+    run: async function (w) {
+      var id = "task:background:proj:3:held";
+      var broken = w.connect();
+      w.feed.put({ id: id, source: "task", kind: "background", slug: SLUG, sessionId: 3, audience: { ownerId: "owner-s" }, state: "running", title: "t" });
+      await fakes.flush();
+      var sent = broken.inbox.length;
+      assert.equal(broken.inbox[sent - 1].upserts[0].id, id);
+      broken.send = function () { throw new Error("socket gone"); };
+      var realError = process.stderr.write;
+      process.stderr.write = function () { return true; };
+      try {
+        w.feed.drop(id);
+        await fakes.flush();
+      } finally { process.stderr.write = realError; }
+      broken.send = function (data) { broken.inbox.push(JSON.parse(data)); };
+      w.feed.put({ id: id, source: "task", kind: "background", slug: SLUG, sessionId: 3, audience: { ownerId: "owner-s" }, state: "running", title: "t" });
+      w.feed.drop(id);
+      await fakes.flush();
+      assert.deepEqual(broken.inbox[broken.inbox.length - 1].removed, [id], "it is still held, so the withdrawal is sent");
+    },
+  },
 ];
 
 SCHEDULE_ROWS.forEach(function (row) {
@@ -121,17 +181,6 @@ SCHEDULE_ROWS.forEach(function (row) {
     var w = scheduleWorld();
     try { await row.run(w); } finally { await w.done(); }
   });
-});
-
-test("AC3 schedule: a project that is removed takes its items with it and leaves the others", async function () {
-  var w = scheduleWorld();
-  try {
-    w.create({ kind: "once", at: w.clock.now() + 10 * MIN });
-    w.feed.put({ id: "task:background:other:1:t", source: "task", kind: "background", slug: "other", sessionId: 1, state: "running", title: "t" });
-    assert.equal(w.feed.list().length, 2);
-    w.feed.projectClosed(SLUG);
-    assert.deepEqual(w.feed.list().map(function (i) { return i.slug; }), ["other"]);
-  } finally { await w.done(); }
 });
 
 // --- an external trigger file -------------------------------------------------
@@ -187,25 +236,29 @@ test("AC3 trigger: a delivered trigger file is a quiet info item in the session'
 test("AC4: through the bridge the core sends the same push, and a fault in the feed never reaches the emitter", async function () {
   var sent = [];
   var push = {
-    sendPush: function (p) { sent.push(p); },
-    sendPushToUser: function (u, p) { sent.push(p); },
+    sendPush: function (p) { sent.push({ to: "everyone", payload: p }); },
+    sendPushToUser: function (u, p) { sent.push({ to: u, payload: p }); },
   };
   var args = [
     "response_done", { slug: "proj", sessionId: 4 },
     { push: { title: "T", body: "B" }, banner: null }, { ownerId: "u1", isMultiUser: function () { return true; } },
   ];
+  // The whole push and who it went to; only the send time differs between calls.
+  function seen(rows) {
+    return rows.map(function (r) { return { to: r.to, payload: Object.assign({}, r.payload, { sentAt: 0 }) }; });
+  }
   var plain = notifyFor(push, null).notify.apply(null, args);
-  var before = sent.splice(0);
+  var before = seen(sent.splice(0));
 
   var dir = fs.mkdtempSync(path.join(os.tmpdir(), "activity-feed-bridge-"));
   var feed = bareFeed(dir);
   var viaFeed = notifyFor(push, null).notify.apply(null, args);
-  var after = sent.splice(0);
+  var after = seen(sent.splice(0));
   var held = feed.list(function (i) { return i.kind === "response"; });
   assert.equal(held.length, 1, "the feed holds the turn");
-  assert.deepEqual([viaFeed.tag, viaFeed.renotify, viaFeed.collapse, viaFeed.title],
-    [plain.tag, plain.renotify, plain.collapse, plain.title], "tag, renotify and collapse are the core's");
-  assert.deepEqual(after.map(function (p) { return [p.tag, p.type]; }), before.map(function (p) { return [p.tag, p.type]; }), "one push, as before");
+  assert.deepEqual(Object.assign({}, viaFeed, { sentAt: 0 }), Object.assign({}, plain, { sentAt: 0 }), "the core's return value is returned whole");
+  assert.equal(before.length, 1);
+  assert.deepEqual(after, before, "one push, the same payload (type, target, content, tag, collapse, renotify) to the same audience");
 
   // A feed whose every call throws: the push still goes and the emitter is not told.
   activity.uninstall(feed);

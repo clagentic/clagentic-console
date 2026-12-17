@@ -240,25 +240,25 @@ var NOTIFY_ROWS = [
   { type: "update_available", system: true, want: { source: "system", kind: "update_available", state: "waiting", needsAttention: false } },
 ];
 
-NOTIFY_ROWS.forEach(function (row) {
-  test("AC3: " + row.type + " raises its item, and its settle takes it away", async function () {
+test("AC3: each notify type raises its item, and its settle takes it away", async function () {
+  for (var row of NOTIFY_ROWS) {
     var s = session("alice");
     var where = row.system ? { slug: null, sessionId: null } : target(s, row.extra);
     raise(row.type, where, { title: "Title " + row.type, body: "Body" }, row.system ? null : "alice");
     var item = itemOf(function (i) { return i.kind === row.want.kind && (row.system || i.sessionId === String(s.localId)); });
-    assert.ok(item, "the item is raised");
-    Object.keys(row.want).forEach(function (k) { assert.equal(item[k], row.want[k], k); });
-    assert.equal(item.slug, row.system ? null : "team");
-    assert.match(item.title, /Title|Loop/);
+    assert.ok(item, row.type + ": the item is raised");
+    Object.keys(row.want).forEach(function (k) { assert.equal(item[k], row.want[k], row.type + " " + k); });
+    assert.equal(item.slug, row.system ? null : "team", row.type);
+    assert.match(item.title, /Title|Loop/, row.type);
     if (row.want.source === "prompt") {
       notifier().resolve(where, { ownerId: id("alice") });
-      assert.equal(feed.get(item.id), null, "an answered prompt is gone");
+      assert.equal(feed.get(item.id), null, row.type + ": an answered prompt is gone");
     }
     if (row.system) {
       notifier().resolve(where, {}, { type: row.type });
-      assert.equal(feed.get(item.id), null, "a resolved system notice is gone");
+      assert.equal(feed.get(item.id), null, row.type + ": a resolved system notice is gone");
     }
-  });
+  }
 });
 
 test("AC3: a direct message and a mention are items for the one person they are addressed to", async function () {
