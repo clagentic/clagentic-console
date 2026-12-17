@@ -1,0 +1,223 @@
+"use strict";
+
+// The Activity indicator and tray, over the hand-built DOM with the real modules
+// (test/helpers/tray-page.js). Each row is one behaviour of the feed's one quiet
+// surface: the count and dot, the four sections, the per-person acks, the build
+// offer, the prompts that stay the only interruption, and the shape the service
+// worker's reconcile reads.
+
+var test = require("node:test");
+var assert = require("node:assert/strict");
+var feedItems = require("./helpers/feed-items");
+var page = require("./helpers/tray-page").page;
+
+var item = feedItems.item;
+var prompt = feedItems.prompt;
+
+function offer(over) {
+  return item(Object.assign({
+    id: "system:build_update_offer:1", source: "system", kind: "build_update_offer", slug: null, sessionId: null, audience: "admins",
+    state: "waiting", needsAttention: true, actionable: [], title: "Update ready", notifyType: "build_update_offer", category: "system",
+    meta: { buildUpdate: { summary: "a build" } },
+  }, over));
+}
+
+function running(id) { return item({ id: id, state: "running", title: "Working " + id, detail: "" }); }
+function scheduled(id, dueAt) { return item({ id: id, source: "schedule", kind: "scheduled", state: "scheduled", dueAt: dueAt, title: "Due " + id }); }
+
+function headers(p) {
+  return p.trayPanel.querySelectorAll(".list-panel-group-header").map(function (h) { return h.getAttribute("data-group"); });
+}
+
+function rowOf(p, id) {
+  return p.rows(p.trayPanel).filter(function (r) { return r.getAttribute("data-activity-id") === id; })[0];
+}
+
+var ROWS = [
+  { name: "AC1: the indicator counts what needs the person and shows the red dot while any does",
+    run: async function (p) {
+      assert.equal(p.countEl.classList.contains("hidden"), true);
+      assert.equal(p.dotEl.classList.contains("hidden"), true);
+      p.snapshot([prompt("a"), prompt("b"), running("r1"), item()]);
+      assert.equal(p.countEl.textContent, "2", "only the waiting items count");
+      assert.equal(p.countEl.classList.contains("hidden"), false);
+      assert.equal(p.dotEl.classList.contains("hidden"), false);
+      assert.match(p.activityBtn.getAttribute("aria-label"), /2 items need you/);
+      p.leave("a");
+      p.leave("b");
+      assert.equal(p.dotEl.classList.contains("hidden"), true, "no dot at zero");
+    } },
+  { name: "AC1: the tray has four sections in order, each only while it has a row",
+    run: async function (p) {
+      p.snapshot([item({ id: "done-1" }), scheduled("s1", 9e12), running("r1"), prompt("a")]);
+      p.activityBtn.click();
+      assert.deepEqual(headers(p), ["needs", "running", "scheduled", "recent"]);
+      p.leave("s1");
+      p.leave("r1");
+      assert.deepEqual(headers(p), ["needs", "recent"]);
+    } },
+  { name: "AC1: the tray is a panel on a desktop and a bottom sheet at 768px and below",
+    run: async function (p) {
+      global.window.innerWidth = 1280;
+      p.snapshot([prompt("a")]);
+      assert.equal(p.trayPanel.getAttribute("data-presentation"), "panel");
+      global.window.innerWidth = 768;
+      p.arrive(item());
+      assert.equal(p.trayPanel.getAttribute("data-presentation"), "sheet");
+      global.window.innerWidth = 769;
+      p.arrive(item());
+      assert.equal(p.trayPanel.getAttribute("data-presentation"), "panel");
+    } },
+  { name: "AC2: a finished row's X sends activity_ack for that id, and an acked row stays, dimmed and without an X",
+    run: async function (p) {
+      var done = item({ id: "done-x" });
+      p.snapshot([done]);
+      p.activityBtn.click();
+      rowOf(p, "done-x").querySelector(".list-panel-row-dismiss").click();
+      assert.deepEqual(p.sent, [{ type: "activity_ack", ids: ["done-x"] }]);
+      p.arrive(Object.assign({}, done, { acked: true, updatedAt: done.updatedAt + 1 }));
+      var row = rowOf(p, "done-x");
+      assert.equal(row.getAttribute("data-acked"), "true");
+      assert.equal(row.querySelector(".list-panel-row-dismiss"), null);
+    } },
+  { name: "AC2: Clear recent sends activity_ack_all for the recent section, and only while something is clearable",
+    run: async function (p) {
+      p.snapshot([item({ id: "d1", acked: true })]);
+      p.activityBtn.click();
+      p.trayPanel.querySelector(".list-panel-group-action").click();
+      assert.deepEqual(p.sent, [], "nothing to clear: nothing sent");
+      p.arrive(item({ id: "d2" }));
+      p.trayPanel.querySelector(".list-panel-group-action").click();
+      assert.deepEqual(p.sent, [{ type: "activity_ack_all", section: "recent" }]);
+    } },
+  { name: "AC2: an item acked on another device is dimmed here when the feed says so",
+    run: async function (p) {
+      var done = item({ id: "other-dev" });
+      p.snapshot([done]);
+      p.arrive(Object.assign({}, done, { acked: true, updatedAt: done.updatedAt + 1 }));
+      p.activityBtn.click();
+      assert.equal(rowOf(p, "other-dev").getAttribute("data-acked"), "true");
+    } },
+  { name: "AC3: nothing but a prompt draws a card in the overlay stack",
+    run: async function (p) {
+      p.snapshot([]);
+      [item(), running("r1"), scheduled("s1", 9e12), offer()].forEach(function (i) { p.arrive(i); });
+      assert.equal(p.stack.querySelectorAll(".overlay").length, 0, "the quiet items raise nothing");
+      p.arrive(prompt("a", { slug: "proj-b" }));
+      assert.equal(p.stack.querySelectorAll(".notif-banner").length, 1, "the prompt interrupts");
+    } },
+  { name: "AC3: a prompt of the session on screen is answered in the tray, and another session's prompt only opens",
+    run: async function (p) {
+      p.snapshot([
+        prompt("mine", { slug: "proj-a", sessionId: "1" }),
+        prompt("theirs", { slug: "proj-b", sessionId: "7" }),
+      ]);
+      p.activityBtn.click();
+      var mine = rowOf(p, "mine");
+      var theirs = rowOf(p, "theirs");
+      assert.ok(mine.querySelector(".notif-banner-actions"), "own session: the answers");
+      assert.equal(theirs.querySelector(".notif-banner-actions"), null, "another session: none");
+      assert.ok(theirs.querySelector(".activity-row-action"), "Open is there");
+    } },
+  { name: "AC4: the build offer is a Needs-you row with Restart and Decline; Decline sends the decline",
+    run: async function (p) {
+      p.snapshot([offer()]);
+      assert.equal(p.countEl.textContent, "1");
+      p.activityBtn.click();
+      var row = rowOf(p, "system:build_update_offer:1");
+      var labels = row.querySelectorAll(".activity-row-action").map(function (b) { return b.textContent; });
+      assert.deepEqual(labels, ["Restart", "Decline"]);
+      row.querySelectorAll(".activity-row-action")[1].click();
+      assert.deepEqual(p.sent, [{ type: "build_update_decline" }]);
+    } },
+  { name: "AC4: Restart asks the daemon to restart, and the row leaves with the offer when the server withdraws it",
+    run: async function (p) {
+      p.snapshot([offer()]);
+      p.activityBtn.click();
+      rowOf(p, "system:build_update_offer:1").querySelectorAll(".activity-row-action")[0].click();
+      assert.equal(p.sent.length, 1);
+      assert.equal(p.sent[0].type, "restart_for_build_update");
+      p.leave("system:build_update_offer:1");
+      assert.equal(rowOf(p, "system:build_update_offer:1"), undefined);
+      assert.equal(p.countEl.textContent, "0");
+    } },
+  { name: "AC4: after a reload the offer is whatever the snapshot says: gone once declined",
+    run: async function (p) {
+      p.snapshot([offer()]);
+      p.snapshot([]);
+      p.activityBtn.click();
+      assert.equal(p.rows(p.trayPanel).length, 0);
+    } },
+  { name: "AC5: no bell, and a diagnostic of any severity draws no toast",
+    run: async function (p) {
+      assert.equal(global.document.getElementById("notif-center-btn"), null);
+      ["info", "warning", "error"].forEach(function (severity, i) {
+        p.diagnostics.addDiagnostic({ type: "diagnostic", severity: severity, source: "sev" + i, message: "m" + i });
+      });
+      assert.equal(p.stack.querySelectorAll(".overlay").length, 0);
+      assert.equal(global.document.getElementById("diagnostics-panel-badge").textContent, "3", "the log still counts");
+    } },
+  { name: "AC6: a reclaim notice the feed lists is a Recent row here, with its own X",
+    run: async function (p) {
+      p.snapshot([item({ id: "reclaim:1", source: "task", kind: "reclaim", title: "Session restarted", notifyType: null, category: "system" })]);
+      p.activityBtn.click();
+      var row = rowOf(p, "reclaim:1");
+      assert.ok(row);
+      assert.ok(row.querySelector(".list-panel-row-dismiss"));
+    } },
+  { name: "AC7: the feed gives the service worker its reconcile list: a prompt entry and a reminder entry per waiting prompt",
+    run: async function (p) {
+      var entries = p.feed.reconcileEntriesOf([prompt("a", { slug: "p", sessionId: "3" }), item(), running("r1")], function (i) { return i.slug + ":" + i.sessionId; });
+      assert.deepEqual(entries, [
+        { key: null, slug: "p", sessionId: "3", meta: { requestId: "r-a" } },
+        { key: null, meta: { reminderKey: "p:3" } },
+      ]);
+    } },
+  { name: "AC8: a resolved prompt leaves the tray and the count with the removal",
+    run: async function (p) {
+      p.snapshot([prompt("a")]);
+      p.leave("a");
+      assert.equal(p.countEl.textContent, "0");
+      p.activityBtn.click();
+      assert.equal(p.rows(p.trayPanel).length, 0);
+    } },
+  { name: "a sign-in row is a Needs-you row with an X that clears it for this person",
+    run: async function (p) {
+      var sign = item({ id: "system:auth:1", source: "system", kind: "auth_required", state: "waiting", needsAttention: true,
+        notifyType: "auth_required", category: "system", meta: { vendor: "claude" }, title: "Not logged in" });
+      p.snapshot([sign]);
+      assert.equal(p.countEl.textContent, "1");
+      p.activityBtn.click();
+      rowOf(p, "system:auth:1").querySelector(".list-panel-row-dismiss").click();
+      assert.deepEqual(p.sent, [{ type: "activity_ack", ids: ["system:auth:1"] }]);
+      p.arrive(Object.assign({}, sign, { acked: true, updatedAt: sign.updatedAt + 1 }));
+      assert.equal(p.countEl.textContent, "0", "acked, it no longer needs this person");
+    } },
+];
+
+ROWS.forEach(function (row) {
+  test(row.name, async function (t) {
+    var p = await page(t);
+    await row.run(p);
+  });
+});
+
+test("the store's selectors: sections, count and clearable ids read the same list", async function (t) {
+  var p = await page(t);
+  var list = [prompt("a"), prompt("b", { acked: true }), running("r"), scheduled("s2", 200), scheduled("s1", 100), item({ id: "n1" }), item({ id: "c1", acked: true })];
+  var s = p.feed.sectionsOf(list);
+  assert.deepEqual(s.needs.map(function (i) { return i.id; }), ["a"], "an acked prompt is in no section");
+  assert.deepEqual(s.scheduled.map(function (i) { return i.id; }), ["s1", "s2"], "soonest first");
+  assert.deepEqual(s.recent.map(function (i) { return i.id; }), ["n1", "c1"], "the uncleared first");
+  assert.equal(p.feed.needsCount(list), 1);
+  assert.deepEqual(p.feed.clearableRecentIds(list), ["n1"]);
+});
+
+test("the module is in the page's client files and under the size ceiling", function () {
+  var fs = require("fs");
+  var path = require("path");
+  ["activity-tray.js", "activity-rows.js", "activity-indicator.js", "activity-item.js", "activity-feed-store.js", "build-offer.js", "login-command.js"].forEach(function (name) {
+    var text = fs.readFileSync(path.join(__dirname, "..", "lib", "public", "modules", name), "utf8");
+    assert.ok(text.split("\n").length < 500, name + " stays under 500 lines");
+  });
+});

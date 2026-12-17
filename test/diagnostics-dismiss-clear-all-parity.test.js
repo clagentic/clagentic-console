@@ -21,7 +21,7 @@ var DIAGNOSTICS_JS = fs.readFileSync(
 test("diagnostics.js: each entry gets a stable id at creation", () => {
   var idx = DIAGNOSTICS_JS.indexOf("export function addDiagnostic");
   assert.ok(idx !== -1, "expected addDiagnostic to be exported");
-  var block = DIAGNOSTICS_JS.slice(idx, idx + 700);
+  var block = DIAGNOSTICS_JS.slice(idx, idx + 1400);
 
   assert.match(
     block,
@@ -53,7 +53,7 @@ test("diagnostics.js: _updateBadge still hides the badge at zero count (reused u
 test("diagnostics.js: addDiagnostic dedup logic is untouched (still consults _isDuplicateDiagnostic and returns early)", () => {
   var idx = DIAGNOSTICS_JS.indexOf("export function addDiagnostic");
   assert.ok(idx !== -1, "expected addDiagnostic to be exported");
-  var block = DIAGNOSTICS_JS.slice(idx, idx + 400);
+  var block = DIAGNOSTICS_JS.slice(idx, idx + 1000);
 
   assert.match(block, /_isDuplicateDiagnostic\s*\(/, "addDiagnostic must still consult the dedup check (lr-e901 contract)");
   assert.match(block, /return;/, "addDiagnostic must still bail out early on a duplicate");

@@ -78,8 +78,10 @@ var ORIGINAL_CASE_LABELS = [
   "loop_pending_messages", "loop_message_error", "ralph_phase",
   "ralph_crafting_started", "ralph_files_status",
   "loop_registry_files_content", "ralph_files_content",
-  "loop_registry_error", "notifications_state", "notification_created",
-  "notification_dismissed", "notification_dismissed_all", "daemon_config_changed",
+  // notifications_state, notification_created, notification_dismissed and
+  // notification_dismissed_all were retired with the in-app notification store:
+  // the activity feed's two messages below carry what they did.
+  "loop_registry_error", "daemon_config_changed",
   "lite_project_status", "lite_enroll_result", "lite_unenroll_result",
   // lr-93e3c8: genuinely new message types (not pre-refactor labels) --
   // these were declared in ws-schema.js with app-messages.js as handler but

@@ -47,10 +47,10 @@ var OVERLAY_CSS = fs.readFileSync(
 // Defect 2 — doubling / dedup
 // ---------------------------------------------------------------------------
 
-test("diagnostics.js: addDiagnostic checks for a duplicate before pushing/toasting", () => {
+test("diagnostics.js: addDiagnostic checks for a duplicate before recording an entry", () => {
   var idx = DIAGNOSTICS_JS.indexOf("export function addDiagnostic");
   assert.ok(idx !== -1, "expected addDiagnostic to be exported");
-  var block = DIAGNOSTICS_JS.slice(idx, idx + 400);
+  var block = DIAGNOSTICS_JS.slice(idx, idx + 1000);
 
   assert.match(
     block,
@@ -113,16 +113,9 @@ test("diagnostics.css: the toast content rules carry no position of their own", 
     "individual toasts must not be positioned by diagnostics.css anymore -- positioning comes from the shared stack so multiple concurrent toasts stack instead of overlapping at the same fixed spot");
 });
 
-test("diagnostics.js: toasts are drawn through the shared overlay, not appended to document.body", () => {
-  var idx = DIAGNOSTICS_JS.indexOf("function _showDiagnosticToast");
-  assert.ok(idx !== -1, "expected _showDiagnosticToast to exist");
-  var block = DIAGNOSTICS_JS.slice(idx, idx + 2500);
-
-  assert.match(
-    block,
-    /showOverlay\(\{[^}]*kind:\s*"toast"/,
-    "_showDiagnosticToast must draw through the shared stacking overlay, not document.body directly (lr-e901 placement/stacking defect)"
-  );
+test("diagnostics.js: a diagnostic draws no card of its own, in the stack or on document.body (AC5)", () => {
+  assert.doesNotMatch(DIAGNOSTICS_JS, /showOverlay|appendChild\(\s*document\.body|_showDiagnosticToast/,
+    "the Diagnostics panel is a passive log: no pop-up, whatever the severity");
 });
 
 test("overlay.css: the phone keeps the top-anchor behavior on the stack (lr-2fdd intact)", () => {

@@ -105,7 +105,7 @@ function clear() {
 
 // --- AC1 -------------------------------------------------------------------
 
-test("AC1: the snapshot follows notifications_state and holds only what the viewer may see", async function () {
+test("AC1: the snapshot replaces notifications_state on connect and holds only what the viewer may see", async function () {
   var mine = session("alice", { sessionVisibility: "private" });
   var theirs = session("bob");
   openPrompt(mine, "r-ac1-mine");
@@ -117,8 +117,10 @@ test("AC1: the snapshot follows notifications_state and holds only what the view
   for (var key of ["alice", "bob", "carol"]) views[key] = await connect("team", key);
 
   var order = views.alice.inbox.map(function (m) { return m.type; });
-  assert.ok(order.indexOf("notifications_state") !== -1 && order.indexOf("notifications_state") < order.indexOf("activity_snapshot"),
-    "the snapshot is sent after notifications_state");
+  assert.ok(order.indexOf("activity_snapshot") !== -1, "the feed's snapshot is sent on connect");
+  assert.equal(order.indexOf("notifications_state"), -1, "and no notification list is, on any connection");
+  assert.ok(order.indexOf("notification_prefs") < order.indexOf("activity_snapshot"), "the preferences come first: the page decides on a banner from them");
+  assert.equal(typeof views.alice.snapshot.at, "number", "the snapshot says when it was taken");
 
   function seen(key) {
     return views[key].snapshot.items.map(function (i) { return i.requestId || i.kind; });
@@ -344,7 +346,7 @@ test("AC3: the end of a turn is a Recent item, quiet when nobody started it", as
 
 // --- AC6 -------------------------------------------------------------------
 
-test("AC6: the restart notice reaches each person who may see it once, and each ack is their own", async function () {
+test("AC6: the restart notice reaches each person who may see the session, and each ack is their own", async function () {
   var s = session(null);
   s.hidden = true;
   s.cliSessionId = "cli-ac6-restart";
@@ -353,16 +355,16 @@ test("AC6: the restart notice reaches each person who may see it once, and each 
   s.pendingAutoResumeAgents = ["Watcher"];
   require("../lib/session-reclaim").surfaceRestartReclaims({ sm: SM, slug: "team" });
 
-  var isNotice = function (m) { return m.type === "diagnostic" && m.source === "daemon-restart" && /Watcher/.test(m.message); };
-  var carol = await connect("team", "carol");
-  assert.equal(carol.inbox.filter(isNotice).length, 1, "the first to connect is told");
-  var dave = await connect("team", "dave");
-  assert.equal(dave.inbox.filter(isNotice).length, 1, "the second is still told");
-  var carolAgain = await connect("team", "carol");
-  assert.equal(carolAgain.inbox.filter(isNotice).length, 0, "a person is told once");
-
+  var isNotice = function (m) { return m.type === "diagnostic" && m.source === "daemon-restart"; };
   var restartItem = function (c) { return heldBy(c, function (i) { return i.kind === "restart" && i.sessionId === String(s.localId); })[0]; };
-  assert.ok(restartItem(carol) && restartItem(dave), "both hold the item");
+  var carol = await connect("team", "carol");
+  assert.ok(restartItem(carol), "the first to connect holds it");
+  assert.match(restartItem(carol).detail, /Watcher/);
+  var dave = await connect("team", "dave");
+  assert.ok(restartItem(dave), "the second holds it too");
+  var carolAgain = await connect("team", "carol");
+  assert.ok(restartItem(carolAgain), "a reconnect holds it again until the person clears it");
+  [carol, dave, carolAgain].forEach(function (c) { assert.equal(c.inbox.filter(isNotice).length, 0, "no diagnostic carries it"); });
   clear(carol, dave);
   carol.send({ type: "activity_ack", ids: [restartItem(carol).id] });
   await carol.waitFor(function (m) { return m.type === "activity_changed"; });

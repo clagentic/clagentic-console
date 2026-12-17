@@ -810,17 +810,17 @@ On connect, session switch and every history page, the server sends the authorit
 
 `test/prompt-invariants-random-01.test.js` to `-10` generate interleavings of every event above (one slice of the seeds per file), for every kind, across several clients and daemon restarts, and check the lifecycle invariants after each step; `test/prompt-invariants.test.js` holds the named regression scenarios. `test/prompt-kind-roundtrip.test.js` checks, for generated requests (question sets with shared labels and shared question text; schemas of every field type, required or optional, with fitting and unfitting defaults; URL requests) and generated answers of every kind, that what the operator chose on the card survives answering, settling, JSON serialization, replay and rendering unchanged; a new kind fails it until it supplies its own round-trip spec. `CLAGENTIC_CONSOLE_PROMPT_HARNESS_LIB` points its wire-level checks at another checkout's `lib/`; `npm run test:prompt-history` runs its named regression scenarios against the commits before and after each past fix, and fails unless each fails before its fix and passes after it and on the checkout.
 
-`project-notifications.js` formats the alarm and may also fire push.
+The notify core (`lib/notify/`) fires the push, and mirrors the prompt into the activity feed (`lib/activity-feed/notify-bridge.js`), where the page draws its banner and its Needs-you row.
 
 ### Reminders for unanswered prompts
 
-An unanswered prompt is bounded only by the expiry (see "Expiry of unanswered prompts"), 30 minutes by default and off when set to 0, so a prompt nobody sees (the session's own, or a background agent's) can pin its session until then. `lib/prompt-reminders.js` closes the gap before that: it repeats a notification at growing intervals until the prompt is answered or cancelled. It adds no channel; a reminder is a notification of type `permission_reminder` made by `project-notifications.js` (the in-app banner and the notifications panel) and a push of the same type.
+An unanswered prompt is bounded only by the expiry (see "Expiry of unanswered prompts"), 30 minutes by default and off when set to 0, so a prompt nobody sees (the session's own, or a background agent's) can pin its session until then. `lib/prompt-reminders.js` closes the gap before that: it repeats a notification at growing intervals until the prompt is answered or cancelled. It adds no channel; a reminder is a push of type `permission_reminder`; the page shows no reminder of its own, the prompt's banner and Needs-you row stand until it is answered.
 
 **Derived, not timed.** Nothing is scheduled per prompt. A sweep (every 30 seconds, a constant) walks every project's sessions and reads their pending prompts from the prompt registry (`pendingInfo()`: request id, kind, tool, owning agent, opening time). The schedule is a function of the oldest pending prompt's age: the configured steps (5, 15 and 30 minutes by default), then one more every `repeatMinutes` (60). A session keeps how many reminders it has already sent; the next one is due when the age earns more. When the oldest prompt is answered and a newer one remains, the count follows the newer prompt's own age.
 
-**One live reminder per session.** Each reminder replaces the last one (the notification module dismisses the old and creates the new together), carries the count and the oldest age (`3 prompts waiting, oldest 47 min`) and names the waiting agents and tools. A prompt that settles (an answer, a cancel, a turn end, a session end) reaches the sweep through the notification module's reconcile hook at once, not at the next tick: the reminder is cleared when nothing is left and recounted, without a new push, when something is. The push carries the tag `prompt-reminder-<project>:<session>`, so a device replaces it too.
+**One live reminder per session.** Each reminder replaces the last one (the push replaces the old by its tag), carries the count and the oldest age (`3 prompts waiting, oldest 47 min`) and names the waiting agents and tools. A prompt that settles (an answer, a cancel, a turn end, a session end) reaches the sweep through the feed's prompt-state hook (`onPromptStateChanged`) at once, not at the next tick: the reminder is cleared when nothing is left and recounted, without a new push, when something is. The push carries the tag `prompt-reminder-<project>:<session>`, so a device replaces it too.
 
-**Restart.** The registry ends every prompt at shutdown, so no pending prompt, and no reminder, exists across a restart; reminder notifications are not restored from `notifications.json`, like the prompt notifications they accompany. A prompt that is pending again afterwards (the agent asked once more) is reminded on its own schedule from its own opening time. The sweep only reads: it never opens or settles a prompt, and the idle reaper does not consult it.
+**Restart.** The registry ends every prompt at shutdown, so no pending prompt, and no reminder, exists across a restart; reminders are not restored, like the prompts they accompany. A prompt that is pending again afterwards (the agent asked once more) is reminded on its own schedule from its own opening time. The sweep only reads: it never opens or settles a prompt, and the idle reaper does not consult it.
 
 **Configuration.** `daemon.json` `promptReminders` (read on every sweep): `{ "enabled": true, "scheduleMinutes": [5, 15, 30], "repeatMinutes": 60 }`. The only numeric keys are the two intervals, and each must be at least one minute; anything malformed or smaller falls back to the default, with one warning naming the key. An admin sets it from Server Settings or `settings set promptReminders` (registry key `promptReminders`, validated by `pickSettingChange` in `lib/prompt-reminders.js`, which refuses what the sweep would otherwise replace with its default; a value equal to the default removes the key). The sweep tick is not configurable, and a `tickSeconds` key left in the file is ignored. A single session is switched off from its context menu (`set_session_prompt_reminders`, persisted in the session meta as `promptRemindersOff`; switching it off clears a live reminder).
 
@@ -854,7 +854,7 @@ An admin sets it in Settings, Security ("Expire unanswered prompts after (minute
 - **Item.** `{id, source, kind, slug, sessionId, requestId, audience, state, needsAttention, actionable, title, detail, dueAt, createdAt, updatedAt, expiresAt, acked}`. `source` is `prompt`, `task`, `schedule`, `trigger`, `turn`, `message` or `system`; `state` is `waiting`, `running`, `scheduled`, `done`, `failed` or `info`. Only a prompt, a sign-in need and the build-update offer set `needsAttention`. The id is deterministic (source, kind, project slug, session, and for a prompt its request id), so one event raised twice is one item: a prompt is `prompt:permission:<slug>:<session>:<request>`, a task `task:background:<slug>:<session>:<task>`, a schedule `schedule:scheduled_input:<slug>::<record>`.
 - **Producers.** The notification core's `notify()` and `resolve()` are mirrored through `notify-bridge.js` (prompts, a finished turn, a loop end, a direct message, a mention, a sign-in need, the build offer, an available update): the core runs first and unchanged, so push tags, collapse, renotify and audiences are what they were. Direct hooks raise the rest: the task panel, the scheduled-input service, `session-input.js` for a trigger file, the message processor for the end of an automated turn, and `session-reclaim.js` for a reclaimed session and the restart notice. A hook never throws into its host.
 - **Audience.** Asked at send time for each viewer and item (`audience.js`): the viewer may use the project (`project-access.js`), then the push audience rule (`push-audience.js`: an owned session's items go to its owner, an ownerless one to the admins, a single-user install to its one person). A session's owner is read again at send time, so a change of owner or a revoked project reaches the item without anyone updating it.
-- **Wire.** `activity_snapshot` follows `notifications_state` on connect; `activity_changed {upserts, removed}` is coalesced per tick, one message per viewer, and never names an id the viewer does not hold or may not see. `activity_ack {ids}` (at most 50) and `activity_ack_all {section: "recent"}` ack for the user on every device.
+- **Wire.** `activity_snapshot` (with the server's time `at`) is sent on connect, after the notification preferences; `activity_changed {upserts, removed}` is coalesced per tick, one message per viewer, and never names an id the viewer does not hold or may not see. `activity_ack {ids}` (at most 50) and `activity_ack_all {section: "recent"}` ack for the user on every device.
 - **Stores.** `~/.clagentic/console/activity-feed.json` holds only what has finished and is not about live state (at most 200 items, 30 days); live items are rebuilt from the thing that holds them. `~/.clagentic/console/activity-acks.json` holds each user's acks (30 days), keyed by user id, `_default` for a daemon without accounts.
 - **Reclaim and restart notices.** The idle-reap and memory-shed notice goes only to the viewers who may see the session. The restart notice is told once to each person who may see the session.
 
@@ -1421,42 +1421,23 @@ detector:**
    The offer is a system notification (`build_update_offer`, registered in
    `lib/notify/types.js`; raised by `lib/build-update-notify.js`). The core
    collapses every emit of it (the standing reconcile, a repeat) into one
-   banner and one push, and `resolve()` closes it on the phone and in every
-   open page when the build is adopted or the operator declines it. The page
-   builds the Diagnostics-panel entry with the restart button from the
-   notification (`applyBuildOffer` in `lib/public/modules/diagnostics.js`) and,
-   while a tab is open, shows it as a pop-up carrying the restart action, when
-   the offer arrives and when the page connects while it stands. The pop-up
-   shows once per build pair: the same notification again (a reconnect's state)
-   changes nothing, a refresh of the offer replaces a pop-up still on screen
-   but never brings back one the operator closed, and a user who muted the
-   banner surface for the system category gets the entry and no pop-up (the
-   server sends the preferences before the state so the page knows). A tap on
-   the banner or the push opens the panel through the shared router
-   (`registerPlace` in `lib/public/modules/notify-client.js`), and does not
-   decline it. Closing the banner, dismissing the entry or "Not now" declines
-   it: the notification is dismissed, the core closes it
-   everywhere, and the standing offer stays quiet for the cooldown (default one
-   hour, `CLAGENTIC_CONSOLE_BUILD_NOTICE_COOLDOWN_MS`) unless a different
-   build is installed. Closing only the pop-up, or clearing all notifications,
-   declines nothing: the type is registered `survivesClearAll`, so
-   `dismissAll` in `lib/project-notifications.js` leaves it held and neither
-   resolves it nor reports it to the daemon; `notification_dismissed_all`
-   carries `kept` (the ids left standing), computed per viewer so a
-   non-admin is never told an admin-only id. The diagnostics panel's clear-all
-   keeps the offer entry and its pop-up the same way. A pop-up closed with its
-   X is remembered by build pair in the browser's storage, so a reload or a
-   reconnect (the daemon re-sends the standing offer on every connect) does not
-   bring it back; a different build pair pops up. A refresh of the offer
-   reaches the page as a `notification_dismissed` marked `replaced: true`
-   followed by the new notification: the page keeps the pop-up on screen and
-   swaps it, and only a dismissal without `replaced` (a resolve or decline)
-   withdraws the offer. Push is unchanged: the offer's push
-   follows the user's system push preference. The banner does not survive a daemon restart (the type
-   is `ephemeral`). The restart confirmation (`confirm_build_update_restart`)
-   is a diagnostic answering the operator's own click, not a notification: it
-   carries the one-use token and session titles, which must reach the
-   requester alone.
+   push, and `resolve()` closes it on the phone when the build is adopted or
+   the operator declines it. The notify bridge mirrors it into the activity
+   feed as one Needs-you item for the admins (`lib/activity-feed/`), so it is
+   a row of the Activity tray on every device (`lib/public/modules/build-offer.js`
+   draws its Restart and Decline). It never pops up. A refresh of the offer
+   (the change list arriving) replaces the item in place. Decline is its own
+   message, `build_update_decline` (admin only): the daemon withdraws the
+   item for every admin and the standing offer stays quiet for the cooldown
+   (default one hour, `CLAGENTIC_CONSOLE_BUILD_NOTICE_COOLDOWN_MS`) unless a
+   different build is installed; a reload or another device sees what the
+   snapshot holds, so the offer stays gone with no browser-side memory. Push
+   is unchanged: the offer's push follows the user's system push preference.
+   The item does not survive a daemon restart (the type is `ephemeral`). The
+   restart confirmation (`confirm_build_update_restart`) is a diagnostic
+   answering the operator's own click, not a feed item: it carries the
+   one-use token and session titles, which must reach the requester alone,
+   and the page holds it as the offer row's confirm step.
 4. **A restart takes two operator clicks** (`lib/build-update-restart.js`,
    `restart_for_build_update` in `lib/project-sessions-daemon.js`, admin only). The
    first click sends `restart_for_build_update` with no token and gets back an

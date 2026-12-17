@@ -31,7 +31,7 @@ var ROUTES = [
   { url: "/style.css", root: "lib/public", ct: /text\/css/ },
   { url: "/css/base.css", root: "lib/public subdirectory", ct: /text\/css/ },
   { url: "/modules/theme.js", root: "lib/public/modules", ct: /javascript/ },
-  { url: "/modules/diagnostics.js", root: "lib/public/modules: restart-to-update offer", ct: /javascript/, body: /applyBuildOffer/ },
+  { url: "/modules/build-offer.js", root: "lib/public/modules: restart-to-update offer", ct: /javascript/, body: /buildOfferNodes/ },
   { url: "/modules/prompt-kinds/own-key.js", root: "lib/public/modules subdirectory", ct: /javascript/ },
   { url: "/emoji-data.json", root: "lib/public (json)", ct: /json/ },
   { url: "/icon-192.png", root: "lib/public (image)", ct: /image\/png/ },

@@ -39,47 +39,46 @@ async function browser(t) {
   storeMod.store.set({ currentSlug: "proj-a", activeSessionId: 1 });
   var wsRef = await import(dom.moduleUrl("ws-ref.js"));
   wsRef.setWs({ readyState: 1, send: function () {} });
-  var n = ++instance;
-  var notif = await import(dom.moduleUrl("app-notifications.js") + "?overlay=" + n);
+  var notif = await import(dom.moduleUrl("app-notifications.js"));
+  var feedStore = await import(dom.moduleUrl("activity-feed-store.js"));
+  feedStore.handleActivitySnapshot({ at: 1, items: [] });
   notif.initAppNotifications();
   return {
     notif: notif,
-    diagnostics: await import(dom.moduleUrl("diagnostics.js") + "?overlay=" + n),
+    feed: feedStore,
+    // An item arriving in the feed: a prompt's banner is drawn from it.
+    arrive: function (item) { feedStore.handleActivityChanged({ upserts: [item], removed: [] }); },
+    leave: function (id) { feedStore.handleActivityChanged({ upserts: [], removed: [id] }); },
+    diagnostics: await import(dom.moduleUrl("diagnostics.js")),
     utils: await import(dom.moduleUrl("utils.js")),
     guard: await import(dom.moduleUrl("build-guard.js")),
     stack: function () { return global.document.body.querySelector(".overlay-stack"); },
   };
 }
 
-function banner(id, over) {
-  return {
-    type: "notification_created", unreadCount: 1,
-    notification: Object.assign({
-      id: id, type: "permission_request", category: "approval", title: "Run Bash", body: "", persistent: true,
-      slug: "proj-b", sessionId: 102, meta: { requestId: "r-" + id, kind: "permission", toolName: "Bash", toolInput: { command: "ls" } },
-    }, over),
-  };
+// A prompt as the activity feed sends it (lib/activity-feed/item.js toWire).
+function prompt(id, over) {
+  return Object.assign({
+    id: id, source: "prompt", kind: "permission", slug: "proj-b", sessionId: "102", requestId: "r-" + id, audience: "owner",
+    state: "waiting", needsAttention: true, actionable: ["open"], title: "Run Bash", detail: "", dueAt: null,
+    createdAt: 1, updatedAt: 1, expiresAt: null, notifyType: "permission_request", category: "approval",
+    meta: { requestId: "r-" + id, kind: "permission", toolName: "Bash", toolInput: { command: "ls" } }, acked: false,
+  }, over);
 }
 
 // Every surface in scope, raised through its own module. `find` locates its card.
 var SURFACES = [
   { name: "plain toast", dismissible: false, find: ".overlay-toast",
     raise: function (b) { b.utils.showToast("Saved", "error", "detail line"); } },
-  { name: "diagnostic toast", dismissible: true, find: ".toast-diagnostic",
-    raise: function (b) { b.diagnostics.addDiagnostic({ type: "diagnostic", severity: "warning", source: "preflight", message: "m" }); } },
-  { name: "build-update offer", dismissible: true, find: ".toast-diagnostic",
-    raise: function (b) {
-      b.diagnostics.addDiagnostic({
-        type: "diagnostic", severity: "warning", source: "build-update", message: "A newer build is installed.",
-        actionable: { label: "Restart to apply update", action: "restart_for_build_update" },
-      });
-    } },
   { name: "notification banner", dismissible: true, find: '.notif-banner[data-notif-id="b1"]',
-    raise: function (b) { b.notif.handleNotificationCreated(banner("b1")); } },
-  { name: "update-available banner", dismissible: true, find: '.notif-banner[data-notif-id="u1"]',
-    raise: function (b) { b.notif.handleNotificationCreated(banner("u1", { type: "update_available", persistent: true, meta: { version: "9.9.9" } })); } },
+    raise: function (b) { b.arrive(prompt("b1")); } },
   { name: "auth-required banner", dismissible: true, find: "[data-auth-banner]",
-    raise: function (b) { b.notif.showAuthRequiredBanner({ id: "a1", vendor: "v", loginCommand: "login" }); } },
+    raise: function (b) {
+      b.arrive(prompt("a1", {
+        source: "system", kind: "auth_required", notifyType: "auth_required", category: "system", slug: "proj-b", sessionId: "7",
+        title: "Claude is not logged in", meta: { vendor: "claude", loginCommand: "claude auth login" },
+      }));
+    } },
   { name: "reload banner, service-worker update", dismissible: true, find: ".sw-update-banner",
     raise: function (b) { b.guard.showReloadBanner(global.document, function () {}, { text: "New version available", dismissible: true }); } },
   { name: "reload banner, build guard", dismissible: false, find: ".sw-update-banner",
@@ -94,18 +93,18 @@ function escapeKey(card) {
 // Stacking: one column, so no two cards share a spot
 // ---------------------------------------------------------------------------
 
-test("a diagnostic toast, a banner, a plain toast and the reload banner share one in-flow column at each width", async function (t) {
+test("a banner, a plain toast and the reload banner share one in-flow column at each width", async function (t) {
   for (var w = 0; w < WIDTHS.length; w++) {
     var width = WIDTHS[w];
     var at = "at " + width + "px";
     t.mock.timers.reset(); // each row is a fresh browser
     var b = await browser(t);
-    ["diagnostic toast", "notification banner", "plain toast", "reload banner, build guard"].forEach(function (name) {
+    ["notification banner", "plain toast", "reload banner, build guard"].forEach(function (name) {
       SURFACES.filter(function (s) { return s.name === name; })[0].raise(b);
     });
 
     var cards = b.stack().children;
-    assert.equal(cards.length, 4, "all four are children of the one stack " + at);
+    assert.equal(cards.length, 3, "all three are children of the one stack " + at);
     cards.forEach(function (card) {
       assert.ok(card.classList.contains("overlay"), "each is the shared card " + at);
       assert.deepEqual(Object.keys(card.style), [], "no card places itself with an inline style " + at);
@@ -161,13 +160,13 @@ test("stack cap: the newest cards stay, the oldest non-prompt card goes first, a
     for (var k = row.cap + 2 - row.cap + 1; k <= row.cap + 2; k++) newest.push("t" + k);
     assert.deepEqual(sources(), newest, row.name + ": only the newest " + row.cap + " remain, the oldest went first");
 
-    b.notif.handleNotificationCreated(banner("p1"));
+    b.arrive(prompt("p1"));
     assert.equal(shown().length, row.cap, row.name + ": a prompt takes a place within the cap");
     assert.ok(sources().indexOf("p1") !== -1, row.name + ": the prompt is shown");
     assert.ok(sources().indexOf(newest[0]) === -1 || row.cap === 1, row.name + ": the oldest non-prompt card made room");
 
     // More prompts than the cap: none is dropped for room, and a plain card then has none.
-    for (var p = 2; p <= row.cap + 1; p++) b.notif.handleNotificationCreated(banner("p" + p));
+    for (var p = 2; p <= row.cap + 1; p++) b.arrive(prompt("p" + p));
     plain(99);
     var ids = sources();
     for (p = 1; p <= row.cap + 1; p++) assert.ok(ids.indexOf("p" + p) !== -1, row.name + ": prompt p" + p + " stays");
@@ -333,59 +332,33 @@ test("showToast keeps its signature and its timeout per level", async function (
   }
 });
 
-test("a diagnostic toast keeps its 6 s window, and one with an action or a persistent state stays", async function (t) {
+test("a diagnostic draws no card at any severity, so nothing of it is in the stack (AC5)", async function (t) {
   var b = await browser(t);
-  b.diagnostics.addDiagnostic({ type: "diagnostic", severity: "error", source: "plain", message: "m" });
+  ["info", "warning", "error"].forEach(function (severity) {
+    b.diagnostics.addDiagnostic({ type: "diagnostic", severity: severity, source: "sev-" + severity, message: "m" });
+  });
   b.diagnostics.addDiagnostic({ type: "diagnostic", severity: "error", source: "persistent", message: "m", persistent: true });
   b.diagnostics.addDiagnostic({
     type: "diagnostic", severity: "warning", source: "build-update", message: "m",
     actionable: { label: "Restart to apply update", action: "restart_for_build_update" },
   });
-  var cardOf = function (source) { return b.stack().querySelector('[data-overlay-source="' + source + '"]'); };
-  t.mock.timers.tick(5999);
-  assert.equal(cardOf("plain").classList.contains("hide"), false);
-  t.mock.timers.tick(1);
-  assert.equal(cardOf("plain").classList.contains("hide"), true);
   t.mock.timers.tick(60000);
-  assert.equal(cardOf("persistent").classList.contains("hide"), false);
-  assert.equal(cardOf("build-update").classList.contains("hide"), false);
+  assert.equal(b.stack().querySelectorAll(".overlay").length, 0, "the Diagnostics panel is the whole of what a diagnostic does");
 });
 
-test("the diagnostics clear-all removes diagnostic cards only, not another surface's card with a source key", async function (t) {
-  var b = await browser(t);
-  var overlay = await import(dom.moduleUrl("overlay.js"));
-  var panel = new dom.FakeElement("div");
-  panel.id = "diagnostics-panel";
-  global.document.body.appendChild(panel);
-  ["diagnostics-panel-btn", "diagnostics-panel-badge"].forEach(function (id) {
-    var el = new dom.FakeElement("span");
-    el.id = id;
-    global.document.body.appendChild(el);
-  });
-  b.diagnostics.initDiagnostics();
-  var clearAll = panel.querySelector(".list-panel-clear-all");
-  b.diagnostics.addDiagnostic({ type: "diagnostic", severity: "error", source: "d", message: "m" });
-  overlay.showOverlay({ kind: "toast", source: "other-surface", content: "x" });
-  assert.equal(b.stack().querySelectorAll("[data-overlay-source]").length, 2, "both cards carry a source key");
-
-  clearAll.click();
-  t.mock.timers.tick(300);
-  assert.equal(b.stack().querySelectorAll('[data-overlay-source="d"]').length, 0, "the diagnostic card goes");
-  assert.equal(b.stack().querySelectorAll('[data-overlay-source="other-surface"]').length, 1, "the other surface's card stays");
-});
-
-test("the notification banners redraw and clear in their own group, leaving toasts alone", async function (t) {
+test("the prompt banners clear in their own group when their prompts end, leaving toasts alone", async function (t) {
   var b = await browser(t);
   b.utils.showToast("Saved");
-  b.diagnostics.addDiagnostic({ type: "diagnostic", severity: "error", source: "d", message: "m" });
-  b.notif.handleNotificationCreated(banner("b1"));
-  b.notif.handleNotificationCreated(banner("b2"));
-  assert.equal(b.stack().querySelectorAll(".notif-banner-clear-all").length, 1, "two banners offer Clear all");
+  b.arrive(prompt("b1"));
+  b.arrive(prompt("b2"));
+  assert.equal(b.stack().querySelectorAll(".notif-banner").length, 2);
+  assert.equal(b.stack().querySelectorAll(".notif-banner-clear-all").length, 0, "no Clear all pill: a prompt ends by being answered");
 
-  b.notif.handleNotificationDismissedAll({ kept: [], unreadCount: 0 });
+  b.leave("b1");
+  b.leave("b2");
+  t.mock.timers.tick(300);
   assert.equal(b.stack().querySelectorAll(".notif-banner").length, 0, "the banners are gone");
-  assert.equal(b.stack().querySelectorAll(".notif-banner-clear-all").length, 0, "and so is the Clear all pill");
-  assert.equal(b.stack().querySelectorAll(".overlay-toast").length, 2, "the toasts stay");
+  assert.equal(b.stack().querySelectorAll(".overlay-toast").length, 1, "the toast stays");
 });
 
 // ---------------------------------------------------------------------------
@@ -2531,7 +2504,7 @@ test("C3b input list under a panel: the slash list open, then Ctrl+K, closes the
   assert.equal(m.registry.getTopModal(), null, "and nothing is left open");
 });
 
-test("C3b panel over a dialog: the update_available route, by banner click or push, opens nothing over a dialog, and opens server settings with none", async function (t) {
+test("C3b panel over a dialog: the update_available route, by tray row or push, opens nothing over a dialog, and opens server settings with none", async function (t) {
   var m = await dialogOverPage(t);
   var page = { me: true };
   global.fetch = function (url) {
@@ -2554,12 +2527,12 @@ test("C3b panel over a dialog: the update_available route, by banner click or pu
   m.modals.showConfirm("Sure?", function () {});
   var dialog = m.top();
   assert.equal(await settings.openServerSettings(), false, "the one way into server settings resolves false over a dialog");
-  m.b.notif.handleNotificationCreated(banner("u1", { type: "update_available", persistent: true, meta: { version: "9.9.9" } }));
-  var card = m.b.stack().querySelector('.notif-banner[data-notif-id="u1"]');
-  (card._listeners.click || []).forEach(function (fn) { fn({ target: { closest: function () { return null; } } }); });
+  // The row's Open and the push tap both go through the one router, which holds a
+  // system route until its place opens; the place refuses over a dialog.
+  notifyClient.routeTo({ slug: null, sessionId: null }, "update_available");
   notifyClient.routeTo({ slug: null, sessionId: null }, "update_available");
   await new Promise(function (resolve) { setImmediate(resolve); });
-  assert.equal(settings.isSettingsOpen(), false, "a click on the banner and a push tap open no panel under the scrim");
+  assert.equal(settings.isSettingsOpen(), false, "an Open on the row and a push tap open no panel under the scrim");
   assert.equal(root.classList.contains("hidden"), true, "its node stays hidden");
   assert.equal(m.top(), dialog, "the dialog is the only modal");
   assert.equal(gear.classList.contains("active"), false, "the gear does not show it open");

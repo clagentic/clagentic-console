@@ -3,13 +3,14 @@
 // The confirmed "Restart now" driven end to end through the real WS entry point.
 //
 // The frames are not written by hand: the real client module
-// (lib/public/modules/diagnostics.js) produces them from button clicks, its
-// socket hands each one to the real restart_for_build_update handler in
-// lib/project-sessions.js, which calls the real createBuildUpdateRestart and
-// the restart() stand-in. The handler's answers (the result frame and the
-// confirmation diagnostic) are fed back into the client's own entry points, so
-// the loop a phone or a desktop tab runs is closed. Only the build assessment,
-// the change list and the final restart() are stand-ins.
+// (lib/public/modules/build-offer.js) produces them from button clicks of the
+// offer's row, its socket hands each one to the real restart_for_build_update
+// handler in lib/project-sessions.js, which calls the real
+// createBuildUpdateRestart and the restart() stand-in. The handler's answers
+// (the result frame and the confirmation diagnostic) are fed back into the
+// client's own entry points, so the loop a phone or a desktop tab runs is
+// closed. Only the build assessment, the change list and the final restart() are
+// stand-ins.
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
@@ -21,19 +22,19 @@ var { attachSessions } = require("../lib/project-sessions");
 var { createBuildUpdateRestart } = require("../lib/build-update-restart");
 
 var MODULES = path.join(__dirname, "..", "lib", "public", "modules");
-var instance = 0;
 
 var BUILDS = {
   loadedBuildSha: "a".repeat(40), installedBuildSha: "b".repeat(40), reason: "sha",
   changes: { available: true, truncated: false, reason: null, commits: [] },
 };
 
-// The standing notice every client holds (lib/build-update-offer.js composeNotice).
-function standingNotice() {
+// The standing offer every admin's feed holds (lib/activity-feed/item.js toWire).
+function offerItem() {
   return {
-    type: "diagnostic", severity: "warning", source: "build-update",
-    message: "A newer build is installed.", buildUpdate: BUILDS,
-    actionable: { label: "Restart to apply update", action: "restart_for_build_update" },
+    id: "system:build_update_offer::", source: "system", kind: "build_update_offer", slug: null, sessionId: null, requestId: null,
+    audience: "admins", state: "waiting", needsAttention: true, actionable: ["restart", "decline"],
+    title: "A newer build is installed", detail: "A newer build is installed.", dueAt: null, createdAt: 1, updatedAt: 1, expiresAt: null,
+    notifyType: "build_update_offer", category: "system", meta: { message: "A newer build is installed.", buildUpdate: BUILDS }, acked: false,
   };
 }
 
@@ -83,7 +84,9 @@ async function rig(t) {
   global.document.body.appendChild(container);
   global.document.getElementById = function (id) { return id === "overlay-stack" ? container : null; };
   var wsRef = await import(pathToFileURL(path.join(MODULES, "ws-ref.js")).href);
-  var diagnostics = await import(dom.moduleUrl("diagnostics.js") + "?entry=" + (++instance));
+  var offer = await import(dom.moduleUrl("build-offer.js"));
+  var diagnostics = await import(dom.moduleUrl("diagnostics.js"));
+  offer.clearBuildConfirm();
 
   var sessions = new Map();
   var restarts = 0;
@@ -111,7 +114,7 @@ async function rig(t) {
     _deliver: function (msg) {
       if (msg.type === "restart_for_build_update_result") {
         results.push(msg);
-        diagnostics.settleBuildUpdateRequest(msg);
+        offer.settleBuildUpdateRequest(msg);
       } else if (msg.type === "diagnostic") {
         diagnostics.addDiagnostic(msg);
       } else if (msg.type === "diagnostic_retract") {
@@ -130,11 +133,18 @@ async function rig(t) {
   };
   wsRef.setWs(socket);
 
-  return {
+  var rigApi = {
     sessions: sessions, frames: frames, results: results, lines: lines, container: container,
     restarts: function () { return restarts; },
+    // The offer's row body as the tray draws it now; the stack holds the toasts.
+    draw: function () {
+      var host = new dom.FakeElement("div");
+      offer.buildOfferNodes(offerItem()).forEach(function (n) { host.appendChild(n); });
+      rigApi.host = host;
+      return host;
+    },
     button: function (label) {
-      return container.querySelectorAll("button").filter(function (b) { return b.textContent === label; })[0] || null;
+      return rigApi.host.querySelectorAll("button").filter(function (b) { return b.textContent === label; })[0] || null;
     },
     // A socket that is not the one the offer went to: another tab, or the same
     // tab after a reconnect. It replays a frame the real client produced.
@@ -147,16 +157,16 @@ async function rig(t) {
       return { got: got, send: function (frame) { handler.handleSessionsMessage(other, frame); } };
     },
     diagnostics: diagnostics,
-    standing: function () { diagnostics.addDiagnostic(standingNotice()); },
   };
+  return rigApi;
 }
 
 test("a session that starts a turn between offer and confirm: the confirm restarts at once and the result echoes requestId", async function (t) {
   var r = await rig(t);
   r.sessions.set(1, liveSession(1, false));
-  r.standing();
+  r.draw();
 
-  r.button("Restart to apply update").click();
+  r.button("Restart").click();
   await flush();
   assert.equal(r.frames.length, 1);
   assert.deepEqual(Object.keys(r.frames[0]).sort(), ["requestId", "type"], "the offer request carries no confirmToken");
@@ -170,6 +180,7 @@ test("a session that starts a turn between offer and confirm: the confirm restar
   r.sessions.get(1).isProcessing = true;
   r.sessions.set(2, liveSession(2, true));
 
+  r.draw();
   r.button("Restart now").click();
   await flush();
   assert.equal(r.frames.length, 2);
@@ -187,16 +198,17 @@ test("a session that starts a turn between offer and confirm: the confirm restar
   assert.equal(r.restarts(), 1, "the restart fires at the confirm, whatever the session set did");
 });
 
-test("an unknown token is refused with its reason, restarts nothing and leaves the card usable", async function (t) {
+test("an unknown token is refused with its reason, restarts nothing and leaves the row usable", async function (t) {
   var r = await rig(t);
-  // A card carrying a token the daemon never issued: what a client holding an
-  // offer from before a daemon restart would have on screen.
+  // A confirm step carrying a token the daemon never issued: what a client
+  // holding an offer from before a daemon restart would have on screen.
   r.diagnostics.addDiagnostic({
     type: "diagnostic", severity: "warning", source: "build-update",
     message: "A restart now would end 1 live session.",
     buildUpdate: Object.assign({ token: "f".repeat(32) }, BUILDS),
     actionable: { label: "Restart now", action: "confirm_build_update_restart" },
   });
+  r.draw();
   r.button("Restart now").click();
   await flush();
 
@@ -204,7 +216,8 @@ test("an unknown token is refused with its reason, restarts nothing and leaves t
   assert.equal(r.results[0].requestId, r.frames[0].requestId);
   assert.equal(r.results[0].ok, false);
   assert.equal(r.results[0].needsConfirmation, true);
-  assert.match(r.container.textContent, /That offer expired\. Review the current one\./, "the reason reaches the operator");
+  r.draw(); // the row redraws on the fresh offer the daemon sent back
+  assert.match(r.host.textContent, /That offer expired\. Review the current one\./, "the reason reaches the operator");
   assert.ok(r.lines.some(function (l) { return /the offer was unknown or expired/.test(l); }), r.lines.join("\n"));
   t.mock.timers.tick(6000);
   assert.equal(r.restarts(), 0);
@@ -213,9 +226,10 @@ test("an unknown token is refused with its reason, restarts nothing and leaves t
 test("a second confirm while one is pending restarts once and is journaled as already pending", async function (t) {
   var r = await rig(t);
   r.sessions.set(1, liveSession(1, true));
-  r.standing();
-  r.button("Restart to apply update").click();
+  r.draw();
+  r.button("Restart").click();
   await flush();
+  r.draw();
   r.button("Restart now").click();
   await flush();
   assert.equal(r.results[1].ok, true);
@@ -244,37 +258,32 @@ test("a second confirm while one is pending restarts once and is journaled as al
   assert.equal(r.restarts(), 1, "a spent token never restarts a second time");
 });
 
-test("a confirmed restart leaves one restarting card that does not close on a timer and no prompt to click again", async function (t) {
+test("a confirmed restart tells the requester once, in its own toast, and leaves no prompt to click again", async function (t) {
   var r = await rig(t);
   r.sessions.set(1, liveSession(1, true));
-  r.standing();
-  r.button("Restart to apply update").click();
+  r.draw();
+  r.button("Restart").click();
   await flush();
+  r.draw();
   r.button("Restart now").click();
   await flush();
-  t.mock.timers.tick(400); // the withdrawn cards finish leaving
+  t.mock.timers.tick(400);
 
   assert.equal(r.results[1].ok, true);
   assert.equal(r.results[1].waitSeconds, undefined, "no wait is reported");
-  assert.doesNotMatch(r.container.textContent, /seconds/, "the restarting card promises no wait");
-  assert.equal(r.button("Restart to apply update"), null, "the first prompt is withdrawn");
-  assert.equal(r.button("Restart now"), null, "the confirm prompt is withdrawn");
+  assert.doesNotMatch(r.container.textContent, /seconds/, "the notice promises no wait");
   var pending = /Restarting Clagentic: Console to apply the installed update\./g;
-  assert.equal((r.container.textContent.match(pending) || []).length, 1);
+  assert.equal((r.container.textContent.match(pending) || []).length, 1, "one own-action toast, in the stack");
+  assert.equal(r.button("Restart now").disabled, true, "the confirm stays dimmed");
 
-  // A repeat from the same tab restates the state; it does not stack a card or ask again.
+  // A repeat from another socket restates the state; it asks nothing and draws nothing more.
   var tab = r.otherSocket();
   tab.send({ type: "restart_for_build_update", requestId: "bu-repeat" });
   await flush();
   assert.equal(r.frames.length, 2, "no prompt was left to click");
   t.mock.timers.tick(400);
   assert.equal((r.container.textContent.match(pending) || []).length, 1);
-
-  // Well past the toast's old 6 s life, still readable.
-  t.mock.timers.tick(10000);
   assert.equal(r.restarts(), 1);
-  assert.equal((r.container.textContent.match(pending) || []).length, 1, "the state stays until the page is replaced");
-  assert.equal(r.button("Restart now"), null);
 });
 
 test("a non-admin socket sending the confirm frame is refused and restarts nothing", async function (t) {
