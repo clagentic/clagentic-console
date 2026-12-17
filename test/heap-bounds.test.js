@@ -21,7 +21,7 @@ var { createMessageQueue } = require("../lib/sdk-message-queue");
 var { logSwallowed } = require("../lib/log-swallowed");
 var { onAbortOnce } = require("../lib/yoke/adapters/abort-listener");
 var { notifyFor } = require("../lib/notify");
-var { MAX_RECENT } = require("../lib/activity-feed/store");
+var { MAX_RECENT, createStore } = require("../lib/activity-feed/store");
 var testFeed = require("./helpers/test-feed");
 
 var ROOT = path.join(__dirname, "..");
@@ -101,7 +101,50 @@ var NOTIFICATION_ROWS = [
       assert.equal(out.key0, "v0", "leading keys kept");
     });
   } },
+  { name: "a reload clips a persisted item's large meta", run: function () {
+    var doc = persistedDoc();
+    doc.items[0].meta = { toolInput: { content: "z".repeat(300000) } };
+    var list = reloadedFrom(doc);
+    assert.equal(list.length, 1);
+    assert.equal(list[0].meta._truncated, true, "an item never carries more than the page can be sent whole");
+    assert.ok(JSON.stringify(list[0].meta).length < 1000);
+  } },
+  { name: "a reload caps the list and drops what is past the age limit", run: function () {
+    var doc = persistedDoc();
+    var proto = doc.items[0];
+    var now = Date.now();
+    doc.items = [];
+    for (var i = 0; i < MAX_RECENT + 30; i++) {
+      doc.items.push(Object.assign({}, proto, { id: "task:n" + i, sessionId: String(i), updatedAt: now - i, createdAt: now - i }));
+    }
+    doc.items.push(Object.assign({}, proto, { id: "task:old", updatedAt: now - 40 * 24 * 60 * 60 * 1000, createdAt: now - 40 * 24 * 60 * 60 * 1000 }));
+    var list = reloadedFrom(doc);
+    assert.equal(list.length, MAX_RECENT);
+    assert.ok(!list.some(function (item) { return item.id === "task:old"; }), "the aged row is gone");
+  } },
 ];
+
+// What the feed writes for one finished turn, as a document a daemon would reload.
+function persistedDoc() {
+  var captured = null;
+  var feed = testFeed.installFeed({ persistItems: function (doc) { captured = JSON.parse(JSON.stringify(doc)); return Promise.resolve(); } });
+  try {
+    notifyFor(null).notify("response_done", { slug: "p", sessionId: 1 }, { banner: { title: "T", preview: "v" } }, { ownerId: null });
+    feed.flush();
+  } finally {
+    testFeed.removeFeed(feed);
+  }
+  assert.ok(captured && captured.items && captured.items.length === 1, "one persisted item to start from");
+  return captured;
+}
+
+// A store started over a document on disk: what a restarted daemon holds.
+function reloadedFrom(doc) {
+  var file = path.join(HOME, "reload-" + (++reloadSeq) + ".json");
+  fs.writeFileSync(file, JSON.stringify(doc));
+  return createStore({ file: file, persist: function () { return Promise.resolve(); } }).list();
+}
+var reloadSeq = 0;
 
 test("what the feed holds of notifications is bounded (AC1)", async function (t) {
   for (var row of NOTIFICATION_ROWS) await t.test(row.name, row.run);

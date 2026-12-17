@@ -149,9 +149,10 @@ test("an answer settles exactly once; a second answer is stale and still retires
 
   var first = h.registry.respond(opened.requestId, { decision: "allow" });
   var closedByFirst = h.pushCloses().length;
-  assert.ok(closedByFirst >= 1, "the answer closes the shown notification on the person's devices");
+  assert.equal(closedByFirst, 1, "the answer closes the shown notification on the person's devices, once");
   var second = h.registry.respond(opened.requestId, { decision: "deny" });
-  assert.ok(h.pushCloses().length >= closedByFirst, "the stale second answer still retires it");
+  assert.equal(second.status, "stale");
+  assert.equal(h.pushCloses().length, 1, "the stale second answer finds nothing left to close, and closes nothing twice");
 
   assert.equal(first.status, "resolved");
   assert.equal(second.status, "stale");

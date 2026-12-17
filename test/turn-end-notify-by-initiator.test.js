@@ -59,6 +59,14 @@ async function runTurn(enter) {
   var query = fakeQuery();
   var announced = { pushes: [] };
   var feed = testFeed.installFeed();
+  try {
+    return await runTurnOn(feed, enter, query, announced);
+  } finally {
+    testFeed.removeFeed(feed);
+  }
+}
+
+async function runTurnOn(feed, enter, query, announced) {
   var adapter = {
     vendor: "claude",
     createQuery: function () { return Promise.resolve(query); },
@@ -86,7 +94,6 @@ async function runTurn(enter) {
   query.emit({ yokeType: "result" });
   await settle();
   var rows = feed.list(function (item) { return item.notifyType === "response_done"; }).length;
-  await testFeed.removeFeed(feed);
   return {
     rows: rows,
     pushes: announced.pushes.filter(function (t) { return t === "response_done"; }).length,

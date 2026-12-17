@@ -39,6 +39,10 @@ async function browser(t) {
   storeMod.store.set({ currentSlug: "proj-a", activeSessionId: 1 });
   var wsRef = await import(dom.moduleUrl("ws-ref.js"));
   wsRef.setWs({ readyState: 1, send: function () {} });
+  // One instance of the module serves every browser of this file on purpose:
+  // initAppNotifications starts over on each call (it ends the earlier init's
+  // feed listener and takes down its banners), while a cache-busted copy would
+  // leave its own subscription on the shared feed store and draw every banner twice.
   var notif = await import(dom.moduleUrl("app-notifications.js"));
   var feedStore = await import(dom.moduleUrl("activity-feed-store.js"));
   feedStore.handleActivitySnapshot({ at: 1, items: [] });

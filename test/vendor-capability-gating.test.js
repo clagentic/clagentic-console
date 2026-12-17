@@ -148,6 +148,11 @@ test("a notification for a registered fake agent is titled from the registry", a
     try {
       // The sign-in notice as a session raises it: the facts are the registry's.
       var facts = lib("vendor-auth").authRequiredFacts("fake");
+      // The registry composes the title and command from the descriptor alone: the
+      // literals are the check, not what the notice is built from.
+      assert.equal(facts.title, "Fake Agent is not logged in.");
+      assert.equal(facts.loginCommand, "fake-agent signin");
+      assert.equal(facts.vendor, "fake");
       lib("auth-required-notify").notifyAuthRequired(null, {
         slug: "harness",
         session: server.session,

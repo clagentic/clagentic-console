@@ -300,6 +300,9 @@ test("repeats for one target show one item, through the registry's collapse rule
   raiseVia(c, "response_done", { slug: "p", sessionId: 4 }, { push: { title: "T", body: "B" }, banner: { title: "T", preview: "x" } });
   raiseVia(c, "response_done", { slug: "p", sessionId: 4 }, { push: { title: "T", body: "B" }, banner: { title: "T", preview: "y" } });
   assert.equal(items().filter(function (n) { return n.notifyType === "response_done"; }).length, 1, "session-level: a later turn replaces the earlier");
+  raiseVia(c, "response_done", { slug: "p", sessionId: 5 }, { push: { title: "T", body: "B" }, banner: { title: "T", preview: "z" } });
+  raiseVia(c, "response_done", { slug: "q", sessionId: 4 }, { push: { title: "T", body: "B" }, banner: { title: "T", preview: "w" } });
+  assert.equal(items().filter(function (n) { return n.notifyType === "response_done"; }).length, 3, "another session, and another project's same session number, do not collapse");
 });
 
 test("a close is derived from the target alone and scoped to its project (AC1)", function () {
@@ -324,6 +327,23 @@ test("a prompt item carries the type, its category and what its card is drawn fr
   assert.equal(n.meta.requestId, "r1");
   assert.equal(n.meta.toolName, "Bash");
   assert.equal(n.meta.kind, "permission");
+  // What a type means for the page is its registration's and its feed spec's, not the emitter's.
+  raiseVia(c, "response_done", { slug: "p", sessionId: 9 }, { push: { title: "T", body: "B" }, banner: { title: "T", preview: "x", needsAttention: true, state: "waiting" } });
+  var done = items(function (i) { return i.notifyType === "response_done"; })[0];
+  assert.equal(done.category, "turn_done");
+  assert.equal(done.state, "done", "the emitter cannot make a finished turn wait");
+  assert.equal(done.needsAttention, false);
+});
+
+test("a type the feed has no item for shows none, whatever the emitter passes", function () {
+  var registry = notify.createTypeRegistry();
+  registry.register("quiet", { category: "approval", collapse: "request", persistent: true });
+  var pushed = fakePush();
+  var core = notify.createNotifyCore({ registry: registry, push: pushed });
+  var bridged = require("../lib/activity-feed/notify-bridge").bridgeCore(core, registry, function () { return feed; });
+  bridged.notify("quiet", { slug: "p", sessionId: 4, requestId: "r1" }, { push: { title: "T", body: "B" }, banner: BANNER }, aud({ ownerId: "u1" }));
+  assert.equal(pushed.sent.length, 1, "the push still goes");
+  assert.deepEqual(items(), [], "the page is shown nothing");
 });
 
 test("the in-app path keeps no second core and no store: the module, the replace and dismiss helpers are gone (AC2, AC4)", function () {

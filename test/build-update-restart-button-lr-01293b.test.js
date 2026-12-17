@@ -135,18 +135,26 @@ test("a refusal from the daemon is shown to the operator, not swallowed", async 
 test("a result releases only the request it answers; an uncorrelated result releases nothing", async function (t) {
   var c = await client(t);
   c.socket.readyState = 1;
+  c.draw();
+  var offerBtn = c.button("Restart");
+  offerBtn.click(); // request 0, still waiting when the confirm step arrives
   c.diagnostics.addDiagnostic(confirmOffer("tok-a"));
   c.draw();
   var confirmBtn = c.button("Restart now");
-  confirmBtn.click();
-  assert.equal(c.sent.length, 1);
+  confirmBtn.click(); // request 1
+  assert.equal(c.sent.length, 2);
+  assert.notEqual(c.sent[0].requestId, c.sent[1].requestId);
 
   c.offer.settleBuildUpdateRequest({ ok: false, error: "no id" });
   c.offer.settleBuildUpdateRequest({ requestId: "bu-unknown", ok: false });
+  assert.equal(offerBtn.disabled, true);
   assert.equal(confirmBtn.disabled, true, "a result that names no pending request releases nothing");
 
-  c.offer.settleBuildUpdateRequest({ requestId: c.sent[0].requestId, ok: false, needsConfirmation: true });
+  c.offer.settleBuildUpdateRequest({ requestId: c.sent[1].requestId, ok: false, needsConfirmation: true });
   assert.equal(confirmBtn.disabled, false, "the answered request is released");
+  assert.equal(offerBtn.disabled, true, "the other request still waits for its own answer");
+  t.mock.timers.tick(15000);
+  assert.equal(offerBtn.disabled, false, "its own timeout still frees it");
 });
 
 test("a redraw of the row keeps a waiting or scheduled Restart pending: the new button, not the old node, is what is checked", async function (t) {

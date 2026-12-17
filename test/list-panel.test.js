@@ -25,7 +25,11 @@ var USERS = [
   {
     name: "activity", panel: "trayPanel", button: "activityBtn", other: "diagBtn", otherPanel: "diagPanel",
     emptyText: "Nothing needs you, and nothing has happened yet.", title: "Activity", clearAll: false,
-    reinit: function (p) { p.tray.initActivityTray(); },
+    // A re-init draws a new panel and takes the old one out of the page.
+    reinit: function (p) {
+      p.tray.initActivityTray();
+      p.trayPanel = global.document.getElementById("activity-tray");
+    },
     arrive: function (p) { p.arrive(feedItems.item()); },
     // The cards the arrival raises in the toast stack: a finished item raises none.
     cards: function (p) { return p.stack.querySelectorAll(".overlay").length; },
@@ -305,6 +309,22 @@ test("diagnostics clear-all is client-side: it sends nothing to the server, so a
   fresh.initDiagnostics();
   var reloaded = global.document.getElementById("diagnostics-panel");
   assert.equal(reloaded.querySelectorAll(".list-panel-row").length, 0, "a new page holds no diagnostics");
+});
+
+test("a retired notification message sent by an old daemon draws nothing and raises nothing", async function (t) {
+  var p = await page(t);
+  var messages = await import(dom.moduleUrl("app-messages.js"));
+  var sample = { id: "old1", type: "loop_complete", category: "loop", title: "Loop done", body: "ok", slug: "proj-b", sessionId: 7, meta: {} };
+  [
+    { type: "notifications_state", notifications: [sample], unreadCount: 1 },
+    { type: "notification_created", notification: sample, unreadCount: 1 },
+    { type: "notification_dismissed", ids: ["old1"], unreadCount: 0 },
+    { type: "notification_dismissed_all", kept: [], unreadCount: 0 },
+  ].forEach(function (m) { messages.processMessage(m); });
+  p.activityBtn.click();
+  assert.equal(p.rows(p.trayPanel).length, 0, "the tray lists only the feed");
+  assert.equal(p.stack.querySelectorAll(".notif-banner").length, 0, "no banner");
+  assert.deepEqual(p.sent, [], "and nothing is sent back");
 });
 
 test("the retired bell is gone: no bell button, no badge, no notifications panel in the page, and no handler for its messages", function () {

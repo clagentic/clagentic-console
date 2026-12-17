@@ -106,6 +106,17 @@ var ROWS = [
       p.arrive(prompt("a", { slug: "proj-b" }));
       assert.equal(p.stack.querySelectorAll(".notif-banner").length, 1, "the prompt interrupts");
     } },
+  { name: "AC1: a second init of the tray leaves exactly one tray in the document, and it is the working one",
+    run: async function (p) {
+      p.snapshot([prompt("a")]);
+      p.tray.initActivityTray();
+      var trays = p.host._children.filter(function (n) { return n.id === "activity-tray"; });
+      assert.equal(trays.length, 1, "the old panel left with its init");
+      p.activityBtn.click();
+      assert.equal(p.tray.trayElement(), trays[0]);
+      assert.equal(p.isOpen(trays[0]), true);
+      assert.equal(p.rows(trays[0]).length, 1);
+    } },
   { name: "AC3: a second init of the banners takes down the ones the first drew, so none is orphaned",
     run: async function (p) {
       p.snapshot([]);
