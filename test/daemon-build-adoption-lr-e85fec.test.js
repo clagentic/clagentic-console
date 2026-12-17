@@ -88,6 +88,7 @@ test("a fresh daemon on the installed build is adopted and logs no stale warning
     assert.equal(s.state, "adopted", JSON.stringify(s));
     assert.equal(s.loadedBuildSha, SHA_A);
     assert.equal(s.installedBuildSha, SHA_A);
+    await d.journalBarrier();
     assert.doesNotMatch(d.journal(), /serving STALE/);
     // A client that connects while no offer stands is sent a state without one.
     var late = await d.openAdminSocket();
@@ -115,6 +116,7 @@ test("an identical reinstall over a running daemon is still adopted and still lo
     // The verdict does not depend on it.
     assert.equal(s.state, "adopted", JSON.stringify(s));
     assert.equal(s.loadedContentHash, s.installedContentHash);
+    await d.journalBarrier();
     assert.doesNotMatch(d.journal(), /serving STALE/);
     assert.equal(heldOffers(sock).length, 0, "no update is offered for an identical reinstall");
     sock.ws.terminate();
@@ -162,7 +164,7 @@ test("a different installed build is stale, offered, and restarts nothing until 
     assert.equal(s.state, "stale");
     assert.equal(s.loadedBuildSha, shaOld);
     assert.equal(s.installedBuildSha, shaNew);
-    assert.match(d.journal(), /serving STALE code/);
+    await d.waitForJournal(/serving STALE code/);
 
     // Time passes with the offer standing: nothing restarts by itself.
     await sleep(3000);
@@ -189,6 +191,7 @@ test("a different installed build is stale, offered, and restarts nothing until 
     // The confirmed click restarts, as an exit the supervisor answers (no self-spawn).
     sock.ws.send(JSON.stringify({ type: "restart_for_build_update", confirmToken: offer.buildUpdate.token }));
     var code = await waitForExit(d.proc, 30000);
+    await d.waitForJournalEnd(); // the absence checks below, and the offset taken before the respawn, need the whole journal
     assert.equal(code, 120, "exit code; journal:\n" + d.journal().slice(-1500));
     assert.equal(d.successorPid(), null, "a supervised restart spawns no replacement");
     assert.doesNotMatch(d.journal(), /Spawned new daemon/);

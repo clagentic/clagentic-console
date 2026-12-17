@@ -224,6 +224,7 @@ function status(d) { return sendIPCCommand(d.sock, { cmd: "get_build_status" });
 async function stopDaemon(d) {
   signalPid(d.proc.pid, "SIGTERM");
   await waitForExit(d.proc, 30000);
+  await d.waitForJournalEnd(); // an offset taken next must sit after everything the old process logged
 }
 
 test("daemon from `bin/cli.js daemon`: an install under it changes nothing it serves or loads until a restart; the restart runs the new build and old releases are pruned", { timeout: 300000 }, async function () {
@@ -251,7 +252,11 @@ test("daemon from `bin/cli.js daemon`: an install under it changes nothing it se
     var cssAfterInstall = await httpRequest({ hostname: "127.0.0.1", port: d.port, path: "/style.css", method: "GET" });
     assert.equal(cssAfterInstall.status, 200);
     assert.equal(cssAfterInstall.body, cssA, "the page's stylesheet is still build A's, byte for byte");
-    await sendIPCCommand(d.sock, { cmd: "settings_list" }); // first load of a lazily required module
+    var firstList = await sendIPCCommand(d.sock, { cmd: "settings_list" }); // first load of a lazily required module
+    assert.equal(firstList.ok, true, JSON.stringify(firstList));
+    // The journal is a separate pipe from the reply: absence counts only once the request was logged.
+    await d.waitForJournal(/IPC: settings_list/);
+    await d.journalBarrier(); // a line the handler logs after its first one is in the journal too
     assert.doesNotMatch(d.journal(), /BUILD-MARKER-LAZY/, "a module required after the install came from build A");
 
     // The stale state is reported truthfully: installed B, loaded A.
@@ -271,7 +276,10 @@ test("daemon from `bin/cli.js daemon`: an install under it changes nothing it se
     assert.equal(b.state, "adopted", JSON.stringify(b));
     var cssB = (await httpRequest({ hostname: "127.0.0.1", port: d.port, path: "/style.css", method: "GET" })).body;
     assert.match(cssB, /BUILD-MARKER marker-b/);
-    await sendIPCCommand(d.sock, { cmd: "settings_list" });
+    var secondList = await sendIPCCommand(d.sock, { cmd: "settings_list" });
+    assert.equal(secondList.ok, true, JSON.stringify(secondList));
+    await d.waitForJournal(/IPC: settings_list/, { from: before });
+    await d.waitForJournal(/BUILD-MARKER-LAZY marker-b/, { from: before });
     assert.match(d.journal().slice(before), /BUILD-MARKER marker-b/);
     assert.match(d.journal().slice(before), /BUILD-MARKER-LAZY marker-b/);
     assert.equal(releasesIn(d.consoleDir).length, 2);
@@ -319,8 +327,7 @@ var HANDOFF_ROWS = [
       try {
         var s = await status(d);
         assert.equal(s.installedBuildSha, SHA_B, "the daemon itself still compares against the root it was handed: " + JSON.stringify(s));
-        var end = Date.now() + 10000;
-        while (!/\[probe\] child-has-installed-root/.test(d.journal()) && Date.now() < end) await sleep(100);
+        await d.waitForJournal(/\[probe\] child-has-installed-root/);
         assert.match(d.journal(), /\[probe\] child-has-installed-root false/);
       } finally {
         await d.cleanup();

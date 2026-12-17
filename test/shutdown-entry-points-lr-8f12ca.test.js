@@ -32,7 +32,7 @@ var WebSocket = require("ws");
 var { sendIPCCommand } = require("../lib/ipc");
 var { unsupervisedEnv } = require("../lib/supervisor");
 var childReap = require("../lib/child-reap");
-var { bootDaemon: bootHarness } = require("./fixtures/daemon-harness");
+var { bootDaemon: bootHarness, waitForJournalLine, waitForJournalEnd } =require("./fixtures/daemon-harness");
 var { TOKEN_ENV, newHarnessToken, verifyOwnedPid } = require("./fixtures/process-ownership");
 var { makeInstall } = require("./fixtures/install-fixture");
 var { removeTempHome } = require("./helpers/remove-temp-home");
@@ -137,6 +137,8 @@ async function bootDaemon(config, extraEnv) {
     proc: proc,
     sock: path.join(consoleDir, "daemon.sock"),
     journal: function () { return log.join(""); },
+    waitForJournal: function (pattern, o) { return waitForJournalLine(function () { return log.join(""); }, pattern, o); },
+    waitForJournalEnd: function (ms) { return waitForJournalEnd(proc, ms); },
     // The pid a restart records for its successor, written before the parent exits.
     successorPid: function () { return readSuccessorPid(configPath, proc.pid); },
     // Admin session cookie, as the web UI holds it.
@@ -383,7 +385,8 @@ function entryCase(name, expected, config, drive, opts) {
       if (expected === EXIT_HANDOFF && !(config && config.debug)) {
         assert.ok(d.successorPid(), "a restart must record its successor pid; journal:\n" + d.journal().slice(-1500));
       }
-      assert.match(d.journal(), SUMMARY, "the shutdown reached the announcer; journal:\n" + d.journal().slice(-1500));
+      await d.waitForJournalEnd(); // the absence check below needs the whole journal
+      await d.waitForJournal(SUMMARY);
       assert.doesNotMatch(d.journal(), /Forced exit/, "the announcer must not push the shutdown to the backstop");
       assert.ok(elapsed < SHUTDOWN_BUDGET_MS, "shutdown took " + elapsed + " ms");
       if (standIn) {
@@ -582,7 +585,8 @@ test("supervised IPC restart reaches the announcer and spawns no successor", { t
     var code = await waitForExit(d.proc, 15000);
     assert.equal(code, EXIT_HANDOFF, "exit code; journal:\n" + d.journal().slice(-1500));
     assert.equal(d.successorPid(), null, "no self-spawned successor");
-    assert.match(d.journal(), SUMMARY, "the shutdown reached the announcer; journal:\n" + d.journal().slice(-1500));
+    await d.waitForJournalEnd(); // the absence check below needs the whole journal
+    await d.waitForJournal(SUMMARY);
     assert.doesNotMatch(d.journal(), /Forced exit/);
   } finally {
     await d.cleanup();
