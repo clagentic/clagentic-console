@@ -103,6 +103,8 @@ var ORIGINAL_CASE_LABELS = [
   "session_mcp_state", "session_extensibility_state",
   // The user's per-type notification preferences, from the server.
   "notification_prefs",
+  // The activity feed: the viewer's whole feed on connect, and changes after it.
+  "activity_snapshot", "activity_changed",
   // Withdraws a source's diagnostics once their condition has cleared.
   "diagnostic_retract",
   // The daemon's answer to a build-update restart click; frees the dimmed buttons.
