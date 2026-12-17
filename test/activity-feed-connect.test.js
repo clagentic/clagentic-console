@@ -235,20 +235,28 @@ var NOTIFY_ROWS = [
   { type: "loop_complete", want: { source: "task", kind: "loop", state: "done", needsAttention: false } },
   { type: "loop_error", want: { source: "task", kind: "loop", state: "failed", needsAttention: false } },
   { type: "auth_required", want: { source: "system", kind: "auth_required", state: "waiting", needsAttention: true } },
+  // The console itself: no project, no session; closed by its own resolve.
+  { type: "build_update_offer", system: true, want: { source: "system", kind: "build_update_offer", state: "waiting", needsAttention: true } },
+  { type: "update_available", system: true, want: { source: "system", kind: "update_available", state: "waiting", needsAttention: false } },
 ];
 
 NOTIFY_ROWS.forEach(function (row) {
-  test("AC3: " + row.type + " raises its item, and a prompt's settle takes it away", async function () {
+  test("AC3: " + row.type + " raises its item, and its settle takes it away", async function () {
     var s = session("alice");
-    raise(row.type, target(s, row.extra), { title: "Title " + row.type, body: "Body" }, "alice");
-    var item = itemOf(function (i) { return i.sessionId === String(s.localId) && i.kind === row.want.kind; });
+    var where = row.system ? { slug: null, sessionId: null } : target(s, row.extra);
+    raise(row.type, where, { title: "Title " + row.type, body: "Body" }, row.system ? null : "alice");
+    var item = itemOf(function (i) { return i.kind === row.want.kind && (row.system || i.sessionId === String(s.localId)); });
     assert.ok(item, "the item is raised");
     Object.keys(row.want).forEach(function (k) { assert.equal(item[k], row.want[k], k); });
-    assert.equal(item.slug, "team");
+    assert.equal(item.slug, row.system ? null : "team");
     assert.match(item.title, /Title|Loop/);
     if (row.want.source === "prompt") {
-      notifier().resolve(target(s, row.extra), { ownerId: id("alice") });
+      notifier().resolve(where, { ownerId: id("alice") });
       assert.equal(feed.get(item.id), null, "an answered prompt is gone");
+    }
+    if (row.system) {
+      notifier().resolve(where, {}, { type: row.type });
+      assert.equal(feed.get(item.id), null, "a resolved system notice is gone");
     }
   });
 });
