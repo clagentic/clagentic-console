@@ -224,6 +224,7 @@ function status(d) { return sendIPCCommand(d.sock, { cmd: "get_build_status" });
 async function stopDaemon(d) {
   signalPid(d.proc.pid, "SIGTERM");
   await waitForExit(d.proc, 30000);
+  await d.waitForJournalEnd(); // an offset taken next must sit after everything the old process logged
 }
 
 test("daemon from `bin/cli.js daemon`: an install under it changes nothing it serves or loads until a restart; the restart runs the new build and old releases are pruned", { timeout: 300000 }, async function () {
@@ -255,6 +256,7 @@ test("daemon from `bin/cli.js daemon`: an install under it changes nothing it se
     assert.equal(firstList.ok, true, JSON.stringify(firstList));
     // The journal is a separate pipe from the reply: absence counts only once the request was logged.
     await d.waitForJournal(/IPC: settings_list/);
+    await d.journalBarrier(); // a line the handler logs after its first one is in the journal too
     assert.doesNotMatch(d.journal(), /BUILD-MARKER-LAZY/, "a module required after the install came from build A");
 
     // The stale state is reported truthfully: installed B, loaded A.

@@ -48,6 +48,7 @@ function supervisedCase(name, env, restart) {
       var code = await waitForExit(d.proc, 20000);
       if (sock) sock.ws.terminate();
       assert.equal(code, 120, "exit code; journal:\n" + d.journal().slice(-1500));
+      await d.waitForJournalEnd(); // the absence check below needs the whole journal
       await d.waitForJournal(/Running under a supervisor/);
       assert.doesNotMatch(d.journal(), /Spawned new daemon/, "no self-spawned replacement");
       assert.equal(d.successorPid(), null, "no replacement pid is recorded");

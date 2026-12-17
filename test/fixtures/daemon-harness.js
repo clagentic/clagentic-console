@@ -11,6 +11,7 @@ var path = require("path");
 var http = require("http");
 var { spawn } = require("child_process");
 var WebSocket = require("ws");
+var { sendIPCCommand } = require("../../lib/ipc");
 var { TOKEN_ENV, newHarnessToken, verifyOwnedPid } = require("./process-ownership");
 var { removeTempHome } = require("../helpers/remove-temp-home");
 var {
@@ -101,6 +102,36 @@ async function waitForJournalLine(getJournal, pattern, o) {
     }
     await new Promise(function (r) { setTimeout(r, 50); });
   }
+}
+
+// A wait for one line does not close the journal: an absence assertion that
+// follows it can still pass because a later line has not arrived. Two barriers
+// make "nothing was logged" meaningful.
+//
+// Live daemon: a second IPC command is logged by the daemon after every line the
+// earlier handlers logged, and stdout is ordered, so once its own "IPC: <cmd>"
+// line is in the journal everything before it is too. The reply must be ok.
+async function journalBarrier(getJournal, sock, ms) {
+  var from = getJournal().length;
+  var reply = await sendIPCCommand(sock, { cmd: "get_build_status" });
+  assert.equal(reply.ok, true, "journal barrier reply: " + JSON.stringify(reply));
+  await waitForJournalLine(getJournal, /IPC: get_build_status/, { from: from, ms: ms });
+}
+
+// Exited daemon: the "exit" event can fire before the stdout and stderr pipes are
+// drained. Resolves once the process has exited and both pipes have ended.
+function waitForJournalEnd(proc, ms) {
+  var bound = ms || JOURNAL_WAIT_MS;
+  return new Promise(function (resolve, reject) {
+    var timer = setTimeout(function () {
+      reject(new Error("the daemon's output did not end within " + bound + " ms of the wait starting"));
+    }, bound);
+    function ended() { return proc.stdout.destroyed && proc.stderr.destroyed; }
+    function done() { clearTimeout(timer); resolve(); }
+    var exited = proc.exitCode !== null || proc.signalCode !== null;
+    if (exited && ended()) return done();
+    proc.once("close", done);
+  });
 }
 
 // SIGKILL the child this harness spawned and wait until it has exited.
@@ -204,6 +235,9 @@ async function bootDaemon(o) {
     sock: path.join(consoleDir, "daemon.sock"),
     journal: function () { return log.join(""); },
     waitForJournal: function (pattern, o) { return waitForJournalLine(function () { return log.join(""); }, pattern, o); },
+    journalBarrier: function (ms) { return journalBarrier(function () { return log.join(""); }, d.sock, ms); },
+    // Call after the daemon has exited; follows a respawned process too.
+    waitForJournalEnd: function (ms) { return waitForJournalEnd(d.proc, ms); },
     // What a supervisor does after the daemon exits: start it again, same
     // home and port. The new process replaces d.proc; its output joins the journal.
     // readyMs bounds the wait for the new daemon's listen line (default 20000);
@@ -310,4 +344,4 @@ async function bootDaemon(o) {
   return d;
 }
 
-module.exports = { bootDaemon, waitForJournalLine, waitForExit, signalPid, pidAlive, httpRequest, findFreePort, SETUP_CODE, SUPERVISOR_ENV, DAEMON_SCRIPT };
+module.exports = { bootDaemon, waitForJournalLine, waitForJournalEnd, waitForExit, signalPid, pidAlive, httpRequest, findFreePort, SETUP_CODE, SUPERVISOR_ENV, DAEMON_SCRIPT };
