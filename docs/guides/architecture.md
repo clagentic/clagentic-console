@@ -847,6 +847,17 @@ An admin sets it in Settings, Security ("Expire unanswered prompts after (minute
 - **Muting never hides.** A notification carries its `category`; a muted banner is still added to the list and counted, so it is in the notifications panel, and a prompt's card is untouched. Only the alert, the sound and the push are suppressed.
 - **Not in the list.** Build-update offers do not flow through the notification system (they are `diagnostic` messages with an action), so they are not a type here.
 
+### Activity feed
+
+`lib/activity-feed/` is the one server-side registry of what the console is doing, waiting on or has done. The page stores it (`modules/activity-feed-store.js`) and draws nothing from it yet.
+
+- **Item.** `{id, source, kind, slug, sessionId, requestId, audience, state, needsAttention, actionable, title, detail, dueAt, createdAt, updatedAt, expiresAt, acked}`. `source` is `prompt`, `task`, `schedule`, `trigger`, `turn`, `message` or `system`; `state` is `waiting`, `running`, `scheduled`, `done`, `failed` or `info`. Only a prompt, a sign-in need and the build-update offer set `needsAttention`. The id is deterministic (source, kind, project slug, session, and for a prompt its request id), so one event raised twice is one item: a prompt is `prompt:permission:<slug>:<session>:<request>`, a task `task:background:<slug>:<session>:<task>`, a schedule `schedule:scheduled_input:<slug>::<record>`.
+- **Producers.** The notification core's `notify()` and `resolve()` are mirrored through `notify-bridge.js` (prompts, a finished turn, a loop end, a direct message, a mention, a sign-in need, the build offer, an available update): the core runs first and unchanged, so push tags, collapse, renotify and audiences are what they were. Direct hooks raise the rest: the task panel, the scheduled-input service, `session-input.js` for a trigger file, the message processor for the end of an automated turn, and `session-reclaim.js` for a reclaimed session and the restart notice. A hook never throws into its host.
+- **Audience.** Asked at send time for each viewer and item (`audience.js`): the viewer may use the project (`project-access.js`), then the push audience rule (`push-audience.js`: an owned session's items go to its owner, an ownerless one to the admins, a single-user install to its one person). A session's owner is read again at send time, so a change of owner or a revoked project reaches the item without anyone updating it.
+- **Wire.** `activity_snapshot` follows `notifications_state` on connect; `activity_changed {upserts, removed}` is coalesced per tick, one message per viewer, and never names an id the viewer does not hold or may not see. `activity_ack {ids}` (at most 50) and `activity_ack_all {section: "recent"}` ack for the user on every device.
+- **Stores.** `~/.clagentic/console/activity-feed.json` holds only what has finished and is not about live state (at most 200 items, 30 days); live items are rebuilt from the thing that holds them. `~/.clagentic/console/activity-acks.json` holds each user's acks (30 days), keyed by user id, `_default` for a daemon without accounts.
+- **Reclaim and restart notices.** The idle-reap and memory-shed notice goes only to the viewers who may see the session. The restart notice is told once to each person who may see the session.
+
 ## Session Storage
 
 Sessions live at `~/.clagentic/sessions/{encoded-cwd}/{cliSessionId}.jsonl`, one JSONL line per event:

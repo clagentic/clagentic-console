@@ -324,3 +324,32 @@ test("a running private session's activity is not announced to members who canno
   assert.deepEqual(got(b1, function (m) { return m.type === "session_io" && m.id === priv.localId; }), []);
   priv.isProcessing = false;
 });
+
+// --- the activity feed ----------------------------------------------------------------
+
+test("activity: an idle-reap or memory-shed notice of a private session reaches only the viewers who may see it", async function () {
+  var sessionReclaim = require("../lib/session-reclaim");
+  var rows = [
+    { source: "idle-reap", reason: "idle_reap", cause: "Ended after an idle spell." },
+    { source: "memory-reclaim", reason: "memory_pressure_reclaim", cause: "Memory pressure reclaimed this session." },
+  ];
+  var a1 = await connect("alice");
+  var b1 = await connect("bob");
+  var c1 = await connect("carol");
+  for (var row of rows) {
+    var priv = makeSession("alice", "private");
+    priv.activeTaskToolIds = { toolu_r: true };
+    priv.taskLabels = { toolu_r: "Private reviewer " + row.source };
+    [a1, b1, c1].forEach(function (c) { c.inbox.length = 0; });
+    // The callers hand the announcer the project-wide send.
+    sessionReclaim.announceLiveAgentReclaim({ session: priv, sm: SM, send: CTX.send, slug: "team", reason: row.reason, source: row.source, cause: row.cause });
+    var isNotice = function (m) { return m.type === "diagnostic" && m.source === row.source; };
+    await a1.waitFor(isNotice);
+    await harness.settle(200);
+    assert.match(got(a1, isNotice)[0].message, /Private reviewer/, row.source + ": the owner is told");
+    [b1, c1].forEach(function (c) {
+      assert.deepEqual(got(c, isNotice), [], row.source + ": nobody else gets the notice");
+      assert.ok(!JSON.stringify(c.inbox).includes("Private reviewer"), row.source + ": nor the agents' names");
+    });
+  }
+});
