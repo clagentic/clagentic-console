@@ -184,7 +184,10 @@ test("the reminder carries a count and the oldest age, and names every waiting a
   } finally { await w.done(); }
 });
 
-test("answering recounts the reminder at once without a new push, and the last answer closes it", async function () {
+// A reminder is a push alone now: answering one of two prompts raises no new push
+// (nothing late re-alerts) and leaves the shown reminder, and the last answer
+// closes it on every device.
+test("answering one prompt of two sends no new push and keeps the reminder, and the last answer closes it", async function () {
   var w = world();
   try {
     var session = w.addSession(1);

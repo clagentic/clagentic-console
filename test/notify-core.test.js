@@ -267,7 +267,9 @@ test("one resolve() closes the feed item and the push of a prompt together (AC1)
   assert.equal(push.sent.filter(function (s) { return s.payload.type === "notify_close"; }).length, 1, "the push is closed");
 });
 
-test("a prompt settled through the registry closes its feed item and its push (AC1)", function () {
+// The push close is the row above (a resolve closes the item and the push); this
+// notification names no push text, so the registry's settle has only the item to close.
+test("a prompt settled through the registry closes its feed item (AC1)", function () {
   var push = fakePush();
   var session = { localId: 6, title: "S", ownerId: "u1" };
   var registry = createPromptRegistry({

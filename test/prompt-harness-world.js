@@ -323,7 +323,8 @@ async function createServer(opts) {
 
     /** The feed's prompt items still held (a permission request's feed item). */
     promptItems: function () {
-      return feed.list(function (item) { return item.source === "prompt"; });
+      // No feed when the harness runs a lib from before the feed existed.
+      return feed ? feed.list(function (item) { return item.source === "prompt"; }) : [];
     },
 
     /** The feed's item for a prompt (its card's data is in item.meta), or undefined. */

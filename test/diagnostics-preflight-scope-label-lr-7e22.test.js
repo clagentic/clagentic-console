@@ -24,6 +24,7 @@ var test = require("node:test");
 var assert = require("node:assert/strict");
 var fs = require("fs");
 var path = require("path");
+var bodyOf = require("./helpers/source-body").bodyOf;
 
 var DIAGNOSTICS_JS = fs.readFileSync(
   path.join(__dirname, "../lib/public/modules/diagnostics.js"),
@@ -31,9 +32,7 @@ var DIAGNOSTICS_JS = fs.readFileSync(
 );
 
 test("diagnostics.js: addDiagnostic reads msg.scope onto the entry", () => {
-  var idx = DIAGNOSTICS_JS.indexOf("export function addDiagnostic");
-  assert.ok(idx !== -1, "expected addDiagnostic to be exported");
-  var block = DIAGNOSTICS_JS.slice(idx, idx + 1400);
+  var block = bodyOf(DIAGNOSTICS_JS, "export function addDiagnostic");
 
   assert.match(
     block,
@@ -43,9 +42,7 @@ test("diagnostics.js: addDiagnostic reads msg.scope onto the entry", () => {
 });
 
 test("diagnostics.js: the panel row passes entry.scope into _formatSource, so two preflight warnings read apart", () => {
-  var idx = DIAGNOSTICS_JS.indexOf("function _diagnosticRow");
-  assert.ok(idx !== -1, "expected _diagnosticRow to exist");
-  var block = DIAGNOSTICS_JS.slice(idx, idx + 1200);
+  var block = bodyOf(DIAGNOSTICS_JS, "function _diagnosticRow");
 
   assert.match(
     block,

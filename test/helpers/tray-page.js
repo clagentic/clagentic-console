@@ -48,7 +48,9 @@ async function page(t) {
   p.store = (await import(dom.moduleUrl("store.js"))).store;
   p.store.set({ currentSlug: "proj-a", activeSessionId: 1 });
   var wsRef = await import(dom.moduleUrl("ws-ref.js"));
-  wsRef.setWs({ readyState: 1, send: function (raw) { p.sent.push(JSON.parse(raw)); } });
+  var socket = { readyState: 1, send: function (raw) { p.sent.push(JSON.parse(raw)); } };
+  wsRef.setWs(socket);
+  p.setConnected = function (up) { socket.readyState = up ? 1 : 3; };
   p.feed = await import(dom.moduleUrl("activity-feed-store.js"));
   p.feed.handleActivitySnapshot({ at: 1, items: [] });
   p.tray = await import(dom.moduleUrl("activity-tray.js"));

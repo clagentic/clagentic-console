@@ -12,6 +12,7 @@ var path = require("path");
 var { pathToFileURL } = require("url");
 
 var dom = require("./fake-dom-prompt-cards");
+var page = require("./helpers/tray-page").page;
 
 var MODULES = path.join(__dirname, "..", "lib", "public", "modules");
 
@@ -125,30 +126,36 @@ test("Decline from the offer itself, before any confirm, sends the same action",
   assert.deepEqual(c.sent, [{ type: "build_update_decline" }]);
 });
 
-test("a diagnostic cannot name an action the client does not know: the log row is words, never a button", async function (t) {
-  var c = await client(t);
-  var host = new dom.FakeElement("div");
-  global.document.body.appendChild(host);
-  c.diagnostics.addDiagnostic({
-    type: "diagnostic", severity: "warning", source: "x", message: "m",
+test("a diagnostic cannot name an action the client does not know: no confirm step, and the log row is words with only its dismiss", async function (t) {
+  var p = await page(t);
+  // Even carrying a token and the offer's own source, an action the client does
+  // not know is not the confirm step.
+  p.diagnostics.addDiagnostic({
+    type: "diagnostic", severity: "warning", source: "build-update", message: "m",
+    buildUpdate: Object.assign({ token: "tok-x" }, BUILDS),
     actionable: { label: "Do it", action: "shutdown_server" },
   });
-  assert.equal(global.document.body.querySelectorAll("button").length, 0, "nothing the diagnostic names is wired to a click");
-  assert.deepEqual(c.sent, []);
+  assert.equal(p.offer.buildConfirmHeld(), false, "the unknown action is not wired to anything");
+  p.diagBtn.click();
+  var rows = p.rows(p.diagPanel);
+  assert.equal(rows.length, 1, "the diagnostic is in the log");
+  assert.deepEqual(rows[0].querySelectorAll("button").map(function (b) { return b.className; }), ["list-panel-row-dismiss diagnostics-item-dismiss"], "the row holds no action button");
+  assert.deepEqual(p.sent, []);
 });
 
 test("a retraction removes the confirm step, and leaves other diagnostics alone", async function (t) {
-  var c = await client(t);
-  c.diagnostics.addDiagnostic(confirmOffer("tok-4"));
-  assert.equal(c.offer.buildConfirmHeld(), true);
-  c.diagnostics.addDiagnostic({ type: "diagnostic", severity: "warning", source: "preflight", message: "unrelated" });
+  var p = await page(t);
+  p.diagnostics.addDiagnostic(confirmOffer("tok-4"));
+  assert.equal(p.offer.buildConfirmHeld(), true);
+  p.diagnostics.addDiagnostic({ type: "diagnostic", severity: "warning", source: "preflight", message: "unrelated" });
 
-  c.diagnostics.retractDiagnostics("build-update");
-  assert.equal(c.offer.buildConfirmHeld(), false);
-  c.draw();
-  assert.equal(c.button("Restart now"), null);
-  assert.ok(c.button("Restart"), "the offer itself is the feed's, not the retraction's");
-  assert.deepEqual(c.sent, []);
+  p.diagnostics.retractDiagnostics("build-update");
+  assert.equal(p.offer.buildConfirmHeld(), false);
+  p.diagBtn.click();
+  var left = p.rows(p.diagPanel);
+  assert.equal(left.length, 1, "only the retracted source's entry went");
+  assert.match(left[0].textContent, /unrelated/);
+  assert.deepEqual(p.sent, []);
 });
 
 test("a re-issued confirmation replaces the spent one: the newer token is the one sent", async function (t) {

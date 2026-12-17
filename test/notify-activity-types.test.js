@@ -480,6 +480,14 @@ test("a targeted activity item is withheld from other viewers on connect and on 
     assert.equal(audience.canSee(item, { userId: "u2", proof: { authenticated: true } }), true);
     assert.equal(audience.canSee(item, { userId: "u3", proof: { authenticated: true } }), false);
     assert.deepEqual(live.map(function (l) { return l.to; }), ["u2"]);
+    // The connect path: the snapshot each user is handed holds it for u2 alone.
+    var snapshotOf = function (id) {
+      var out = null;
+      held.connect({ _clagenticUser: { id: id }, _clagenticAuthenticated: true }, function (ws, m) { out = m; });
+      return out.items.length;
+    };
+    assert.equal(snapshotOf("u2"), 1);
+    assert.equal(snapshotOf("u3"), 0);
   } finally {
     testFeed.removeFeed(held);
   }

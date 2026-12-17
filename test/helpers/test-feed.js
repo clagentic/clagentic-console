@@ -29,9 +29,16 @@ function installFeed(overrides) {
   return feed;
 }
 
+/**
+ * Takes the feed out. Everything that matters is done on return: it is no longer
+ * the installed one and its pending delivery is dropped (feed.stop does both
+ * before it returns). What stop's promise waits for is a write the feed's
+ * in-memory stores here do not make, so there is nothing for a caller to await,
+ * and a caller that forgets to cannot overlap the next test's feed.
+ */
 function removeFeed(feed) {
   activityFeed.uninstall(feed);
-  return feed.stop();
+  feed.stop();
 }
 
 module.exports = { installFeed: installFeed, removeFeed: removeFeed };

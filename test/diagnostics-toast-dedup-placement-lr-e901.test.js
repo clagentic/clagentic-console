@@ -29,6 +29,7 @@ var test = require("node:test");
 var assert = require("node:assert/strict");
 var fs = require("fs");
 var path = require("path");
+var bodyOf = require("./helpers/source-body").bodyOf;
 
 var DIAGNOSTICS_JS = fs.readFileSync(
   path.join(__dirname, "../lib/public/modules/diagnostics.js"),
@@ -48,9 +49,7 @@ var OVERLAY_CSS = fs.readFileSync(
 // ---------------------------------------------------------------------------
 
 test("diagnostics.js: addDiagnostic checks for a duplicate before recording an entry", () => {
-  var idx = DIAGNOSTICS_JS.indexOf("export function addDiagnostic");
-  assert.ok(idx !== -1, "expected addDiagnostic to be exported");
-  var block = DIAGNOSTICS_JS.slice(idx, idx + 1000);
+  var block = bodyOf(DIAGNOSTICS_JS, "export function addDiagnostic");
 
   assert.match(
     block,
@@ -65,9 +64,7 @@ test("diagnostics.js: addDiagnostic checks for a duplicate before recording an e
 });
 
 test("diagnostics.js: dedup identity includes source, scope, and message", () => {
-  var idx = DIAGNOSTICS_JS.indexOf("function _diagnosticKey");
-  assert.ok(idx !== -1, "expected a _diagnosticKey helper to exist");
-  var block = DIAGNOSTICS_JS.slice(idx, idx + 300);
+  var block = bodyOf(DIAGNOSTICS_JS, "function _diagnosticKey");
 
   assert.match(block, /msg\.source/, "dedup key must include source");
   assert.match(block, /msg\.scope/,
@@ -94,9 +91,7 @@ test("diagnostics.js: dedup uses a bounded time window, not a permanent block", 
 // The container is now the one shared overlay stack (overlay.css), not a
 // diagnostics-only #diagnostic-toast-container.
 test("overlay.css: .overlay-stack is a fixed, corner-anchored, gap-stacked container", () => {
-  var idx = OVERLAY_CSS.indexOf(".overlay-stack {");
-  assert.ok(idx !== -1, "expected .overlay-stack rule to exist");
-  var block = OVERLAY_CSS.slice(idx, idx + 600);
+  var block = bodyOf(OVERLAY_CSS, ".overlay-stack {");
 
   assert.match(block, /position:\s*fixed/, "container must be position:fixed");
   assert.match(block, /display:\s*flex/, "container must use flex layout for stacking");
@@ -119,9 +114,7 @@ test("diagnostics.js: a diagnostic draws no card of its own, in the stack or on 
 });
 
 test("overlay.css: the phone keeps the top-anchor behavior on the stack (lr-2fdd intact)", () => {
-  var idx = OVERLAY_CSS.indexOf("@media (max-width: 768px)");
-  assert.ok(idx !== -1, "expected a mobile media query to exist");
-  var block = OVERLAY_CSS.slice(idx, idx + 400);
+  var block = bodyOf(OVERLAY_CSS, "@media (max-width: 768px)");
 
   assert.match(
     block,

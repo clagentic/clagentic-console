@@ -143,6 +143,28 @@ test("the next startup tells the operator which agents were interrupted, once", 
   assert.equal(again.pendingAutoResumeAgents, null);
 });
 
+// The notice follows the session's own access verdict, and every other answer
+// is a refusal: no viewer, no project access, or a verdict of "no".
+var FAIL_CLOSED_ROWS = [
+  { name: "no viewer at all", viewer: null, access: function () { return true; }, projectOk: true },
+  { name: "a viewer without access to the project", viewer: { userId: "u1", proof: { authenticated: true } }, access: function () { return true; }, projectOk: false },
+  { name: "a viewer the session's access verdict refuses", viewer: { userId: "u1", proof: { authenticated: true } }, access: function () { return false; }, projectOk: true },
+  { name: "the verdict allowing the viewer is the one case that passes", viewer: { userId: "u1", proof: { authenticated: true } }, access: function () { return true; }, projectOk: true, sees: true },
+];
+
+FAIL_CLOSED_ROWS.forEach(function (row) {
+  test("the restart notice's audience: " + row.name + (row.sees ? " sees it" : " sees nothing"), function () {
+    var audience = require("../lib/activity-feed/audience").createAudience({
+      projectAccess: { canAccess: function () { return row.projectOk; } },
+      isMultiUser: function () { return true; },
+      listAdmins: function () { return []; },
+      sessionAccessOf: function () { return row.access(); },
+    });
+    var item = { slug: "proj", sessionId: "1", audience: { ownerId: null, admins: false, sessionAccess: true }, followsOwner: false };
+    assert.equal(audience.canSee(item, row.viewer), row.sees === true);
+  });
+});
+
 function freshProject(slug) {
   var dir = path.join(H.home, "extra", slug);
   fs.mkdirSync(dir, { recursive: true });

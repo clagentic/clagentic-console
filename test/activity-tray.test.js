@@ -106,6 +106,20 @@ var ROWS = [
       p.arrive(prompt("a", { slug: "proj-b" }));
       assert.equal(p.stack.querySelectorAll(".notif-banner").length, 1, "the prompt interrupts");
     } },
+  { name: "AC3: a second init of the banners takes down the ones the first drew, so none is orphaned",
+    run: async function (p) {
+      p.snapshot([]);
+      p.arrive(prompt("a", { slug: "proj-b" }));
+      // A banner leaving the stack is marked "hide" at once and unhooked after its exit.
+      var standing = function () {
+        return p.stack.querySelectorAll(".notif-banner").filter(function (b) { return !b.classList.contains("hide"); }).length;
+      };
+      assert.equal(standing(), 1);
+      p.notif.initAppNotifications();
+      assert.equal(standing(), 0, "the earlier init's banner is on its way out with its memory");
+      p.snapshot([prompt("a", { slug: "proj-b" })]);
+      assert.equal(standing(), 0, "and a snapshot draws no banner of its own");
+    } },
   { name: "AC3: a prompt of the session on screen is answered in the tray, and another session's prompt only opens",
     run: async function (p) {
       p.snapshot([
@@ -129,6 +143,46 @@ var ROWS = [
       assert.deepEqual(labels, ["Restart", "Decline"]);
       row.querySelectorAll(".activity-row-action")[1].click();
       assert.deepEqual(p.sent, [{ type: "build_update_decline" }]);
+    } },
+  { name: "AC4: a Decline pressed while disconnected is kept, says so, and is sent when the connection is back",
+    run: async function (p) {
+      p.snapshot([offer()]);
+      p.activityBtn.click();
+      p.setConnected(false);
+      var button = rowOf(p, "system:build_update_offer:1").querySelectorAll(".activity-row-action")[1];
+      button.click();
+      assert.deepEqual(p.sent, [], "nothing reached the socket");
+      assert.match(button.parentNode.querySelector(".build-update-send-failed").textContent, /Decline will be sent when it reconnects/);
+      assert.ok(rowOf(p, "system:build_update_offer:1"), "the row stays");
+      p.setConnected(true);
+      p.snapshot([offer()]);
+      assert.deepEqual(p.sent, [{ type: "build_update_decline" }], "sent on the reconnect's snapshot, once");
+      p.snapshot([offer()]);
+      assert.equal(p.sent.length, 1, "and not again");
+    } },
+  { name: "AC4: the offer's buttons work from the keyboard's click and do not close the tray; Escape still does",
+    run: async function (p) {
+      p.snapshot([offer()]);
+      p.activityBtn.click();
+      var restart = rowOf(p, "system:build_update_offer:1").querySelectorAll(".activity-row-action")[0];
+      restart.click();
+      p.clickAt(restart);
+      assert.equal(p.sent.length, 1, "the button sent its request");
+      assert.equal(p.isOpen(p.trayPanel), true, "a press inside the row leaves the tray open");
+      p.focused.length = 0;
+      p.escape();
+      assert.equal(p.isOpen(p.trayPanel), false, "Escape closes the tray");
+      assert.deepEqual(p.focused, [p.activityBtn]);
+    } },
+  { name: "AC4: a pending Decline is dropped when the offer is gone by the time the connection is back",
+    run: async function (p) {
+      p.snapshot([offer()]);
+      p.setConnected(false);
+      p.activityBtn.click();
+      rowOf(p, "system:build_update_offer:1").querySelectorAll(".activity-row-action")[1].click();
+      p.setConnected(true);
+      p.snapshot([]);
+      assert.deepEqual(p.sent, [], "the offer is already withdrawn: nothing to decline");
     } },
   { name: "AC4: Restart asks the daemon to restart, and the row leaves with the offer when the server withdraws it",
     run: async function (p) {
@@ -195,22 +249,22 @@ var ROWS = [
     } },
 ];
 
+ROWS.push({ name: "the store's selectors: sections, count and clearable ids read the same list",
+  run: async function (p) {
+    var list = [prompt("a"), prompt("b", { acked: true }), running("r"), scheduled("s2", 200), scheduled("s1", 100), item({ id: "n1" }), item({ id: "c1", acked: true })];
+    var s = p.feed.sectionsOf(list);
+    assert.deepEqual(s.needs.map(function (i) { return i.id; }), ["a"], "an acked prompt is in no section");
+    assert.deepEqual(s.scheduled.map(function (i) { return i.id; }), ["s1", "s2"], "soonest first");
+    assert.deepEqual(s.recent.map(function (i) { return i.id; }), ["n1", "c1"], "the uncleared first");
+    assert.equal(p.feed.needsCount(list), 1);
+    assert.deepEqual(p.feed.clearableRecentIds(list), ["n1"]);
+  } });
+
 ROWS.forEach(function (row) {
   test(row.name, async function (t) {
     var p = await page(t);
     await row.run(p);
   });
-});
-
-test("the store's selectors: sections, count and clearable ids read the same list", async function (t) {
-  var p = await page(t);
-  var list = [prompt("a"), prompt("b", { acked: true }), running("r"), scheduled("s2", 200), scheduled("s1", 100), item({ id: "n1" }), item({ id: "c1", acked: true })];
-  var s = p.feed.sectionsOf(list);
-  assert.deepEqual(s.needs.map(function (i) { return i.id; }), ["a"], "an acked prompt is in no section");
-  assert.deepEqual(s.scheduled.map(function (i) { return i.id; }), ["s1", "s2"], "soonest first");
-  assert.deepEqual(s.recent.map(function (i) { return i.id; }), ["n1", "c1"], "the uncleared first");
-  assert.equal(p.feed.needsCount(list), 1);
-  assert.deepEqual(p.feed.clearableRecentIds(list), ["n1"]);
 });
 
 test("the module is in the page's client files and under the size ceiling", function () {

@@ -119,7 +119,8 @@ test("AC1: the snapshot replaces notifications_state on connect and holds only w
   var order = views.alice.inbox.map(function (m) { return m.type; });
   assert.ok(order.indexOf("activity_snapshot") !== -1, "the feed's snapshot is sent on connect");
   assert.equal(order.indexOf("notifications_state"), -1, "and no notification list is, on any connection");
-  assert.ok(order.indexOf("notification_prefs") < order.indexOf("activity_snapshot"), "the preferences come first: the page decides on a banner from them");
+  assert.ok(order.indexOf("notification_prefs") !== -1, "the preferences are sent");
+  assert.ok(order.indexOf("notification_prefs") < order.indexOf("activity_snapshot"),"the preferences come first: the page decides on a banner from them");
   assert.equal(typeof views.alice.snapshot.at, "number", "the snapshot says when it was taken");
 
   function seen(key) {
@@ -374,6 +375,30 @@ test("AC6: the restart notice reaches each person who may see the session, and e
   assert.equal(restartItem(daveLater).acked, false, "their ack is their own");
   var carolLater = await connect("team", "carol");
   assert.equal(restartItem(carolLater).acked, true);
+});
+
+// A project member who is not the session's owner: the notice follows the session's
+// own visibility (canAccessSession), through the real wire.
+var VISIBILITY_ROWS = [
+  { name: "a private session's restart notice does not reach a project member who is not its owner", visibility: "private", reaches: false },
+  { name: "a shared session's restart notice does reach the same member", visibility: "shared", reaches: true },
+];
+
+VISIBILITY_ROWS.forEach(function (row) {
+  test("AC6: " + row.name, async function () {
+    var s = session("alice", { sessionVisibility: row.visibility });
+    s.hidden = true;
+    s.cliSessionId = "cli-ac6-" + row.visibility;
+    s.pendingAutoResume = true;
+    s.pendingAutoResumeReason = "daemon_restart";
+    s.pendingAutoResumeAgents = ["Watcher"];
+    require("../lib/session-reclaim").surfaceRestartReclaims({ sm: SM, slug: "team" });
+    var isRestart = function (i) { return i.kind === "restart" && i.sessionId === String(s.localId); };
+    var owner = await connect("team", "alice");
+    assert.equal(heldBy(owner, isRestart).length, 1, "the owner holds it either way");
+    var member = await connect("team", "bob");
+    assert.equal(heldBy(member, isRestart).length, row.reaches ? 1 : 0);
+  });
 });
 
 // --- AC8 -------------------------------------------------------------------

@@ -88,10 +88,9 @@ function daemonWorld(o) {
       feed.connect({ _clagenticUser: { id: ADMIN }, _clagenticAuthenticated: true }, function (ws, m) { out = m; });
       return out;
     },
-    // What the daemon's decline hook does (lib/daemon.js onDeclineBuildUpdate).
+    // The daemon's decline hook (lib/daemon.js onDeclineBuildUpdate).
     decline: function () {
-      standing.declined();
-      buildNotify.resolveBuildOffer(env);
+      buildNotify.declineBuildOffer(standing, env);
     },
     done: function () { return testFeed.removeFeed(feed); },
   };
@@ -206,7 +205,7 @@ test("AC5: with the system push preference off, the offer is not pushed to the p
 function makeCtx(opts) {
   var noop = function () {};
   return {
-    cwd: "/tmp/test-build-offer-feed", slug: "lore", osUsers: false, currentVersion: "0.0.0",
+    cwd: "/tmp/test-build-offer-feed", slug: "proj", osUsers: false, currentVersion: "0.0.0",
     sm: { sessions: new Map(), currentModel: null, saveSessionFile: noop },
     sdk: {}, tm: { list: function () { return []; } }, clients: new Set(),
     send: noop, sendTo: function (ws, msg) { ws._deliver(msg); },

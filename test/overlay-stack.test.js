@@ -2527,12 +2527,11 @@ test("C3b panel over a dialog: the update_available route, by tray row or push, 
   m.modals.showConfirm("Sure?", function () {});
   var dialog = m.top();
   assert.equal(await settings.openServerSettings(), false, "the one way into server settings resolves false over a dialog");
-  // The row's Open and the push tap both go through the one router, which holds a
-  // system route until its place opens; the place refuses over a dialog.
-  notifyClient.routeTo({ slug: null, sessionId: null }, "update_available");
+  // The tray row's Open and the push tap both end in this one router call, which
+  // holds a system route until its place opens; the place refuses over a dialog.
   notifyClient.routeTo({ slug: null, sessionId: null }, "update_available");
   await new Promise(function (resolve) { setImmediate(resolve); });
-  assert.equal(settings.isSettingsOpen(), false, "an Open on the row and a push tap open no panel under the scrim");
+  assert.equal(settings.isSettingsOpen(), false, "the route (a row's Open, a push tap) opens no panel under the scrim");
   assert.equal(root.classList.contains("hidden"), true, "its node stays hidden");
   assert.equal(m.top(), dialog, "the dialog is the only modal");
   assert.equal(gear.classList.contains("active"), false, "the gear does not show it open");

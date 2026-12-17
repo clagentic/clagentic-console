@@ -47,7 +47,7 @@ function liveSession(id, processing) {
 function makeCtx(opts, sessions) {
   var noop = function () {};
   return {
-    cwd: "/tmp/test-restart-ws-entry", slug: "lore", osUsers: false, currentVersion: "0.0.0",
+    cwd: "/tmp/test-restart-ws-entry", slug: "proj", osUsers: false, currentVersion: "0.0.0",
     sm: { sessions: sessions, currentModel: null, saveSessionFile: noop },
     sdk: {}, tm: { list: function () { return []; } }, clients: new Set(),
     send: function (msg) { ctxBroadcast.push(msg); },
@@ -99,7 +99,7 @@ async function rig(t) {
         loadedContentHash: "h-old", installedContentHash: "h-new",
       };
     },
-    getProjects: function () { return [{ slug: "lore", sm: { sessions: sessions } }]; },
+    getProjects: function () { return [{ slug: "proj", sm: { sessions: sessions } }]; },
     listChanges: async function () { return { available: true, commits: [], truncated: false, reason: null }; },
     restart: function () { restarts += 1; },
     log: function (line) { lines.push(line); },
@@ -281,6 +281,7 @@ test("a confirmed restart tells the requester once, in its own toast, and leaves
   tab.send({ type: "restart_for_build_update", requestId: "bu-repeat" });
   await flush();
   assert.equal(r.frames.length, 2, "no prompt was left to click");
+  assert.ok(!tab.got.some(function (m) { return m.type === "diagnostic" && m.buildUpdate; }), "the repeat is issued no new confirm step to click");
   t.mock.timers.tick(400);
   assert.equal((r.container.textContent.match(pending) || []).length, 1);
   assert.equal(r.restarts(), 1);
