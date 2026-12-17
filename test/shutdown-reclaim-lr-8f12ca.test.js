@@ -19,7 +19,6 @@ var settle = harness.settle;
 
 var H = null;
 var sessions = null;
-var sessionReclaim = null;
 
 function ctxOf(slug) {
   var found = null;
@@ -63,7 +62,6 @@ test.before(async function () {
     },
   });
   sessions = require("../lib/sessions");
-  sessionReclaim = require("../lib/session-reclaim");
 });
 
 test.after(async function () {
@@ -112,8 +110,15 @@ test("shutdown marks a session with a live background agent resumable and leaves
   assert.ok(!byCli(reloaded, "cli-shutdown-stale").pendingAutoResume);
 });
 
+// The shutdown above stopped the daemon's feed, as a real daemon's exit does; a
+// new start has one again.
+function startFeedAgain() {
+  require("../lib/activity-feed").install(H.relay.activityFeed);
+}
+
 test("the next startup tells the operator which agents were interrupted, once", function () {
   var relay = H.relay;
+  startFeedAgain();
   relay.addProject(H.dirs.p, "p-restarted", "p-restarted", null, null, null);
   var sm = ctxOf("p-restarted").getSessionManager();
   var s = byCli(sm, "cli-shutdown-agent");
@@ -126,13 +131,11 @@ test("the next startup tells the operator which agents were interrupted, once", 
   assert.match(notice.text, /Clagentic: Console shut down or restarted/);
   assert.match(notice.text, /background agent "Review the diff"/);
 
-  assert.deepEqual(sessionReclaim.restartDiagnostics(sm, "p-restarted"), [], "no canSee: fail closed");
-  assert.deepEqual(sessionReclaim.restartDiagnostics(sm, "p-restarted", null), [], "null canSee: fail closed");
-  var diag = sessionReclaim.restartDiagnostics(sm, "p-restarted", function () { return true; });
-  assert.equal(diag.length, 1);
-  assert.equal(diag[0].type, "diagnostic");
-  assert.match(diag[0].message, /Review the diff/);
-  assert.deepEqual(sessionReclaim.restartDiagnostics(sm, "p-restarted", function () { return false; }), []);
+  // The feed carries it: one item for the session, for everyone who may see it.
+  var held = H.relay.activityFeed.list(function (item) { return item.kind === "restart" && item.slug === "p-restarted"; });
+  assert.equal(held.length, 1);
+  assert.match(held[0].detail, /Review the diff/);
+  assert.equal(held[0].audience.sessionAccess, true);
 
   // The persisted names are spent, so another restart does not repeat the notice.
   var again = byCli(managerOver(H.dirs.p), "cli-shutdown-agent");
@@ -147,7 +150,7 @@ function freshProject(slug) {
   return { dir: dir, sm: ctxOf(slug).getSessionManager() };
 }
 
-test("AC1: through the connection handler, the restart notice goes to the first client and to no later connect", async function () {
+test("AC1: through the connection handler, the restart notice is in the feed snapshot of every connect, and a person's ack clears it for them on every device", async function () {
   var p = freshProject("p-once");
   var s = running(p.sm.createSessionRaw({}));
   s.cliSessionId = "cli-once";
@@ -155,22 +158,30 @@ test("AC1: through the connection handler, the restart notice goes to the first 
   s.taskLabels = { toolu_o: "Watcher" };
   p.sm.saveSessionFile(s);
   await H.relay.destroyAll();
+  startFeedAgain();
   H.relay.addProject(p.dir, "p-once-restarted", "p-once-restarted", null, null, null);
 
   var isNotice = function (m) { return m.type === "diagnostic" && m.source === "daemon-restart"; };
+  var restartItem = function (m) {
+    return m.type === "activity_snapshot" ? m.items.filter(function (i) { return i.kind === "restart"; })[0] : null;
+  };
   var first = await H.connect("p-once-restarted", null);
   assert.ok(first.ok, "connected: " + JSON.stringify(first));
-  await first.waitFor(function (m) { return m.type === "info"; });
-  var told = first.inbox.filter(isNotice);
-  assert.equal(told.length, 1, "the first connect is told");
-  assert.match(told[0].message, /Watcher/);
+  var snap = await first.waitFor(function (m) { return m.type === "activity_snapshot"; });
+  var told = restartItem(snap);
+  assert.ok(told, "the first connect is told, in the feed");
+  assert.match(told.detail, /Watcher/);
+  assert.equal(told.acked, false);
+  assert.deepEqual(first.inbox.filter(isNotice), [], "no diagnostic carries it any more");
 
-  // A reload, a phone resuming, a second device: connects after the first.
+  // Cleared once: a reload, a phone resuming, a second device see it cleared.
+  first.send({ type: "activity_ack", ids: [told.id] });
+  await settle();
   for (var i = 0; i < 2; i++) {
     var later = await H.connect("p-once-restarted", null);
-    await later.waitFor(function (m) { return m.type === "info"; });
-    await later.waitFor(function (m) { return m.type === "session_list"; });
-    assert.deepEqual(later.inbox.filter(isNotice), [], "connect " + (i + 2) + " is not told again");
+    var again = await later.waitFor(function (m) { return m.type === "activity_snapshot"; });
+    assert.equal(restartItem(again).acked, true, "connect " + (i + 2) + " holds it as cleared");
+    assert.deepEqual(later.inbox.filter(isNotice), [], "no diagnostic on connect " + (i + 2));
   }
   // The transcript entry is what stays for every client.
   var kept = byCli(ctxOf("p-once-restarted").getSessionManager(), "cli-once");

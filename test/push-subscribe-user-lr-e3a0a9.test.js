@@ -143,7 +143,6 @@ test("a push aimed at a user with no subscription logs one no-subscription line,
 // and the log line are what the device and the operator would see.
 
 var { createPromptRegistry } = require("../lib/prompt-registry");
-var { attachNotifications } = require("../lib/project-notifications");
 var { createPromptReminders } = require("../lib/prompt-reminders");
 var { pushForSession } = require("../lib/push-audience");
 var { attachUserMention } = require("../lib/project-user-mention");
@@ -153,19 +152,16 @@ var MIN = 60000;
 function reminderWorld(push, ownerId) {
   var clock = { t: 1000000 };
   var session = { localId: 1, title: "Session 1", ownerId: ownerId };
-  var nm = attachNotifications({ broadcastAll: function () {}, sendToUser: function () {}, pushModule: null });
   var registry = createPromptRegistry({
     index: Object.create(null),
     getSession: function () { return session; },
     sendAndRecord: function () {},
     saveSessionFile: function () {},
-    getNotificationsModule: function () { return nm; },
     getProjectName: function () { return "proj"; },
   });
   var realNow = Date.now;
   Date.now = function () { return clock.t; };
   var rem = createPromptReminders({
-    notifications: nm,
     push: push,
     isMultiUser: function () { return true; },
     listAdmins: function () { return []; },

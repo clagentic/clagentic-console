@@ -136,9 +136,7 @@ test("the hints reach the prompt record, the recorded request, the connect snaps
       assert.deepEqual(m.matchedAskRule, RULE, m.type + " carries matchedAskRule");
     });
 
-    var state = null;
-    server.notifications.sendConnectionState({}, function (ws, msg) { state = msg; });
-    var notif = state.notifications.filter(function (n) { return n.type === "permission_request" && n.meta.requestId === opened.id; })[0];
+    var notif = server.promptItem(opened.id);
     assert.ok(notif, "the banner notification exists");
     assert.equal(notif.meta.suppressAlwaysAllowRule, true, "the banner is told not to offer Allow for session");
     assert.equal(notif.meta.defaultToNo, true);
@@ -414,9 +412,7 @@ test("the banner offers Allow for session only for an ask a session grant can an
     for (var i = 0; i < OFFER_ROWS.length; i++) {
       var row = OFFER_ROWS[i];
       var opened = ask(server, row.hints, "Bash", VARIABLE_COMMAND);
-      var state = null;
-      server.notifications.sendConnectionState({}, function (ws, msg) { state = msg; });
-      var notif = state.notifications.filter(function (n) { return n.type === "permission_request" && n.meta.requestId === opened.id; })[0];
+      var notif = server.promptItem(opened.id);
       var offered = decisionsOf(banner.bannerActions("permission", notif.meta)).indexOf("allow_always") !== -1;
       assert.equal(offered, row.offered, row.name + ": the banner's Allow for session");
     }

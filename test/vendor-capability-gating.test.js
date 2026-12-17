@@ -146,11 +146,19 @@ test("a notification for a registered fake agent is titled from the registry", a
     var registry = lib("yoke").registry;
     registry.register(fakeDescriptor());
     try {
-      server.notifications.notify("auth_required", { vendor: "fake", loginCommand: "fake-agent signin", slug: "harness" });
-      var state = null;
-      server.notifications.sendConnectionState({}, function (ws, msg) { state = msg; });
-      var created = state.notifications.filter(function (n) { return n.type === "auth_required"; });
-      assert.equal(created[0].title, "Fake Agent is not logged in");
+      // The sign-in notice as a session raises it: the facts are the registry's.
+      var facts = lib("vendor-auth").authRequiredFacts("fake");
+      lib("auth-required-notify").notifyAuthRequired(null, {
+        slug: "harness",
+        session: server.session,
+        title: facts.title,
+        vendor: facts.vendor,
+        loginCommand: facts.loginCommand,
+        linuxUser: null,
+        canAutoLogin: false,
+      });
+      var created = server.feed.list(function (item) { return item.notifyType === "auth_required"; });
+      assert.equal(created[0].title, "Fake Agent is not logged in.");
       assert.equal(created[0].meta.loginCommand, "fake-agent signin");
     } finally {
       registry.unregister("fake");

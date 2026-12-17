@@ -12,8 +12,8 @@ var fs = require("fs");
 var os = require("os");
 var path = require("path");
 
-// The banner store persists under the console config directory: keep it off
-// the host's own.
+// The feed persists under the console config directory: keep it off the host's
+// own.
 process.env.CLAGENTIC_CONSOLE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "notify-system-"));
 
 var notifyApi = require("../lib/notify");
@@ -21,11 +21,13 @@ var { SYSTEM_TYPES } = require("../lib/notify/types");
 var payloads = require("../lib/notify/payload");
 var sw = require("../lib/public/notify-sw-logic.js");
 var NotifyTarget = require("../lib/public/notify-target.js");
-var { attachNotifications } = require("../lib/project-notifications");
 var { notifyAuthRequired } = require("../lib/auth-required-notify");
 var buildNotify = require("../lib/build-update-notify");
 var { createStandingOffer } = require("../lib/build-update-standing");
 var { composeNotice } = require("../lib/build-update-offer");
+var { createAudience } = require("../lib/activity-feed/audience");
+var { specOf } = require("../lib/activity-feed/producers/notify-items");
+var testFeed = require("./helpers/test-feed");
 var { setupToolsEnv, moduleUrl } = require("./fake-dom-prompt-cards");
 
 function spyPush() {
@@ -41,27 +43,21 @@ var MULTI = function () { return true; };
 var SINGLE = function () { return false; };
 var ADMINS = function () { return ["admin-1", "admin-2"]; };
 
-// The real banner store, with what each viewer is sent recorded.
-function realStore(push, mode) {
-  var sentToUser = [];
-  var created = [];
-  var store = attachNotifications({
-    broadcastAll: function (m) { created.push({ to: "everyone", msg: m }); },
-    sendToUser: function (u, m) { created.push({ to: u, msg: m }); sentToUser.push(u); },
-    pushModule: push,
-    isMultiUser: mode || MULTI,
-    listAdmins: ADMINS,
-  });
-  store.stateFor = function (viewer) {
-    var out = null;
-    store.sendConnectionState({ _clagenticUser: viewer ? { id: viewer } : null }, function (ws, m) { out = m; }, null);
-    return out.notifications;
-  };
-  store.created = created;
-  return store;
+// The activity feed every notice of this file is told to, and what each viewer
+// of it may see.
+var feed = null;
+var viewing = null;
+test.beforeEach(function () {
+  feed = testFeed.installFeed({ isMultiUser: MULTI, listAdmins: ADMINS });
+  viewing = createAudience({ projectAccess: { canAccess: function () { return true; } }, isMultiUser: MULTI, listAdmins: ADMINS });
+});
+test.afterEach(function () { return testFeed.removeFeed(feed); });
+
+function itemsFor(viewer) {
+  return feed.list(function (item) { return viewing.canSee(item, { userId: viewer, proof: { authenticated: true } }); });
 }
 
-function offersOf(list) { return list.filter(function (n) { return n.type === "build_update_offer"; }); }
+function offersOf(list) { return list.filter(function (n) { return n.notifyType === "build_update_offer"; }); }
 
 var ASSESSMENT = { loadedBuildSha: "a".repeat(40), installedBuildSha: "b".repeat(40), installedContentHash: "h", reason: "sha" };
 
@@ -82,7 +78,7 @@ test("each system type is registered once, as category system, with its collapse
     assert.equal(type.category, "system");
     assert.equal(type.collapse, declared[name].collapse);
     assert.equal(type.audience, declared[name].audience);
-    assert.equal(type.banner, true);
+    assert.ok(specOf(name), name + " has its row in the feed, the one in-app surface");
     assert.throws(function () { notifyApi.registerType(name, { collapse: "session" }); }, /already registered/, name + " cannot be registered a second time");
   });
   assert.throws(function () { notifyApi.createTypeRegistry().register("x", { collapse: "session", audience: "everyone" }); }, /audience/);
@@ -91,27 +87,27 @@ test("each system type is registered once, as category system, with its collapse
 // AC2
 test("two sign-in notices for one session show once per surface, to the owner alone, with a target (AC2)", function () {
   var push = spyPush();
-  var store = realStore(push);
   var fields = { slug: "proj", session: { localId: 4, ownerId: "alice" }, title: "Claude is not logged in", vendor: "claude", loginCommand: "claude", linuxUser: null, canAutoLogin: false };
-  var first = notifyAuthRequired(push, store, fields);
-  var second = notifyAuthRequired(push, store, Object.assign({}, fields, { title: "Claude is not logged in (again)" }));
+  var first = notifyAuthRequired(push, fields);
+  var second = notifyAuthRequired(push, Object.assign({}, fields, { title: "Claude is not logged in (again)" }));
   assert.equal(first.tag, "n:auth_required:proj:4");
   assert.equal(second.tag, first.tag, "the platform replaces the earlier push");
   assert.deepEqual(push.calls.map(function (c) { return c.to; }), ["alice", "alice"], "no other user is pushed");
   assert.deepEqual(first.target, { slug: "proj", sessionId: "4", requestId: null });
-  var alice = store.stateFor("alice");
-  assert.equal(alice.length, 1, "the later banner replaced the earlier one");
+  var alice = itemsFor("alice");
+  assert.equal(alice.length, 1, "the later item replaced the earlier one");
   assert.equal(alice[0].title, "Claude is not logged in (again)");
-  assert.equal(alice[0].targetUserId, "alice");
+  assert.equal(alice[0].audience.ownerId, "alice");
   assert.equal(alice[0].slug, "proj");
-  assert.equal(alice[0].sessionId, 4);
-  assert.deepEqual(store.stateFor("mallory"), [], "another user is never shown it");
+  assert.equal(alice[0].sessionId, "4");
+  assert.equal(alice[0].meta.loginCommand, "claude", "the row signs in with the agent's own command");
+  assert.deepEqual(itemsFor("mallory"), [], "another user is never shown it");
   assert.equal(notifyApi.getType("auth_required").persistent, true);
 });
 
 test("a prompt resolving never closes a system notification", function () {
   var push = spyPush();
-  var core = notifyApi.notifyFor(push, null);
+  var core = notifyApi.notifyFor(push);
   core.notify("auth_required", { slug: "proj", sessionId: 4 }, { push: { title: "T", body: "B" } }, { ownerId: "alice" });
   push.calls.length = 0;
   core.resolve({ slug: "proj", sessionId: 4 }, { ownerId: "alice" });
@@ -122,8 +118,7 @@ test("a prompt resolving never closes a system notification", function () {
 // AC3
 test("the offer raised by the offer path, the standing reconcile and a repeat is one offer per surface (AC3)", async function () {
   var push = spyPush();
-  var store = realStore(push);
-  var env = { push: push, inApp: store, isMultiUser: MULTI, listAdmins: ADMINS };
+  var env = { push: push, isMultiUser: MULTI, listAdmins: ADMINS };
   var message = composeNotice(ASSESSMENT, { available: false, commits: [], truncated: false, reason: "r" });
   var direct = buildNotify.showBuildOffer(env, message);
   var standing = createStandingOffer({
@@ -140,19 +135,20 @@ test("the offer raised by the offer path, the standing reconcile and a repeat is
   assert.ok(push.calls.length >= 3);
   push.calls.forEach(function (c) { assert.equal(c.payload.tag, direct.tag, "every emit shares the core's tag"); });
   ["admin-1", "admin-2"].forEach(function (admin) {
-    assert.equal(offersOf(store.stateFor(admin)).length, 1, admin + " holds exactly one offer");
+    assert.equal(offersOf(itemsFor(admin)).length, 1, admin + " holds exactly one offer");
   });
-  assert.equal(offersOf(store.stateFor("alice")).length, 0, "a non-admin is not shown it");
-  var held = offersOf(store.stateFor("admin-1"))[0];
-  assert.equal(held.key, direct.tag);
-  assert.equal(held.meta.actionable.action, "restart_for_build_update");
+  assert.equal(offersOf(itemsFor("alice")).length, 0, "a non-admin is not shown it");
+  var held = offersOf(itemsFor("admin-1"))[0];
+  assert.deepEqual(held.actionable, ["restart", "decline"], "the row offers the two actions the offer has");
+  assert.equal(held.needsAttention, true);
+  assert.equal(held.meta.buildUpdate.loadedBuildSha, ASSESSMENT.loadedBuildSha);
   assert.equal(held.meta.buildUpdate.token, undefined, "no restart token is broadcast");
 });
 
 test("the offer and the sign-in notice are raised only through the core: no tag, dedupe or route of their own (AC7)", function () {
   ["lib/auth-required-notify.js", "lib/build-update-notify.js"].forEach(function (file) {
     var src = fs.readFileSync(path.join(__dirname, "..", file), "utf8").replace(/^\s*\/\/.*$/gm, "");
-    assert.doesNotMatch(src, /\btag\b|\.url\b|sendPush|\.show\(|diagnostic/i, file);
+    assert.doesNotMatch(src, /\btag\b|\.url\b|sendPush|\.show\(|diagnostic|inApp/i, file);
   });
   var daemon = fs.readFileSync(path.join(__dirname, "..", "lib", "daemon.js"), "utf8");
   assert.doesNotMatch(daemon, /createStandingOffer\(\{[^]*?\bbroadcast:/, "the standing offer raises and withdraws through the core, not a broadcast");
@@ -162,8 +158,7 @@ test("the offer and the sign-in notice are raised only through the core: no tag,
 // AC4
 test("resolving the offer closes it on push and in every page, for the admins (AC4)", function () {
   var push = spyPush();
-  var store = realStore(push);
-  var env = { push: push, inApp: store, isMultiUser: MULTI, listAdmins: ADMINS };
+  var env = { push: push, isMultiUser: MULTI, listAdmins: ADMINS };
   var sent = buildNotify.showBuildOffer(env, composeNotice(ASSESSMENT, null));
   push.calls.length = 0;
   buildNotify.resolveBuildOffer(env);
@@ -172,89 +167,89 @@ test("resolving the offer closes it on push and in every page, for the admins (A
   assert.equal(close.type, payloads.CLOSE_TYPE);
   assert.deepEqual(close.tags, [sent.tag]);
   assert.equal(close.closes, "build_update_offer", "the close follows the type's own preference");
-  assert.equal(offersOf(store.stateFor("admin-1")).length, 0);
-  assert.equal(store.created.filter(function (c) { return c.msg.type === "notification_dismissed"; }).length > 0, true);
+  assert.equal(offersOf(itemsFor("admin-1")).length, 0);
+  assert.equal(offersOf(itemsFor("admin-2")).length, 0);
 });
 
-test("declining the offer in one page closes it on the phone and in every other page, and is reported (AC4)", function () {
+test("declining the offer closes it on the phone and in every page, and it stays gone for the cooldown (AC4)", async function () {
   var push = spyPush();
-  var declined = [];
-  var sentToUser = [];
-  var broadcasts = [];
-  var store = attachNotifications({
-    broadcastAll: function (m) { broadcasts.push(m); },
-    sendToUser: function (u, m) { sentToUser.push({ to: u, msg: m }); },
-    pushModule: push,
-    isMultiUser: MULTI,
-    listAdmins: ADMINS,
-    onResolvedByOperator: function (type) { declined.push(type); },
+  var env = { push: push, isMultiUser: MULTI, listAdmins: ADMINS };
+  var standing = createStandingOffer({
+    listChanges: function () { return Promise.resolve({ available: true, commits: [], truncated: false, reason: null }); },
+    desired: function () { return ASSESSMENT; },
+    compose: composeNotice,
+    quietMs: 60000,
+    show: function (m) { buildNotify.showBuildOffer(env, m); },
+    retract: function () { buildNotify.resolveBuildOffer(env); },
   });
-  var env = { push: push, inApp: store, isMultiUser: MULTI, listAdmins: ADMINS };
-  buildNotify.showBuildOffer(env, composeNotice(ASSESSMENT, null));
-  var id = sentToUser.filter(function (s) { return s.msg.type === "notification_created"; })[0].msg.notification.id;
+  standing.reconcile(ASSESSMENT);
+  await new Promise(function (r) { setImmediate(r); });
+  assert.equal(offersOf(itemsFor("admin-1")).length, 1);
   push.calls.length = 0;
-  sentToUser.length = 0;
-  assert.equal(store.handleNotificationMessage({ _clagenticUser: { id: "admin-1" } }, { type: "notification_dismiss", ids: [id] }), true);
+  // What the daemon's decline hook does (lib/daemon.js onDeclineBuildUpdate).
+  standing.declined();
+  buildNotify.resolveBuildOffer(env);
   assert.deepEqual(push.calls.map(function (c) { return c.payload.type; }), [payloads.CLOSE_TYPE, payloads.CLOSE_TYPE]);
   assert.deepEqual(push.calls.map(function (c) { return c.to; }), ["admin-1", "admin-2"]);
-  assert.deepEqual(declined, ["build_update_offer"]);
-  assert.ok(broadcasts.some(function (m) { return m.type === "notification_dismissed" && m.ids.indexOf(id) !== -1; }), "every page is told");
+  assert.equal(offersOf(itemsFor("admin-1")).length, 0, "gone from every admin's feed");
+  assert.equal(offersOf(itemsFor("admin-2")).length, 0);
+  standing.reconcile(ASSESSMENT);
+  await new Promise(function (r) { setImmediate(r); });
+  assert.equal(offersOf(itemsFor("admin-1")).length, 0, "a reload or a later poll does not bring it back inside the cooldown");
 });
 
-test("closing a sign-in banner is not a resolve: nothing is pushed or reported", function () {
+test("clearing a sign-in row is not a resolve: nothing is pushed", function () {
   var push = spyPush();
-  var declined = [];
-  var store = attachNotifications({
-    broadcastAll: function () {}, sendToUser: function () {}, pushModule: push, isMultiUser: MULTI, listAdmins: ADMINS,
-    onResolvedByOperator: function (type) { declined.push(type); },
-  });
-  notifyAuthRequired(push, store, { slug: "proj", session: { localId: 4, ownerId: "alice" }, title: "T", vendor: "claude", loginCommand: "claude", linuxUser: null, canAutoLogin: false });
+  notifyAuthRequired(push, { slug: "proj", session: { localId: 4, ownerId: "alice" }, title: "T", vendor: "claude", loginCommand: "claude", linuxUser: null, canAutoLogin: false });
   push.calls.length = 0;
-  var list = null;
-  store.sendConnectionState({ _clagenticUser: { id: "alice" } }, function (ws, m) { list = m.notifications; }, null);
-  store.handleNotificationMessage({ _clagenticUser: { id: "alice" } }, { type: "notification_dismiss", ids: [list[0].id] });
+  var item = itemsFor("alice")[0];
+  var handled = feed.handleMessage({ readyState: 1, send: function () {}, _clagenticUser: { id: "alice" }, _clagenticAuthenticated: true }, { type: "activity_ack", ids: [item.id] });
+  assert.equal(handled, true);
   assert.deepEqual(push.calls, []);
-  assert.deepEqual(declined, []);
 });
 
-test("the offer does not outlive a daemon restart, and an offer persisted by a prior run is dropped", function () {
-  assert.equal(notifyApi.getType("build_update_offer").ephemeral, true);
-  assert.equal(notifyApi.getType("update_available").ephemeral, true);
-  assert.equal(notifyApi.getType("auth_required").ephemeral, false);
-  var cfg = require("../lib/config");
-  var file = path.join(cfg.CONFIG_DIR, "notifications.json");
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify([
-    { id: "o", type: "build_update_offer", title: "x" },
-    { id: "u", type: "update_available", title: "x" },
-    { id: "a", type: "auth_required", title: "x" },
-  ]));
-  var store = attachNotifications({ broadcastAll: function () {}, isMultiUser: SINGLE });
-  var list = null;
-  store.sendConnectionState({ _clagenticUser: null }, function (ws, m) { list = m.notifications; }, null);
-  assert.deepEqual(list.map(function (n) { return n.id; }), ["a"]);
+test("the offer and the update notice do not outlive a daemon restart: only what finished is kept", async function () {
+  var file = path.join(os.tmpdir(), "notify-system-restart-" + process.pid + ".json");
   fs.rmSync(file, { force: true });
+  var first = testFeed.installFeed({ itemsFile: file, persistItems: undefined, persistAcks: undefined, isMultiUser: SINGLE });
+  try {
+    var push = spyPush();
+    buildNotify.showBuildOffer({ push: push, isMultiUser: SINGLE }, composeNotice(ASSESSMENT, null));
+    notifyApi.notifyFor(push).notify("update_available", { slug: null, sessionId: null }, { push: { title: "T", body: "B" }, banner: { version: "9" } }, { isMultiUser: SINGLE });
+    notifyAuthRequired(push, { slug: "proj", session: { localId: 4, ownerId: null }, title: "T", vendor: "claude", loginCommand: "claude", linuxUser: null, canAutoLogin: false });
+    notifyApi.notifyFor(push).notify("response_done", { slug: "proj", sessionId: 4 }, { push: { title: "T", body: "B" }, banner: { title: "T", preview: "p" } }, { ownerId: null, isMultiUser: SINGLE });
+    assert.equal(first.list().length, 4);
+    await first.flush();
+    var restarted = testFeed.installFeed({ itemsFile: file, persistItems: undefined, persistAcks: undefined, isMultiUser: SINGLE });
+    assert.deepEqual(restarted.list().map(function (i) { return i.notifyType; }), ["response_done"]);
+    await testFeed.removeFeed(restarted);
+  } finally {
+    await testFeed.removeFeed(first);
+    fs.rmSync(file, { force: true });
+  }
 });
 
 // AC5
 test("update_available reaches only the admins in a multi-user install; the emitter cannot widen it (AC5)", function () {
   var push = spyPush();
-  var store = realStore(push);
-  var core = notifyApi.notifyFor(push, store);
+  var core = notifyApi.notifyFor(push);
   core.notify("update_available", { slug: null, sessionId: null }, {
     push: { title: "Update available", body: "v9" },
     banner: { title: "Update available", version: "9", targetUserId: "mallory", targetUserIds: ["mallory"] },
   }, { ownerId: "mallory", isMultiUser: MULTI, listAdmins: ADMINS });
   assert.deepEqual(push.calls.map(function (c) { return c.to; }), ["admin-1", "admin-2"]);
-  var shown = store.created.filter(function (c) { return c.msg.type === "notification_created"; });
-  assert.deepEqual(shown.map(function (c) { return c.to; }).sort(), ["admin-1", "admin-2"]);
-  assert.equal(store.stateFor("mallory").length, 0);
-  assert.equal(store.stateFor("admin-2").length, 1);
+  var item = feed.list()[0];
+  assert.equal(item.audience.admins, true);
+  assert.equal(item.audience.ownerId, null, "the owner the emitter names is ignored");
+  assert.equal(itemsFor("mallory").length, 0);
+  assert.equal(itemsFor("admin-1").length, 1);
+  assert.equal(itemsFor("admin-2").length, 1);
+  assert.equal(item.meta.version, "9");
 });
 
 test("update_available in a single-user install goes to the one person", function () {
   var push = spyPush();
-  notifyApi.notifyFor(push, null).notify("update_available", { slug: null, sessionId: null }, { push: { title: "T", body: "B" } }, { isMultiUser: SINGLE });
+  notifyApi.notifyFor(push).notify("update_available", { slug: null, sessionId: null }, { push: { title: "T", body: "B" } }, { isMultiUser: SINGLE });
   assert.deepEqual(push.calls.map(function (c) { return c.to; }), ["everyone"]);
 });
 
@@ -283,78 +278,70 @@ async function pageWith(t, slug) {
   var mod = await import(moduleUrl("app-notifications.js") + "?sys=" + Math.random());
   mod.initAppNotifications();
   var client = await import(moduleUrl("notify-client.js"));
+  var feedStore = await import(moduleUrl("activity-feed-store.js"));
   var container = global.document.body._children[global.document.body._children.length - 1];
   return {
     mod: mod, client: client, sent: sent,
+    // The server's change message for one item: a new item or a changed one.
+    arrive: function (item) { feedStore.handleActivityChanged({ upserts: [item], removed: [] }); },
+    leave: function (id) { feedStore.handleActivityChanged({ upserts: [], removed: [id] }); },
     banner: function (id) { return container.querySelector('[data-notif-id="' + id + '"]'); },
     tap: function (id) { this.banner(id)._listeners.click[0]({ target: { closest: function () { return null; } } }); },
   };
 }
 
-function offerCreated(id) {
-  return {
-    type: "notification_created", unreadCount: 1,
-    notification: {
-      id: id, type: "build_update_offer", category: "system", title: "A newer build is installed", body: "Running build a; installed build b.",
-      slug: "", sessionId: null, persistent: true, key: "n:build_update_offer::",
-      meta: {
-        message: "Running build a; installed build b.",
-        buildUpdate: { loadedBuildSha: "a", installedBuildSha: "b", reason: "sha", changes: { available: false, commits: [], truncated: false, reason: "r" } },
-        actionable: { label: "Restart to apply update", action: "restart_for_build_update" },
-      },
-    },
-  };
+// An item as the feed sends it to a viewer (lib/activity-feed/item.js toWire).
+function feedItem(overrides) {
+  return Object.assign({
+    id: "x", source: "system", kind: "x", slug: null, sessionId: null, requestId: null, audience: "admins",
+    state: "waiting", needsAttention: false, actionable: ["open"], title: "T", detail: "", dueAt: null,
+    createdAt: 1, updatedAt: 1, expiresAt: null, notifyType: null, category: "system", meta: null, acked: false,
+  }, overrides);
 }
 
-test("the offer is raised to the page but draws no stack banner and sends nothing (AC1)", async function (t) {
-  var c = await pageWith(t);
-  c.mod.handleNotificationCreated(offerCreated("o1"));
-  assert.equal(c.banner("o1"), null, "the diagnostics pop-up is its one alert");
-  assert.deepEqual(c.sent.filter(function (m) { return m.type === "notification_dismiss"; }), [], "nothing declined");
-});
-
-test("a dismissal from the server leaves the page with no banner and no error for the offer (AC4)", async function (t) {
-  var c = await pageWith(t);
-  c.mod.handleNotificationCreated(offerCreated("o2"));
-  assert.equal(c.banner("o2"), null);
-  c.mod.handleNotificationDismissed({ ids: ["o2"], unreadCount: 0 });
-  assert.equal(c.banner("o2"), null);
-});
-
-test("an update notice renders its banner from the notification, for the admins it reached (AC5, AC6)", async function (t) {
-  var c = await pageWith(t);
-  c.mod.handleNotificationCreated({
-    type: "notification_created", unreadCount: 1,
-    notification: { id: "u1", type: "update_available", category: "system", title: "Update available", body: "", slug: "", sessionId: null, meta: { version: "9.9.9", current: "1.0.0" } },
+function offerItem(id) {
+  return feedItem({
+    id: id, kind: "build_update_offer", notifyType: "build_update_offer", needsAttention: true, actionable: ["restart", "decline"],
+    title: "A newer build is installed", detail: "Running build a; installed build b.",
+    meta: {
+      message: "Running build a; installed build b.",
+      buildUpdate: { loadedBuildSha: "a", installedBuildSha: "b", reason: "sha", changes: { available: false, commits: [], truncated: false, reason: "r" } },
+    },
   });
-  var banner = c.banner("u1");
-  assert.ok(banner, "a banner keyed by the notification");
-  assert.ok(banner.textContent.indexOf("v9.9.9 is available") !== -1);
+}
+
+test("the offer is a row of the tray, not a banner, and sends nothing (AC1)", async function (t) {
+  var c = await pageWith(t);
+  c.arrive(offerItem("o1"));
+  assert.equal(c.banner("o1"), null, "the tray's row is its one alert");
+  assert.deepEqual(c.sent.filter(function (m) { return m.type === "build_update_decline"; }), [], "nothing declined");
+});
+
+test("the offer's withdrawal leaves the page with no banner and no error (AC4)", async function (t) {
+  var c = await pageWith(t);
+  c.arrive(offerItem("o2"));
+  assert.equal(c.banner("o2"), null);
+  c.leave("o2");
+  assert.equal(c.banner("o2"), null);
+});
+
+test("an update notice is a tray row for the admins it reached, never a banner (AC5, AC6)", async function (t) {
+  var c = await pageWith(t);
+  c.arrive(feedItem({ id: "u1", kind: "update_available", notifyType: "update_available", title: "Update available", meta: { version: "9.9.9", current: "1.0.0" } }));
+  assert.equal(c.banner("u1"), null, "nothing interrupts for an update");
   var opened = 0;
   c.client.registerPlace("update_available", function () { opened++; });
-  c.tap("u1");
-  assert.equal(opened, 1, "a tap opens the update UI");
-});
-
-test("a second update notice replaces the first (the core dismisses it), never two banners (AC1)", async function (t) {
-  var c = await pageWith(t);
-  function update(id) {
-    return { type: "notification_created", unreadCount: 1, notification: { id: id, type: "update_available", category: "system", title: "Update available", body: "", slug: "", sessionId: null, meta: { version: "9.9.9" } } };
-  }
-  c.mod.handleNotificationCreated(update("u1"));
-  c.mod.handleNotificationDismissed({ ids: ["u1"], unreadCount: 0 });
-  c.mod.handleNotificationCreated(update("u2"));
-  assert.ok(c.banner("u1").classList.contains("hide"));
-  assert.ok(!c.banner("u2").classList.contains("hide"));
+  c.client.routeTo({ slug: null, sessionId: null }, "update_available");
+  assert.equal(opened, 1, "a tap on its push opens the update UI");
 });
 
 test("a sign-in notice that targets a session routes to that session through the router (AC6)", async function (t) {
   var c = await pageWith(t, "proj-a");
-  c.mod.handleNotificationCreated({
-    type: "notification_created", unreadCount: 1,
-    notification: { id: "a1", type: "auth_required", category: "system", title: "Claude is not logged in", body: "b", slug: "proj-a", sessionId: 7, persistent: true, meta: { vendor: "claude", loginCommand: "claude" } },
-  });
-  assert.ok(c.banner("a1"), "a banner for a session the page is not on is shown");
+  c.arrive(feedItem({
+    id: "a1", source: "system", kind: "auth_required", notifyType: "auth_required", needsAttention: true, slug: "proj-a", sessionId: "7",
+    audience: "owner", title: "Claude is not logged in", detail: "b", meta: { vendor: "claude", loginCommand: "claude" },
+  }));
+  assert.ok(c.banner("a1"), "a banner for a session the page is not on is shown: a sign-in still interrupts");
   // The tap on the sign-in push reaches the router with the notice's target
   // and type: the destination is that session, not a system place.
   var opened = 0;
@@ -502,8 +489,7 @@ test("installing the offer sends the push close before the restart begins, and t
   var push = spyPush();
   var realSend = push.sendPushToUser;
   push.sendPushToUser = function (u, p) { realSend(u, p); inflight.push(p); };
-  var store = realStore(push);
-  var env = { push: push, inApp: store, isMultiUser: MULTI, listAdmins: ADMINS };
+  var env = { push: push, isMultiUser: MULTI, listAdmins: ADMINS };
   buildNotify.showBuildOffer(env, composeNotice(ASSESSMENT, null));
   push.calls.length = 0;
   inflight.length = 0;
@@ -519,7 +505,7 @@ test("installing the offer sends the push close before the restart begins, and t
   var result = await restart.request(asked.offer.token);
   assert.equal(result.status, "restarting");
   assert.deepEqual(closedAtRestart, ["admin-1", "admin-2"], "both admins' phones were told before the restart ran");
-  assert.equal(offersOf(store.stateFor("admin-1")).length, 0);
+  assert.equal(offersOf(itemsFor("admin-1")).length, 0);
   var daemonSrc = fs.readFileSync(path.join(__dirname, "..", "lib", "daemon.js"), "utf8");
   var serverSrc = fs.readFileSync(path.join(__dirname, "..", "lib", "server.js"), "utf8");
   assert.match(daemonSrc, /onScheduled: function \(\) \{[^}]*resolveBuildOffer/, "the daemon closes the offer when the restart is scheduled");

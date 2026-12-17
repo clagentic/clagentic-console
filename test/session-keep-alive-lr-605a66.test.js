@@ -16,6 +16,7 @@ var path = require("path");
 var os = require("os");
 
 var { shedMemory, _resetRateLimitForTest } = require("../lib/memory-shed");
+var testFeed = require("./helpers/test-feed");
 var { _test_flattenEvent: flattenEvent } = require("../lib/yoke/adapters/claude");
 
 var TICK_MS = 60 * 1000;
@@ -163,23 +164,24 @@ test("the pin is written to session meta and restored by a fresh session manager
 test("memory shedding still reclaims a pinned session with a live agent and tells the operator", function () {
   _resetRateLimitForTest();
   var tmpHome = makeTempHome();
+  var feed = testFeed.installFeed();
   try {
     var sm = makeSessionManager(tmpHome);
     var s = persistedSession(sm, "shed", { keepAlive: true, activeTaskToolIds: { "task-1": true } });
     sm.saveSessionFile(s);
     sm.LRU_HISTORY_LIMIT = 0;
 
-    var diagnostics = [];
-    var result = shedMemory({ projects: [{ slug: "p", sm: sm, send: function (o) { diagnostics.push(o); } }] });
+    var result = shedMemory({ projects: [{ slug: "p", sm: sm, send: function () {} }] });
 
     assert.equal(result.liveChildReclaimed, 1, "the pin is not a memory-shed exemption");
     assert.equal(s._historyLoaded, false);
     assert.equal(s.keepAlive, true, "shedding does not unpin");
-    assert.equal(diagnostics.filter(function (d) { return d.source === "memory-reclaim"; }).length, 1);
+    assert.equal(feed.list(function (item) { return item.kind === "reclaim"; }).length, 1, "the feed is told");
     sm.loadSessionHistory(s);
     var notices = s.history.filter(function (h) { return h.type === "error" && /memory pressure/i.test(h.text); });
     assert.equal(notices.length, 1, "the reclaim notice is recorded in the session");
   } finally {
+    testFeed.removeFeed(feed);
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });

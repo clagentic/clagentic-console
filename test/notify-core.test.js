@@ -1,7 +1,8 @@
 "use strict";
 
 // The notification core (lib/notify/): target model, tags, payloads, close on
-// resolve, and the prompt registry's resolve wiring.
+// resolve, and the prompt registry's resolve wiring. What a page shows for the
+// same call is the activity feed's item, mirrored by the bridge around the core.
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
@@ -13,11 +14,11 @@ process.env.CLAGENTIC_CONSOLE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "noti
 
 var notify = require("../lib/notify");
 var target = require("../lib/notify/target");
-var payloads = require("../lib/notify/payload");
 var { createTypeRegistry } = require("../lib/notify/type-registry");
 var { registerBuiltins, PROMPT_TYPES } = require("../lib/notify/types");
 var { categoryOfPush } = require("../lib/notification-prefs");
 var { createPromptRegistry } = require("../lib/prompt-registry");
+var testFeed = require("./helpers/test-feed");
 
 function fakePush() {
   var sent = [];
@@ -239,56 +240,35 @@ test("a daemon shutdown settles every pending prompt and closes its push, with n
   assert.ok(closes[0].payload.tags.indexOf(expected) !== -1);
 });
 
-test("the live-prompt snapshot lists the viewer's pending prompts by session, with ids only", function () {
-  var { snapshotLivePrompts } = require("../lib/notify/live-prompts");
-  var sessions = [{ localId: 1, ownerId: "u1" }, { localId: 2, ownerId: "u2" }];
-  var prompts = { pendingInfo: function (s) { return [{ requestId: "r" + s.localId, toolUseId: "t" + s.localId, content: "secret" }]; } };
-  var multi = function () { return true; };
-  var snap = snapshotLivePrompts({ slug: "p", sessions: sessions, prompts: prompts, viewerId: "u1", isMultiUser: multi });
-  assert.equal(snap.slug, "p");
-  assert.deepEqual(snap.items, [{ sessionId: "1", requestId: "r1", toolUseId: "t1" }]);
-  assert.equal(typeof snap.at, "number");
-});
+// --- What the page is shown for the same calls: the activity feed's items ------
 
-// The in-app banner surface (lib/project-notifications.js as the store).
-function bannerWorld() {
-  var { attachNotifications } = require("../lib/project-notifications");
-  fs.rmSync(path.join(require("../lib/config").CONFIG_DIR, "notifications.json"), { force: true });
-  var sent = [];
-  var nm = attachNotifications({ broadcastAll: function (m) { sent.push(m); }, pushModule: null });
-  var push = fakePush();
-  return {
-    nm: nm, push: push, sent: sent,
-    core: notify.notifyFor(push, nm),
-    live: function () {
-      var list = [];
-      sent.forEach(function (m) {
-        if (m.type === "notification_created") list.push(m.notification);
-        if (m.type === "notification_dismissed") list = list.filter(function (n) { return m.ids.indexOf(n.id) === -1; });
-      });
-      return list;
-    },
-  };
+var feed = null;
+test.beforeEach(function () { feed = testFeed.installFeed(); });
+test.afterEach(function () { return testFeed.removeFeed(feed); });
+
+function items(filter) {
+  return feed.list(filter);
 }
 var BANNER = { title: "T", toolName: "Bash", toolInput: {} };
-function raise(w, type, t) {
-  return w.core.notify(type, t, { push: { title: "T", body: "B" }, banner: BANNER }, aud({ ownerId: "u1" }));
+function raiseVia(c, type, t, content) {
+  return c.notify(type, t, content || { push: { title: "T", body: "B" }, banner: BANNER }, aud({ ownerId: "u1" }));
 }
 
-test("one resolve() closes the banner and the push of a prompt together (AC1)", function () {
-  var w = bannerWorld();
+test("one resolve() closes the feed item and the push of a prompt together (AC1)", function () {
+  var push = fakePush();
+  var c = notify.notifyFor(push);
   var t = { slug: "p", sessionId: 4, requestId: "r1" };
-  raise(w, "permission_request", t);
-  assert.equal(w.live().length, 1);
-  assert.equal(w.push.sent.length, 1);
-  w.push.sent.length = 0;
-  w.core.resolve(t, aud({ ownerId: "u1" }));
-  assert.equal(w.live().length, 0, "the banner is gone");
-  assert.equal(w.push.sent.filter(function (s) { return s.payload.type === "notify_close"; }).length, 1, "the push is closed");
+  raiseVia(c, "permission_request", t);
+  assert.equal(items().length, 1);
+  assert.equal(push.sent.length, 1);
+  push.sent.length = 0;
+  c.resolve(t, aud({ ownerId: "u1" }));
+  assert.equal(items().length, 0, "the item is gone");
+  assert.equal(push.sent.filter(function (s) { return s.payload.type === "notify_close"; }).length, 1, "the push is closed");
 });
 
-test("a prompt settled through the registry closes its banner and its push (AC1)", function () {
-  var w = bannerWorld();
+test("a prompt settled through the registry closes its feed item and its push (AC1)", function () {
+  var push = fakePush();
   var session = { localId: 6, title: "S", ownerId: "u1" };
   var registry = createPromptRegistry({
     index: Object.create(null),
@@ -296,69 +276,61 @@ test("a prompt settled through the registry closes its banner and its push (AC1)
     sendAndRecord: function () {},
     saveSessionFile: function () {},
     getProjectSlug: function () { return "p"; },
-    getPushModule: function () { return w.push; },
-    getNotificationsModule: function () { return w.nm; },
+    getPushModule: function () { return push; },
   });
   var opened = registry.open(session, "permission", { toolName: "Bash", toolInput: { command: "ls" } },
     { toolUseId: "t1", notification: { title: "Run", body: "", slug: "p", sessionId: 6, ownerId: "u1", toolName: "Bash", toolInput: {} } });
-  raise(w, "permission_request", { slug: "p", sessionId: 6, requestId: opened.requestId });
-  assert.equal(w.live().length, 1, "the registry's banner and the push share one key");
-  w.push.sent.length = 0;
+  assert.equal(items().length, 1, "the registry's item and the push share one request");
+  assert.equal(push.sent.length, 0, "this notification names no push text");
+  push.sent.length = 0;
   registry.respond(opened.requestId, { behavior: "allow" }, { session: session });
-  assert.equal(w.live().length, 0);
-  assert.equal(w.push.sent.filter(function (s) { return s.payload.type === "notify_close"; }).length, 1);
+  assert.equal(items().length, 0);
 });
 
-test("repeats for one target show one banner, through the registry's collapse rule (AC2)", function () {
-  var w = bannerWorld();
-  raise(w, "permission_reminder", { slug: "p", sessionId: 4, requestId: "a" });
-  raise(w, "permission_reminder", { slug: "p", sessionId: 4, requestId: "b" });
-  assert.equal(w.live().length, 1, "a session's reminders collapse");
-  raise(w, "permission_reminder", { slug: "p", sessionId: 5, requestId: "a" });
-  raise(w, "permission_reminder", { slug: "q", sessionId: 4, requestId: "a" });
-  assert.equal(w.live().length, 3, "another session, and another project's same session number, do not");
-  raise(w, "permission_request", { slug: "p", sessionId: 4, requestId: "r1" });
-  raise(w, "permission_request", { slug: "p", sessionId: 4, requestId: "r1" });
-  raise(w, "permission_request", { slug: "p", sessionId: 4, requestId: "r2" });
-  assert.equal(w.live().filter(function (n) { return n.type === "permission_request"; }).length, 2, "request-level: one per prompt");
-  assert.equal(w.nm.getUnreadCount(), 5);
+test("repeats for one target show one item, through the registry's collapse rule (AC2)", function () {
+  var c = notify.notifyFor(null);
+  // A reminder is a push alone: the prompts it names are already items.
+  raiseVia(c, "permission_reminder", { slug: "p", sessionId: 4, requestId: "a" });
+  assert.equal(items().length, 0, "a reminder raises no item");
+  raiseVia(c, "permission_request", { slug: "p", sessionId: 4, requestId: "r1" });
+  raiseVia(c, "permission_request", { slug: "p", sessionId: 4, requestId: "r1" });
+  raiseVia(c, "permission_request", { slug: "p", sessionId: 4, requestId: "r2" });
+  assert.equal(items().filter(function (n) { return n.notifyType === "permission_request"; }).length, 2, "request-level: one per prompt");
+  raiseVia(c, "response_done", { slug: "p", sessionId: 4 }, { push: { title: "T", body: "B" }, banner: { title: "T", preview: "x" } });
+  raiseVia(c, "response_done", { slug: "p", sessionId: 4 }, { push: { title: "T", body: "B" }, banner: { title: "T", preview: "y" } });
+  assert.equal(items().filter(function (n) { return n.notifyType === "response_done"; }).length, 1, "session-level: a later turn replaces the earlier");
 });
 
-test("a banner's close is derived from the target alone and scoped to its project (AC1)", function () {
-  var w = bannerWorld();
-  raise(w, "permission_request", { slug: "p", sessionId: 4, requestId: "r1" });
-  raise(w, "permission_request", { slug: "q", sessionId: 4, requestId: "r1" });
-  notify.notifyFor(null, w.nm).resolve({ slug: "q", sessionId: 4, requestId: "r1" });
-  var left = w.live();
+test("a close is derived from the target alone and scoped to its project (AC1)", function () {
+  var c = notify.notifyFor(null);
+  raiseVia(c, "permission_request", { slug: "p", sessionId: 4, requestId: "r1" });
+  raiseVia(c, "permission_request", { slug: "q", sessionId: 4, requestId: "r1" });
+  c.resolve({ slug: "q", sessionId: 4, requestId: "r1" });
+  var left = items();
   assert.equal(left.length, 1);
   assert.equal(left[0].slug, "p");
 });
 
-test("the banner carries the registry's persistent flag and its collapse data (AC4)", function () {
-  var w = bannerWorld();
-  raise(w, "permission_request", { slug: "p", sessionId: 4, requestId: "r1" });
-  var n = w.live()[0];
-  assert.equal(n.persistent, true);
-  assert.equal(n.liveInState, true);
-  assert.equal(n.collapse, "request");
-  assert.equal(n.key, "n:permission_request:p:4:r1");
-  var registry = createTypeRegistry();
-  registry.register("mate_dm", { collapse: "session", persistent: false, banner: true });
-  var core = notify.createNotifyCore({ registry: registry, push: null, inApp: w.nm });
-  core.notify("mate_dm", { slug: "p", sessionId: 9 }, { push: { title: "T", body: "B" }, banner: { senderName: "x" } }, aud());
-  var dm = w.live().filter(function (x) { return x.key === "n:mate_dm:p:9"; });
-  assert.equal(dm.length, 1);
-  assert.equal(dm[0].persistent, false, "the flag is the type's, nothing else decides");
+test("a prompt item carries the type, its category and what its card is drawn from (AC4)", function () {
+  var c = notify.notifyFor(null);
+  raiseVia(c, "permission_request", { slug: "p", sessionId: 4, requestId: "r1" });
+  var n = items()[0];
+  assert.equal(n.notifyType, "permission_request");
+  assert.equal(n.category, "approval");
+  assert.equal(n.requestId, "r1");
+  assert.equal(n.state, "waiting");
+  assert.equal(n.needsAttention, true);
+  assert.equal(n.meta.requestId, "r1");
+  assert.equal(n.meta.toolName, "Bash");
+  assert.equal(n.meta.kind, "permission");
 });
 
-test("the in-app path keeps no second core: no per-emitter replace, dismiss-by-request or type list (AC2, AC4)", function () {
+test("the in-app path keeps no second core and no store: the module, the replace and dismiss helpers are gone (AC2, AC4)", function () {
   var root = path.join(__dirname, "..", "lib");
-  var store = fs.readFileSync(path.join(root, "project-notifications.js"), "utf8");
-  assert.doesNotMatch(store, /dismissByRequestId|replaceReminder|dismissReminder|reminderIds/);
+  assert.equal(fs.existsSync(path.join(root, "project-notifications.js")), false, "the in-app store is retired");
   var reminders = fs.readFileSync(path.join(root, "prompt-reminders.js"), "utf8");
   assert.doesNotMatch(reminders, /replaceReminder|dismissReminder|audienceFor/);
   var client = fs.readFileSync(path.join(root, "public", "modules", "app-notifications.js"), "utf8");
-  assert.doesNotMatch(client, /_autoDismiss = \(notif\.type ===/);
   assert.doesNotMatch(client, /switchProject/, "the banner click goes to the one router");
 });
 
@@ -368,60 +340,52 @@ test("an id that is not a string or number names nothing", function () {
   assert.equal(target.makeTarget({ slug: "p", sessionId: 0 }).sessionId, "0");
 });
 
-test("a stale answer naming only a request retires that request's banner, in its own project", function () {
-  var w = bannerWorld();
-  raise(w, "permission_request", { slug: "p", sessionId: 4, requestId: "r1" });
-  raise(w, "permission_request", { slug: "q", sessionId: 4, requestId: "r1" });
-  w.core.resolve({ slug: "p", requestId: "r1" });
-  var left = w.live();
+test("a stale answer naming only a request retires that request's item, in its own project", function () {
+  var c = notify.notifyFor(null);
+  raiseVia(c, "permission_request", { slug: "p", sessionId: 4, requestId: "r1" });
+  raiseVia(c, "permission_request", { slug: "q", sessionId: 4, requestId: "r1" });
+  c.resolve({ slug: "p", requestId: "r1" });
+  var left = items();
   assert.equal(left.length, 1);
   assert.equal(left[0].slug, "q");
 });
 
-test("emitter content cannot override the audience the core computes (banner audience)", function () {
-  var w = bannerWorld();
-  w.core.notify("permission_request", { slug: "p", sessionId: 4, requestId: "r1" }, {
+test("emitter content cannot override the audience the core computes (item audience)", function () {
+  var c = notify.notifyFor(null);
+  c.notify("permission_request", { slug: "p", sessionId: 4, requestId: "r1" }, {
     push: { title: "T", body: "B" },
     banner: Object.assign({ targetUserId: "intruder", targetUserIds: ["intruder"], ownerId: "intruder", slug: "other", sessionId: 99 }, BANNER),
   }, aud({ ownerId: "u1" }));
-  var n = w.live()[0];
-  assert.equal(n.targetUserId, "u1");
-  assert.equal(n.targetUserIds, null);
-  assert.equal(n.ownerId, "u1");
+  var n = items()[0];
+  assert.equal(n.audience.ownerId, "u1");
+  assert.equal(n.audience.admins, false);
   assert.equal(n.slug, "p");
+  assert.equal(n.sessionId, "4");
 });
 
-test("a request-only dismissal with no concrete slug dismisses nothing", function () {
-  var w = bannerWorld();
-  raise(w, "permission_request", { slug: "p", sessionId: 4, requestId: "r1" });
-  w.nm.dismissRequest(null, "r1");
-  w.nm.dismissRequest(undefined, "r1");
-  w.nm.dismissRequest("", "r1");
-  assert.equal(w.live().length, 1);
-  w.nm.dismissRequest("q", "r1");
-  assert.equal(w.live().length, 1, "another project's slug does not reach it");
-  w.nm.dismissRequest("p", "r1");
-  assert.equal(w.live().length, 0);
+test("a request-only withdrawal with no concrete slug withdraws nothing", function () {
+  var c = notify.notifyFor(null);
+  raiseVia(c, "permission_request", { slug: "p", sessionId: 4, requestId: "r1" });
+  feed.dropPrompt(null, "r1");
+  feed.dropPrompt(undefined, "r1");
+  feed.dropPrompt("", "r1");
+  assert.equal(items().length, 1);
+  feed.dropPrompt("q", "r1");
+  assert.equal(items().length, 1, "another project's slug does not reach it");
+  feed.dropPrompt("p", "r1");
+  assert.equal(items().length, 0);
 });
 
-test("one notify() reaches the surfaces the content names and the type registers", function () {
-  var w = bannerWorld();
+test("one notify() reaches the surfaces the content names: the push only with push text, the item always", function () {
+  var push = fakePush();
+  var c = notify.notifyFor(push);
   var t = { slug: "p", sessionId: 4, requestId: "r1" };
-  w.core.notify("permission_request", t, { banner: BANNER }, aud({ ownerId: "u1" }));
-  assert.equal(w.push.sent.length, 0, "no push content, no push");
-  assert.equal(w.live().length, 1);
-  w.core.notify("permission_request", t, { push: { title: "T", body: "B" }, banner: BANNER }, aud({ ownerId: "u1" }));
-  assert.equal(w.push.sent.length, 1);
-  assert.equal(w.live().length, 1, "the repeat collapses");
-  w.core.notify("ask_user", { slug: "p", sessionId: 4, requestId: "toolu_x" }, { push: { title: "T", body: "B" }, banner: BANNER }, aud({ ownerId: "u1" }));
-  assert.equal(w.live().length, 2, "ask_user registers a banner, and it shows beside the permission one");
-});
-
-test("a type that registers no banner shows none, whatever the emitter passes", function () {
-  var registry = createTypeRegistry();
-  registry.register("quiet", { category: "approval", collapse: "request", persistent: true });
-  var shown = [];
-  var c = notify.createNotifyCore({ registry: registry, push: fakePush(), inApp: { show: function () { shown.push(1); }, dismissKeys: function () {} } });
-  c.notify("quiet", { slug: "p", sessionId: 4, requestId: "r1" }, { push: { title: "T", body: "B" }, banner: BANNER }, aud({ ownerId: "u1" }));
-  assert.equal(shown.length, 0);
+  c.notify("permission_request", t, { banner: BANNER }, aud({ ownerId: "u1" }));
+  assert.equal(push.sent.length, 0, "no push content, no push");
+  assert.equal(items().length, 1);
+  c.notify("permission_request", t, { push: { title: "T", body: "B" }, banner: BANNER }, aud({ ownerId: "u1" }));
+  assert.equal(push.sent.length, 1);
+  assert.equal(items().length, 1, "the repeat collapses");
+  c.notify("ask_user", { slug: "p", sessionId: 4, requestId: "toolu_x" }, { push: { title: "T", body: "B" }, banner: BANNER }, aud({ ownerId: "u1" }));
+  assert.equal(items().length, 2, "a question is its own item beside the permission one");
 });
