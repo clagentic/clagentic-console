@@ -88,9 +88,15 @@ function daemonWorld(o) {
       feed.connect({ _clagenticUser: { id: ADMIN }, _clagenticAuthenticated: true }, function (ws, m) { out = m; });
       return out;
     },
-    // The daemon's decline hook (lib/daemon.js onDeclineBuildUpdate).
-    decline: function () {
-      buildNotify.declineBuildOffer(standing, env);
+    // The daemon's decline hook (lib/daemon.js onDeclineBuildUpdate): by default
+    // naming the offer that stands, as a page that saw it does.
+    decline: function (identity) {
+      var held = feed.list(function (i) { return i.kind === "build_update_offer"; })[0];
+      return buildNotify.declineBuildOffer(standing, env, identity === undefined ? buildNotify.offerIdentity(held && held.meta.buildUpdate) : identity);
+    },
+    identityOfStanding: function () {
+      var held = feed.list(function (i) { return i.kind === "build_update_offer"; })[0];
+      return buildNotify.offerIdentity(held && held.meta.buildUpdate);
     },
     done: function () { return testFeed.removeFeed(feed); },
   };
@@ -183,6 +189,37 @@ test("AC4: after Decline the offer is gone from every device and a reload does n
   }
 });
 
+test("AC4: a decline names the offer it was pressed on: one for an older offer leaves the newer one standing, and a matching one withdraws", async function () {
+  var w = daemonWorld();
+  try {
+    w.poll(); w.poll();
+    await w.settle();
+    var older = w.identityOfStanding();
+    assert.ok(older, "the standing offer names its build pair");
+    // A newer build is installed before the old decline arrives.
+    w.verdict.current = stale(String(++seq));
+    w.poll(); w.poll();
+    await w.settle();
+    var newer = w.identityOfStanding();
+    assert.notEqual(older, newer);
+    assert.equal(w.offers().length, 1);
+    var closes = w.push.calls.length;
+
+    assert.equal(w.decline(older), false, "a decline for the older offer is a no-op");
+    assert.equal(w.decline(null), false, "and so is one that names nothing");
+    await w.settle();
+    assert.equal(w.offers().length, 1, "the newer offer still stands");
+    assert.equal(w.push.calls.length, closes, "its push is not closed");
+    assert.equal(w.identityOfStanding(), newer);
+
+    assert.equal(w.decline(newer), true, "a decline naming what stands withdraws it");
+    await w.settle();
+    assert.equal(w.offers().length, 0);
+  } finally {
+    await w.done();
+  }
+});
+
 test("AC5: with the system push preference off, the offer is not pushed to the phone", async function () {
   // The real push module over a stubbed transport, for a subscribed admin whose
   // system push is off.
@@ -256,10 +293,12 @@ DECLINE_ROWS.forEach(function (row) {
   test("build_update_decline: " + row.name, function () {
     var called = 0;
     var got = [];
-    var handler = attachSessions(makeCtx({ onDeclineBuildUpdate: function () { called += 1; } }));
+    var named = [];
+    var handler = attachSessions(makeCtx({ onDeclineBuildUpdate: function (identity) { called += 1; named.push(identity); } }));
     var ws = { readyState: 1, _clagenticUser: { role: row.role }, _deliver: function (m) { got.push(m); } };
-    assert.equal(handler.handleSessionsMessage(ws, { type: "build_update_decline" }), true);
+    assert.equal(handler.handleSessionsMessage(ws, { type: "build_update_decline", build: "aaa:bbb" }), true);
     assert.equal(called, row.called);
+    assert.deepEqual(named, row.called ? ["aaa:bbb"] : [], "the hook is told which offer was declined");
     assert.deepEqual(got, row.replies);
   });
 });

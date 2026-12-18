@@ -18,9 +18,16 @@ function offer(over) {
   return item(Object.assign({
     id: "system:build_update_offer:1", source: "system", kind: "build_update_offer", slug: null, sessionId: null, audience: "admins",
     state: "waiting", needsAttention: true, actionable: [], title: "Update ready", notifyType: "build_update_offer", category: "system",
-    meta: { buildUpdate: { summary: "a build" } },
+    meta: { buildUpdate: { loadedBuildSha: "a".repeat(40), installedBuildSha: "b".repeat(40), summary: "a build" } },
   }, over));
 }
+
+// The offer for another installed build: a newer offer than offer().
+function newerOffer() {
+  return offer({ meta: { buildUpdate: { loadedBuildSha: "a".repeat(40), installedBuildSha: "c".repeat(40), summary: "a newer build" } } });
+}
+
+var OFFER_A = "a".repeat(40) + ":" + "b".repeat(40);
 
 function running(id) { return item({ id: id, state: "running", title: "Working " + id, detail: "" }); }
 function scheduled(id, dueAt) { return item({ id: id, source: "schedule", kind: "scheduled", state: "scheduled", dueAt: dueAt, title: "Due " + id }); }
@@ -221,7 +228,25 @@ var ROWS = [
       var labels = row.querySelectorAll(".activity-row-action").map(function (b) { return b.textContent; });
       assert.deepEqual(labels, ["Restart", "Decline"]);
       row.querySelectorAll(".activity-row-action")[1].click();
-      assert.deepEqual(p.sent, [{ type: "build_update_decline" }]);
+      assert.deepEqual(p.sent, [{ type: "build_update_decline", build: OFFER_A }], "the decline names the offer the admin saw");
+    } },
+  { name: "AC4: a Decline pressed offline for one offer sends nothing when the reconnect's snapshot holds a newer one, and nothing when it holds none",
+    run: async function (p) {
+      p.snapshot([offer()]);
+      p.activityBtn.click();
+      p.setConnected(false);
+      rowOf(p, "system:build_update_offer:1").querySelectorAll(".activity-row-action")[1].click();
+      p.setConnected(true);
+      p.snapshot([newerOffer()]);
+      assert.deepEqual(p.sent, [], "the newer offer was never seen by the admin: not declined");
+      p.snapshot([offer()]);
+      assert.deepEqual(p.sent, [], "and the pending decline is dropped, not kept for later");
+      p.setConnected(false);
+      rowOf(p, "system:build_update_offer:1").querySelectorAll(".activity-row-action")[1].click();
+      p.setConnected(true);
+      p.snapshot([]);
+      p.snapshot([offer()]);
+      assert.deepEqual(p.sent, [], "an offer that went in between drops it too");
     } },
   { name: "AC4: a Decline pressed while disconnected is kept, says so, and is sent when the connection is back",
     run: async function (p) {
@@ -235,7 +260,7 @@ var ROWS = [
       assert.ok(rowOf(p, "system:build_update_offer:1"), "the row stays");
       p.setConnected(true);
       p.snapshot([offer()]);
-      assert.deepEqual(p.sent, [{ type: "build_update_decline" }], "sent on the reconnect's snapshot, once");
+      assert.deepEqual(p.sent, [{ type: "build_update_decline", build: OFFER_A }], "sent on the reconnect's snapshot for the same offer, once");
       p.snapshot([offer()]);
       assert.equal(p.sent.length, 1, "and not again");
     } },

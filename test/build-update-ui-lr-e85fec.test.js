@@ -21,6 +21,9 @@ var BUILDS = {
   changes: { available: true, truncated: false, reason: null, commits: [{ sha: "1234567890ab", subject: "fix a thing" }] },
 };
 
+// The build pair the offer below names: what a decline carries.
+var BUILD_PAIR = "a".repeat(40) + ":" + "b".repeat(40);
+
 // The offer as the feed sends it to an admin (lib/activity-feed/item.js toWire).
 function offerItem() {
   return {
@@ -115,7 +118,7 @@ test("Decline is its own action: it sends build_update_decline, drops the confir
   c.diagnostics.addDiagnostic(confirmOffer("tok-3"));
   c.draw();
   c.button("Decline").click();
-  assert.deepEqual(c.sent, [{ type: "build_update_decline" }]);
+  assert.deepEqual(c.sent, [{ type: "build_update_decline", build: BUILD_PAIR }]);
   assert.equal(c.offer.buildConfirmHeld(), false, "the held token is not kept for an offer that was declined");
 });
 
@@ -123,7 +126,7 @@ test("Decline from the offer itself, before any confirm, sends the same action",
   var c = await client(t);
   c.draw();
   c.button("Decline").click();
-  assert.deepEqual(c.sent, [{ type: "build_update_decline" }]);
+  assert.deepEqual(c.sent, [{ type: "build_update_decline", build: BUILD_PAIR }]);
 });
 
 test("a diagnostic cannot name an action the client does not know: no confirm step, and the log row is words with only its dismiss", async function (t) {

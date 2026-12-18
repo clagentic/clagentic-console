@@ -188,7 +188,7 @@ test("declining the offer closes it on the phone and in every page, and it stays
   push.calls.length = 0;
   // The daemon's decline hook (lib/daemon.js onDeclineBuildUpdate) is this call;
   // the message that reaches it is a row of build-offer-feed.test.js.
-  buildNotify.declineBuildOffer(standing, env);
+  buildNotify.declineBuildOffer(standing, env, buildNotify.offerIdentity(standing.current().buildUpdate));
   assert.deepEqual(push.calls.map(function (c) { return c.payload.type; }), [payloads.CLOSE_TYPE, payloads.CLOSE_TYPE]);
   assert.deepEqual(push.calls.map(function (c) { return c.to; }), ["admin-1", "admin-2"]);
   assert.equal(offersOf(itemsFor("admin-1")).length, 0, "gone from every admin's feed");
