@@ -194,6 +194,7 @@ var ROWS = [
       // An agent with no registered login command: the terminal is not started
       // (it needs the whole terminal UI); the row's change is what is checked.
       var sign = item({ id: "system:auth:2", source: "system", kind: "auth_required", state: "waiting", needsAttention: true,
+        slug: "proj-a", sessionId: "1",
         notifyType: "auth_required", category: "system", meta: { vendor: "unregistered-agent" }, title: "Not logged in" });
       p.snapshot([sign]);
       p.activityBtn.click();
@@ -205,6 +206,39 @@ var ROWS = [
       p.sent.length = 0;
       rowOf(p, "system:auth:2").querySelector(".notif-banner-new-session").click();
       assert.deepEqual(p.sent, [{ type: "new_session" }, { type: "activity_ack", ids: ["system:auth:2"] }]);
+    } },
+  { name: "a sign-in row of the session on screen has its actions, and another session's row has only Open",
+    run: async function (p) {
+      var make = function (id, slug, sessionId) {
+        return item({ id: id, source: "system", kind: "auth_required", state: "waiting", needsAttention: true, slug: slug, sessionId: sessionId,
+          notifyType: "auth_required", category: "system", meta: { vendor: "unregistered-agent" }, title: "Not logged in" });
+      };
+      p.snapshot([make("auth:own", "proj-a", "1"), make("auth:far", "proj-a", "9")]);
+      p.activityBtn.click();
+      var own = rowOf(p, "auth:own");
+      var far = rowOf(p, "auth:far");
+      assert.ok(own.querySelector(".notif-banner-auth-login"), "the session on screen: Open terminal & log in");
+      assert.ok(own.querySelector(".notif-banner-actions"));
+      assert.equal(far.querySelector(".notif-banner-auth-login"), null, "another session: no sign-in action");
+      assert.equal(far.querySelector(".notif-banner-actions"), null);
+      var labels = far.querySelectorAll(".activity-row-action").map(function (b) { return b.textContent; });
+      assert.deepEqual(labels, ["Open"], "only Open");
+      // Switching to the other session redraws the rows: the actions follow.
+      p.store.set({ activeSessionId: 9 });
+      assert.ok(rowOf(p, "auth:far").querySelector(".notif-banner-auth-login"), "now on screen: its actions are there");
+      assert.equal(rowOf(p, "auth:own").querySelector(".notif-banner-auth-login"), null);
+    } },
+  { name: "AC4: an offer whose loaded build is unknown can be declined, and the decline withdraws it",
+    run: async function (p) {
+      var noLoaded = offer({ meta: { buildUpdate: { loadedBuildSha: null, installedBuildSha: "b".repeat(40) } } });
+      p.snapshot([noLoaded]);
+      p.activityBtn.click();
+      rowOf(p, "system:build_update_offer:1").querySelectorAll(".activity-row-action")[1].click();
+      // The daemon reads the pair as String() of each side, so a null reads "null".
+      var sentPair = p.sent[0].build;
+      assert.equal(sentPair, "null:" + "b".repeat(40));
+      var buildNotify = require("../lib/build-update-notify");
+      assert.equal(buildNotify.offerIdentity(noLoaded.meta.buildUpdate), sentPair, "client and daemon name the offer the same way");
     } },
   { name: "rows keep their actions: a clear pressed while offline sends nothing and leaves the row, and works once connected",
     run: async function (p) {

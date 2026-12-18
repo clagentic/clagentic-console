@@ -220,6 +220,21 @@ test("AC4: a decline names the offer it was pressed on: one for an older offer l
   }
 });
 
+test("AC4: an offer whose loaded build is unknown names itself the same way on both sides, and its decline withdraws it", async function () {
+  var w = daemonWorld({ assessment: { loadedBuildSha: null, installedBuildSha: "b".repeat(40), installedContentHash: "h-null", reason: "sha" } });
+  try {
+    w.poll(); w.poll();
+    await w.settle();
+    assert.equal(w.offers().length, 1);
+    assert.equal(w.identityOfStanding(), "null:" + "b".repeat(40));
+    assert.equal(w.decline(), true, "the daemon's own identity for the offer matches what the page sends");
+    await w.settle();
+    assert.equal(w.offers().length, 0);
+  } finally {
+    await w.done();
+  }
+});
+
 test("AC5: with the system push preference off, the offer is not pushed to the phone", async function () {
   // The real push module over a stubbed transport, for a subscribed admin whose
   // system push is off.
