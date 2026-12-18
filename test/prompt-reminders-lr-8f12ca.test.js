@@ -1,7 +1,8 @@
 "use strict";
 
 // Reminders for unanswered operator prompts (lib/prompt-reminders.js) over the
-// real prompt registry and the real notifications module.
+// real prompt registry and the activity feed. A reminder is a push: the prompts
+// it names are the feed's own Needs-you rows, and the page shows no card for it.
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
@@ -13,9 +14,10 @@ var home = fs.mkdtempSync(path.join(os.tmpdir(), "prompt-reminders-"));
 process.env.CLAGENTIC_CONSOLE_HOME = home;
 
 var { createPromptRegistry } = require("../lib/prompt-registry");
-var { attachNotifications } = require("../lib/project-notifications");
 var reminders = require("../lib/prompt-reminders");
 var sessionReclaim = require("../lib/session-reclaim");
+var activityFeed = require("../lib/activity-feed");
+var testFeed = require("./helpers/test-feed");
 
 var MIN = 60000;
 
@@ -23,26 +25,19 @@ function world(opts) {
   opts = opts || {};
   var clock = { t: 1000000 };
   var sessions = new Map();
-  var sent = [];
   var pushes = [];
-  var registry;
-  var nm = attachNotifications({
-    broadcastAll: function (m) { sent.push(m); },
-    sendToUser: function (u, m) { sent.push(Object.assign({ toUser: u }, m)); },
-    pushModule: null,
-  });
-  registry = createPromptRegistry({
+  var feed = testFeed.installFeed();
+  var registry = createPromptRegistry({
     index: Object.create(null),
     getSession: function (id) { return sessions.get(id); },
     sendAndRecord: function () {},
     saveSessionFile: function () {},
-    getNotificationsModule: function () { return nm; },
+    getProjectSlug: function () { return "p"; },
     getProjectName: function () { return "proj"; },
   });
   var realNow = Date.now;
   Date.now = function () { return clock.t; };
   var rem = reminders.createPromptReminders({
-    notifications: nm,
     push: { sendPush: function (p) { pushes.push(p); }, sendPushToUser: function (u, p) { pushes.push(Object.assign({ toUser: u }, p)); } },
     isMultiUser: opts.isMultiUser,
     listAdmins: opts.listAdmins,
@@ -56,7 +51,7 @@ function world(opts) {
   });
   rem.start();
   return {
-    clock: clock, sessions: sessions, sent: sent, pushes: pushes, registry: registry, nm: nm, rem: rem,
+    clock: clock, sessions: sessions, pushes: pushes, registry: registry, rem: rem, feed: feed,
     addSession: function (id, extra) {
       var s = Object.assign({ localId: id, title: "Session " + id }, extra || {});
       sessions.set(id, s);
@@ -66,19 +61,20 @@ function world(opts) {
       return registry.open(session, "permission", { toolName: tool || "Bash", toolInput: { command: "ls" } },
         { toolUseId: toolUseId, notification: { title: "t", slug: "p", sessionId: session.localId } });
     },
-    live: function () { return world.liveOf(sent); },
-    done: function () { rem.stop(); Date.now = realNow; },
+    // The reminders a device would be showing: pushed and not closed.
+    live: function () { return world.liveOf(pushes); },
+    closes: function () { return pushes.filter(function (p) { return p.type === "notify_close"; }); },
+    done: function () { rem.stop(); Date.now = realNow; return testFeed.removeFeed(feed); },
   };
 }
 
-// The reminders a client would be showing: created and not dismissed.
-world.liveOf = function (messages) {
-  var live = [];
-  messages.forEach(function (m) {
-    if (m.type === "notification_created" && m.notification.type === "permission_reminder") live.push(m.notification);
-    if (m.type === "notification_dismissed") live = live.filter(function (n) { return m.ids.indexOf(n.id) === -1; });
+world.liveOf = function (pushes) {
+  var byTag = new Map();
+  pushes.forEach(function (p) {
+    if (p.type === "permission_reminder") byTag.set(p.tag, p);
+    if (p.type === "notify_close") (p.tags || []).forEach(function (tag) { byTag.delete(tag); });
   });
-  return live;
+  return Array.from(byTag.values());
 };
 
 test("schedule: 5, 15 and 30 minutes, then hourly", function () {
@@ -127,7 +123,7 @@ test("configured intervals below one whole minute fall back to the default with 
   } finally { console.warn = realWarn; }
 });
 
-test("a background agent's prompt left unanswered gets reminders at the schedule, one replacing the last", function () {
+test("a background agent's prompt left unanswered gets reminders at the schedule, one replacing the last", async function () {
   var w = world();
   try {
     var session = w.addSession(1);
@@ -146,17 +142,16 @@ test("a background agent's prompt left unanswered gets reminders at the schedule
     assert.match(first[0].title, /^1 prompt waiting, oldest 5 min$/);
     assert.match(first[0].body, /Agent: Reviewer/);
     assert.match(first[0].body, /Tool: Edit/);
-    assert.equal(first[0].category, "approval_reminder");
     assert.equal(w.pushes.length, 1);
     assert.equal(w.pushes[0].type, "permission_reminder");
     assert.equal(w.pushes[0].tag, "n:permission_reminder:p:1");
     assert.deepEqual(w.pushes[0].target, { slug: "p", sessionId: "1", requestId: w.pushes[0].target.requestId });
     assert.ok(w.pushes[0].target.requestId, "the push names the prompt it is about");
+    assert.equal(w.feed.list(function (i) { return i.notifyType === "permission_reminder"; }).length, 0, "the feed holds the prompt, not a row for its reminder");
 
     w.clock.t += 20 * MIN; w.rem.sweep(true);
     var second = w.live();
     assert.equal(second.length, 1, "replaced, never stacked");
-    assert.notEqual(second[0].id, first[0].id);
     assert.match(second[0].title, /oldest 25 min/);
     assert.equal(w.pushes.length, 2);
     assert.equal(w.pushes[1].tag, w.pushes[0].tag, "the device replaces by tag");
@@ -164,11 +159,10 @@ test("a background agent's prompt left unanswered gets reminders at the schedule
     w.rem.sweep(true);
     w.rem.sweep(true);
     assert.equal(w.pushes.length, 2, "sweeping again before the next step sends nothing");
-    assert.equal(w.live()[0].id, second[0].id, "and leaves the live reminder alone");
-  } finally { w.done(); }
+  } finally { await w.done(); }
 });
 
-test("the reminder carries a count and the oldest age, and names every waiting agent and tool", function () {
+test("the reminder carries a count and the oldest age, and names every waiting agent and tool", async function () {
   var w = world();
   try {
     var session = w.addSession(1);
@@ -187,11 +181,13 @@ test("the reminder carries a count and the oldest age, and names every waiting a
     assert.equal(n[0].title, "3 prompts waiting, oldest 47 min");
     assert.match(n[0].body, /Agent: Alpha, Beta/);
     assert.match(n[0].body, /Tool: Bash, Write/);
-    assert.equal(n[0].meta.count, 3);
-  } finally { w.done(); }
+  } finally { await w.done(); }
 });
 
-test("answering clears the reminder at once, and a remaining prompt recounts it", function () {
+// A reminder is a push alone now: answering one of two prompts raises no new push
+// (nothing late re-alerts) and leaves the shown reminder, and the last answer
+// closes it on every device.
+test("answering one prompt of two sends no new push and keeps the reminder, and the last answer closes it", async function () {
   var w = world();
   try {
     var session = w.addSession(1);
@@ -200,15 +196,15 @@ test("answering clears the reminder at once, and a remaining prompt recounts it"
     w.clock.t += 6 * MIN; w.rem.sweep(true);
     assert.match(w.live()[0].title, /^2 prompts waiting/);
     w.registry.respond(a.requestId, { decision: "allow" });
-    assert.equal(w.live().length, 1);
-    assert.match(w.live()[0].title, /^1 prompt waiting/, "recounted without waiting for the clock");
     assert.equal(w.pushes.length, 1, "a recount is not a new push");
+    assert.equal(w.closes().length, 0, "a prompt still waits: the reminder stays");
     w.registry.respond(b.requestId, { decision: "deny" });
     assert.equal(w.live().length, 0, "gone as the last prompt is answered");
-  } finally { w.done(); }
+    assert.equal(w.closes().length, 1, "the push is closed on every device");
+  } finally { await w.done(); }
 });
 
-test("cancelling (turn end, session end) clears it too", function () {
+test("cancelling (turn end, session end) closes it too", async function () {
   var w = world();
   try {
     var session = w.addSession(1);
@@ -217,10 +213,10 @@ test("cancelling (turn end, session end) clears it too", function () {
     assert.equal(w.live().length, 1);
     w.registry.cancelSession(session, "context_clear");
     assert.equal(w.live().length, 0);
-  } finally { w.done(); }
+  } finally { await w.done(); }
 });
 
-test("a session with reminders switched off gets none, and switching off clears a live one", function () {
+test("a session with reminders switched off gets none, and switching off closes a live one", async function () {
   var w = world();
   try {
     var off = w.addSession(1, { promptRemindersOff: true });
@@ -230,47 +226,46 @@ test("a session with reminders switched off gets none, and switching off clears 
     w.clock.t += 6 * MIN; w.rem.sweep(true);
     var live = w.live();
     assert.equal(live.length, 1);
-    assert.equal(live[0].sessionId, 2);
+    assert.equal(live[0].target.sessionId, "2");
     on.promptRemindersOff = true;
-    w.nm.reconcileReminders();
+    // The flags handler tells the feed's prompt state changed (lib/project-sessions-flags.js).
+    activityFeed.promptStateChanged();
     assert.equal(w.live().length, 0);
-  } finally { w.done(); }
+  } finally { await w.done(); }
 });
 
-test("reminders disabled in configuration send none", function () {
+test("reminders disabled in configuration send none", async function () {
   var w = world({ config: { enabled: false } });
   try {
     w.open(w.addSession(1), "Bash");
     w.clock.t += 60 * MIN; w.rem.sweep(true);
     assert.equal(w.live().length, 0);
     assert.equal(w.pushes.length, 0);
-  } finally { w.done(); }
+  } finally { await w.done(); }
 });
 
-test("each session has its own one reminder", function () {
+test("each session has its own one reminder", async function () {
   var w = world();
   try {
     w.open(w.addSession(1), "Bash");
     w.open(w.addSession(2), "Bash");
     w.clock.t += 6 * MIN; w.rem.sweep(true);
-    assert.deepEqual(w.live().map(function (n) { return n.sessionId; }).sort(), [1, 2]);
+    assert.deepEqual(w.live().map(function (n) { return n.target.sessionId; }).sort(), ["1", "2"]);
     w.clock.t += 10 * MIN; w.rem.sweep(true);
     assert.equal(w.live().length, 2);
-  } finally { w.done(); }
+  } finally { await w.done(); }
 });
 
-test("a reminder targets the session owner, and a push goes to the owner only", function () {
+test("a reminder targets the session owner, and a push goes to the owner only", async function () {
   var w = world();
   try {
     w.open(w.addSession(1, { ownerId: "alice" }), "Bash");
     w.clock.t += 6 * MIN; w.rem.sweep(true);
-    var created = w.sent.filter(function (m) { return m.type === "notification_created"; });
-    assert.ok(created.some(function (m) { return m.toUser === "alice" && m.notification.type === "permission_reminder"; }));
     assert.equal(w.pushes[0].toUser, "alice");
-  } finally { w.done(); }
+  } finally { await w.done(); }
 });
 
-test("a restart: a new sweep over a prompt that is pending again starts from that prompt's own opening", function () {
+test("a restart: a new sweep over a prompt that is pending again starts from that prompt's own opening", async function () {
   var w = world();
   try {
     var session = w.addSession(1);
@@ -282,92 +277,74 @@ test("a restart: a new sweep over a prompt that is pending again starts from tha
     var again = w.open(w.addSession(2), "Bash");
     assert.ok(again.pending);
     var fresh = reminders.createPromptReminders({
-      notifications: w.nm, push: null, now: function () { return w.clock.t; },
+      push: { sendPush: function (p) { w.pushes.push(p); }, sendPushToUser: function () {} },
+      now: function () { return w.clock.t; },
       listSessions: function () { return [{ slug: "p", project: "Proj", session: w.sessions.get(2), prompts: w.registry }]; },
     });
     fresh.sweep(true);
-    assert.equal(w.live().filter(function (n) { return n.sessionId === 2; }).length, 0, "not yet due");
+    assert.equal(w.live().filter(function (n) { return n.target.sessionId === "2"; }).length, 0, "not yet due");
     w.clock.t += 5 * MIN; fresh.sweep(true);
-    assert.equal(w.live().filter(function (n) { return n.sessionId === 2; }).length, 1, "resumes at its schedule point");
-  } finally { w.done(); }
+    assert.equal(w.live().filter(function (n) { return n.target.sessionId === "2"; }).length, 1, "resumes at its schedule point");
+  } finally { await w.done(); }
 });
 
-test("a reminder is never kept across a restart and never touches the prompt", function () {
+test("a reminder is never kept across a restart and never touches the prompt", async function () {
   var w = world();
   try {
     var session = w.addSession(1);
     var p = w.open(session, "Bash");
     w.clock.t += 6 * MIN; w.rem.sweep(true);
     assert.equal(w.registry.pendingCount(session), 1);
-    var saved = JSON.parse(fs.readFileSync(path.join(home, "console", "notifications.json"), "utf8"));
-    assert.ok(saved.some(function (n) { return n.type === "permission_reminder"; }), "written like any notification");
-    var reloaded = attachNotifications({ broadcastAll: function () {}, pushModule: null });
-    var seen = [];
-    reloaded.sendConnectionState({}, function (ws, m) { seen.push(m); });
-    var state = seen.find(function (m) { return m.type === "notifications_state"; });
-    assert.equal(state.notifications.filter(function (n) { return n.type === "permission_reminder"; }).length, 0);
+    assert.equal(fs.existsSync(path.join(home, "console", "notifications.json")), false, "nothing is written for a reminder");
     assert.ok(p.pending);
-  } finally { w.done(); }
+  } finally { await w.done(); }
 });
 
-test("multi-user: a reminder for a session with no owner goes to the admins only, push and banner", function () {
+test("multi-user: a reminder for a session with no owner goes to the admins only", async function () {
   var w = world({ isMultiUser: function () { return true; }, listAdmins: function () { return ["admin-1"]; } });
   try {
     w.open(w.addSession(1), "Bash");
     w.clock.t += 6 * MIN; w.rem.sweep(true);
     assert.deepEqual(w.pushes.map(function (p) { return p.toUser; }), ["admin-1"]);
-    assert.equal(w.live().length, 1, "the in-app reminder is still raised");
-    var banner = w.sent.filter(function (m) { return m.type === "notification_created" && m.notification.type === "permission_reminder"; });
-    assert.deepEqual(banner.map(function (m) { return m.toUser; }), ["admin-1"], "a non-admin is sent no title");
-    var seen = [];
-    w.nm.sendConnectionState({ _clagenticUser: { id: "bob" } }, function (ws, m) { seen.push(m); });
-    function reminders(m) { return m.notifications.filter(function (n) { return n.type === "permission_reminder"; }); }
-    assert.equal(reminders(seen[0]).length, 0, "nor on connect");
-    seen = [];
-    w.nm.sendConnectionState({ _clagenticUser: { id: "admin-1" } }, function (ws, m) { seen.push(m); });
-    assert.equal(reminders(seen[0]).length, 1);
-  } finally { w.done(); }
+  } finally { await w.done(); }
 });
 
-test("multi-user: a reminder for a session with no owner and no admin reaches no one", function () {
+test("multi-user: a reminder for a session with no owner and no admin reaches no one", async function () {
   var w = world({ isMultiUser: function () { return true; }, listAdmins: function () { return []; } });
   try {
     w.open(w.addSession(1), "Bash");
     w.clock.t += 6 * MIN; w.rem.sweep(true);
     assert.deepEqual(w.pushes, []);
-    assert.deepEqual(w.sent.filter(function (m) { return m.type === "notification_created" && m.notification.type === "permission_reminder"; }), []);
-  } finally { w.done(); }
+  } finally { await w.done(); }
 });
 
-test("multi-user: an unreadable mode reads as multi-user, and an owned session still pushes to its owner", function () {
+test("multi-user: an unreadable mode reads as multi-user, and an owned session still pushes to its owner", async function () {
   var w = world({ isMultiUser: function () { throw new Error("users file unreadable"); }, listAdmins: function () { return ["admin-1"]; } });
   try {
     w.open(w.addSession(1), "Bash");
     w.open(w.addSession(2, { ownerId: "alice" }), "Bash");
     w.clock.t += 6 * MIN; w.rem.sweep(true);
     assert.deepEqual(w.pushes.map(function (p) { return p.toUser; }).sort(), ["admin-1", "alice"]);
-  } finally { w.done(); }
+  } finally { await w.done(); }
 });
 
-test("single-user: a reminder for a session with no owner still pushes to every subscriber", function () {
-  [undefined, function () { return false; }].forEach(function (mode) {
+test("single-user: a reminder for a session with no owner still pushes to every subscriber", async function () {
+  for (var mode of [undefined, function () { return false; }]) {
     var w = world({ isMultiUser: mode });
     try {
       w.open(w.addSession(1), "Bash");
       w.clock.t += 6 * MIN; w.rem.sweep(true);
       assert.equal(w.pushes.length, 1);
       assert.equal(w.pushes[0].toUser, undefined, "a broadcast, not a push to one user");
-    } finally { w.done(); }
-  });
+    } finally { await w.done(); }
+  }
 });
 
 test("the sweep tick is a constant: tickSeconds in config has no effect and no other numeric key exists", function () {
   var delays = [];
   var realSetInterval = global.setInterval;
   global.setInterval = function (fn, ms) { delays.push(ms); return realSetInterval(fn, 1e9); };
-  var notes = { setReminderReconciler: function () {}, replaceReminder: function () {}, dismissReminder: function () {} };
   var r = reminders.createPromptReminders({
-    notifications: notes,
     listSessions: function () { return []; },
     getConfig: function () { return { tickSeconds: 0.001 }; },
   });
@@ -383,7 +360,7 @@ test("the sweep tick is a constant: tickSeconds in config has no effect and no o
   assert.deepEqual(keys, ["enabled", "offsetsMs", "repeatMs"]);
 });
 
-test("stopping the reminders (daemon shutdown) closes the push of every live reminder", function () {
+test("stopping the reminders (daemon shutdown) closes the push of every live reminder", async function () {
   var w = world();
   try {
     var session = w.addSession(1, { ownerId: "u1" });
@@ -396,5 +373,5 @@ test("stopping the reminders (daemon shutdown) closes the push of every live rem
     assert.equal(w.pushes.length, 1);
     assert.equal(w.pushes[0].type, "notify_close");
     assert.deepEqual(w.pushes[0].tags, [shown[0].tag]);
-  } finally { w.done(); }
+  } finally { await w.done(); }
 });

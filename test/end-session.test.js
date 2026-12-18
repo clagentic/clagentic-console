@@ -15,6 +15,12 @@ var { promptsFor } = require("../lib/prompt-registry");
 var { handleSessionCommand } = require("../lib/session-input-ipc");
 var { parseSessionArgs, exitCodeFor, SESSION_VERBS } = require("../lib/cli/session-subcommands");
 var liveness = require("../lib/session-liveness");
+var testFeed = require("./helpers/test-feed");
+
+// The activity feed every end's notice is told to.
+var feed = null;
+test.beforeEach(function () { feed = testFeed.installFeed(); });
+test.afterEach(function () { testFeed.removeFeed(feed); });
 
 var NOW = Date.now();
 var BASH = { toolName: "Bash", toolInput: { command: "make" }, vendor: "claude" };
@@ -192,7 +198,15 @@ test("AC6: the announcement names the background agents, as the idle reaper does
   assert.match(notice.text, /type check/);
   assert.match(notice.text, /coordinator/);
   assert.match(notice.text, /replaced by a newer lane/);
-  assert.equal(w.broadcasts[0].source, "end-session");
+  // The feed carries the one notice, for everyone who may see the session.
+  assert.deepEqual(w.broadcasts, []);
+  var items = feed.list(function (item) { return item.kind === "reclaim"; });
+  assert.equal(items.length, 1);
+  assert.equal(items[0].slug, "p");
+  assert.equal(items[0].sessionId, "5");
+  assert.match(items[0].detail, /lint sweep/);
+  assert.match(items[0].detail, /type check/);
+  assert.equal(items[0].audience.sessionAccess, true);
   assert.equal(s.pendingAutoResumeReason, "ended_by_request");
 });
 

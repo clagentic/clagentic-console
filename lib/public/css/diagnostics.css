@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Diagnostics — Toast + Panel (lr-8294, epic lr-1a52)
+   Diagnostics - the panel, a passive log (lr-8294, epic lr-1a52)
    Visually distinct from runtime errors: uses info/warning/error severity
    colors but NOT the red error style of addSystemMessage.
    ========================================================================== */
@@ -96,7 +96,7 @@
   word-break: break-word;
 }
 
-/* Actionable hint */
+/* What would fix it, as words */
 .diagnostics-actionable {
   display: flex;
   align-items: flex-start;
@@ -106,50 +106,17 @@
   background: var(--accent2-8);
   border-radius: var(--radius-2);
 }
-.diagnostics-actionable-icon {
-  flex-shrink: 0;
-  color: var(--accent2);
-  display: flex;
-  align-items: center;
-}
-.diagnostics-actionable-icon .lucide { width: 11px; height: 11px; }
 .diagnostics-actionable-text {
   font-size: var(--font-size-xs);
   color: var(--text-secondary);
   line-height: 1.4;
 }
 
-/* lr-e85fec: actionable button — rendered instead of the plain hint icon+text
-   above when the client has a real handler for actionable.action (e.g.
-   "Restart to apply update"). A detector with no attached actuator was the
-   whole gap this closes, so a known action gets a real control, not just a
-   label. */
-.diagnostics-actionable-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-2) var(--space-5);
-  background: var(--accent2);
-  border: none;
-  border-radius: var(--radius-3);
-  color: var(--on-accent2);
-  font-size: var(--font-size-xs);
-  font-weight: 600;
-  cursor: pointer;
-  transition: opacity 0.15s;
-}
-.diagnostics-actionable-btn:hover { opacity: 0.85; }
-.diagnostics-actionable-btn:disabled { opacity: 0.5; cursor: default; }
-.diagnostics-actionable-btn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-.diagnostics-actionable-btn .lucide { width: 12px; height: 12px; }
-
-/* A diagnostic's message may be several lines (the sessions a restart would end). */
+/* A message may be several lines (the sessions a restart would end). */
 .diagnostic-multiline { white-space: pre-line; }
 
-/* Body of a "newer build installed" offer: both builds and the commits between them. */
+/* Body of a "newer build installed" offer, in its Activity tray row: both builds
+   and the commits between them. */
 .build-update-detail {
   display: flex;
   flex-direction: column;
@@ -168,17 +135,10 @@
   overflow-y: auto;
 }
 .build-update-note { color: var(--text-muted); }
-.diagnostics-actionable-btn.build-update-decline,
-.toast-diagnostic-action-btn.build-update-decline {
-  background: transparent;
-  color: var(--text-secondary);
-  border: 1px solid var(--border);
-  margin-left: var(--space-3);
-}
 
 /* The sessions a restart would end: a count line and an expand control above the
-   card's actions. Collapsed by default; expanded, the list scrolls in a bounded
-   region, so the card's height does not depend on the session count. */
+   row's actions. Collapsed by default; expanded, the list scrolls in a bounded
+   region, so the row's height does not depend on the session count. */
 .build-update-sessions {
   display: flex;
   flex-direction: column;
@@ -209,93 +169,10 @@
 }
 
 /* --------------------------------------------------------
-   Diagnostic toast content
-   The card (position, layer, chrome, severity edge, close control) is the
-   shared overlay (overlay.css); only what is inside it is styled here.
-   -------------------------------------------------------- */
-.toast-diagnostic-header {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-}
-
-.toast-diagnostic-severity {
-  font-family: var(--font-mono, monospace);
-  font-size: var(--font-size-2xs);
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  border-radius: var(--radius-2);
-  padding: var(--space-1) var(--space-3);
-  line-height: 1.4;
-  flex-shrink: 0;
-}
-.toast-diag-sev-info    { background: rgba(var(--overlay-rgb), 0.06); color: var(--text-muted); }
-.toast-diag-sev-warning { background: var(--accent2-12); color: var(--accent2); }
-.toast-diag-sev-error   { background: var(--error-12); color: var(--error); }
-
-.toast-diagnostic-source {
-  font-family: var(--font-mono, monospace);
-  font-size: var(--font-size-2xs);
-  color: var(--text-dimmer);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  flex: 1;
-}
-
-.toast-diagnostic-msg {
-  font-size: var(--font-size-md);
-  color: var(--text-secondary);
-  line-height: 1.5;
-  /* lr-fab390: mirrors the mobile overflow-wrap:anywhere fix (lr-4ef618,
-     below) — word-break:break-word alone does not break long unbreakable
-     tokens (hook event names, absolute paths), letting them force the
-     flex child's intrinsic width past the container's right edge. */
-  overflow-wrap: anywhere;
-  word-break: break-word;
-}
-
-.toast-diagnostic-hint {
-  font-size: var(--font-size-xs);
-  color: var(--text-dimmer);
-  margin-top: var(--space-1);
-}
-
-/* lr-e85fec: same actuator button as .diagnostics-actionable-btn, sized for
-   the toast's tighter layout — offered at the moment the operator first
-   sees the condition, not only once they open the panel. */
-.toast-diagnostic-action-btn {
-  align-self: flex-start;
-  margin-top: var(--space-2);
-  padding: var(--space-3) var(--space-6);
-  background: var(--accent2);
-  border: none;
-  border-radius: var(--radius-3);
-  color: var(--on-accent2);
-  font-size: var(--font-size-sm);
-  font-weight: 600;
-  cursor: pointer;
-  transition: opacity 0.15s;
-}
-.toast-diagnostic-action-btn:hover { opacity: 0.85; }
-.toast-diagnostic-action-btn:disabled { opacity: 0.5; cursor: default; }
-.toast-diagnostic-action-btn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
-/* --------------------------------------------------------
    Mobile
    -------------------------------------------------------- */
 @media (max-width: 768px) {
   .build-update-session-list {
     max-height: 25vh;
-  }
-  .toast-diagnostic-msg {
-    /* Long unbreakable identifiers (e.g. "PostToolUse", absolute paths)
-       must wrap instead of forcing the flex child's intrinsic width
-       past the clamped container. */
-    overflow-wrap: anywhere;
-    word-break: break-word;
   }
 }

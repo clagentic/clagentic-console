@@ -1,8 +1,9 @@
 "use strict";
-// An ask_user or elicitation prompt shows an in-app banner through the
-// notification type registry, in the approval category with the approval
-// defaults. The banner closes when the prompt is answered, cancelled or
-// expires, and the user's approval banner switch suppresses it.
+// An ask_user or elicitation prompt is a feed item (the page draws its banner and
+// its Needs-you row from it) through the notification type registry, in the
+// approval category with the approval defaults. The item goes when the prompt is
+// answered, cancelled or expires, and the user's approval banner switch
+// suppresses the banner.
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
@@ -12,7 +13,6 @@ var world = require("./prompt-harness-world");
 var notifyTypes = require("../lib/notify/types");
 var prefs = require("../lib/notification-prefs");
 
-var client = world.client;
 var ASK_INPUT = { questions: [{ question: "Which target?" }] };
 
 // One opener per kind: runs the emitter's own path and returns the request id.
@@ -37,22 +37,17 @@ var ANSWERS = {
 };
 
 function observe(server) {
-  var c = client();
-  server.clients.add(c.ws);
   return {
-    created: function (type) {
-      return c.inbox.filter(function (m) { return m.type === "notification_created" && m.notification.type === type; });
-    },
-    dismissedIds: function () {
-      return c.inbox.filter(function (m) { return m.type === "notification_dismissed"; }).reduce(function (all, m) { return all.concat(m.ids); }, []);
+    held: function (type) {
+      return server.feed.list(function (item) { return item.notifyType === type; });
     },
   };
 }
 
 Object.keys(OPENERS).forEach(function (kind) {
-  test(kind + " is registered with the banner surface in the approval category", function () {
+  test(kind + " is registered with its row in the feed, in the approval category", function () {
     var type = notifyTypes.PROMPT_TYPES[kind];
-    assert.equal(type.banner, true);
+    assert.ok(require("../lib/activity-feed/producers/notify-items").specOf(kind), "the feed has a row for it");
     assert.equal(type.category, "approval");
     assert.equal(prefs.categoryOfNotification(kind), "approval");
     assert.equal(prefs.defaultPrefs().banner.approval, true, "the approval banner is on by default");
@@ -66,26 +61,26 @@ Object.keys(OPENERS).forEach(function (kind) {
   };
 
   Object.keys(ENDINGS).forEach(function (ending) {
-    test("a " + kind + " prompt shows a banner under default prefs and it closes when the prompt is " + ending, async function (t) {
+    test("a " + kind + " prompt is a feed item under default prefs and it goes when the prompt is " + ending, async function (t) {
       await world.withServer(async function (server) {
         var seen = observe(server);
         t.mock.timers.enable({ apis: ["setTimeout"] });
         var id = OPENERS[kind](server);
-        var shown = seen.created(kind);
-        assert.equal(shown.length, 1, "one banner");
-        assert.equal(shown[0].notification.category, "approval");
-        assert.equal(shown[0].notification.persistent, true);
-        assert.equal(shown[0].notification.meta.requestId, id);
-        assert.deepEqual(seen.dismissedIds(), []);
+        var shown = seen.held(kind);
+        assert.equal(shown.length, 1, "one item");
+        assert.equal(shown[0].category, "approval");
+        assert.equal(shown[0].needsAttention, true, "a prompt is what interrupts");
+        assert.equal(shown[0].requestId, id);
+        assert.equal(shown[0].meta.requestId, id);
 
         ENDINGS[ending](server, id, t);
-        assert.deepEqual(seen.dismissedIds(), [shown[0].notification.id], "the banner is dismissed");
+        assert.deepEqual(seen.held(kind), [], "the item is withdrawn");
       });
     });
   });
 });
 
-test("an ask_user call an autonomous loop denies raises no banner, since no prompt opens to close it", async function () {
+test("an ask_user call an autonomous loop denies raises no item, since no prompt opens to close it", async function () {
   await world.withServer(async function (server) {
     var seen = observe(server);
     server.session.loop = { active: true, role: "execute" };
@@ -95,7 +90,7 @@ test("an ask_user call an autonomous loop denies raises no banner, since no prom
     var asked = server.ask("AskUserQuestion", ASK_INPUT, { toolUseID: "tu-loop" });
     assert.equal((await asked.promise).behavior, "deny");
     assert.equal(asked.id, null, "no prompt opened");
-    assert.deepEqual(seen.created("ask_user"), [], "no banner left with nothing to close it");
+    assert.deepEqual(seen.held("ask_user"), [], "no item left with nothing to close it");
   });
 });
 

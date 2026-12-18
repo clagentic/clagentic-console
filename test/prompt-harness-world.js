@@ -121,10 +121,30 @@ async function createServer(opts) {
     sendEach: function (fn) { Array.from(clients).forEach(function (ws) { fn(ws, null); }); },
   };
 
-  var notifications = require(libPath("project-notifications")).attachNotifications({
-    broadcastAll: transport.send,
-    pushModule: null,
-  });
+  // The activity feed holds what a page is shown for a prompt (lib/activity-feed/).
+  // A lib that predates it (CLAGENTIC_CONSOLE_PROMPT_HARNESS_LIB) had the in-app
+  // store instead, which its bridge reads through getNotificationsModule.
+  var hasFeed = fs.existsSync(libPath("activity-feed"));
+  var feed = null;
+  var notifications = null;
+  if (hasFeed) {
+    var activityFeed = require(libPath("activity-feed"));
+    feed = activityFeed.createActivityFeed({
+      forEachConnection: function () {},
+      projectAccess: { canAccess: function () { return true; } },
+      isMultiUser: function () { return false; },
+      itemsFile: path.join(home, "activity-feed.json"),
+      acksFile: path.join(home, "activity-acks.json"),
+      persistItems: function () { return Promise.resolve(); },
+      persistAcks: function () { return Promise.resolve(); },
+    });
+    activityFeed.install(feed);
+  } else {
+    notifications = require(libPath("project-notifications")).attachNotifications({
+      broadcastAll: transport.send,
+      pushModule: null,
+    });
+  }
   function getNotificationsModule() { return notifications; }
 
   var sm = require(libPath("sessions")).createSessionManager({
@@ -224,7 +244,7 @@ async function createServer(opts) {
     // What the session handlers were given, so a test can hold the harness
     // to the shape production gives them.
     handlerContext: handlerContext,
-    notifications: notifications,
+    feed: feed,
     session: session,
     clients: clients,
     canElicit: typeof bridge.handleElicitation === "function",
@@ -301,8 +321,23 @@ async function createServer(opts) {
         .map(function (m) { return m.requestId; });
     },
 
+    /** The feed's prompt items still held (a permission request's feed item). */
+    promptItems: function () {
+      // No feed when the harness runs a lib from before the feed existed.
+      return feed ? feed.list(function (item) { return item.source === "prompt"; }) : [];
+    },
+
+    /** The feed's item for a prompt (its card's data is in item.meta), or undefined. */
+    promptItem: function (requestId) {
+      return server.promptItems().filter(function (item) { return item.requestId === requestId; })[0];
+    },
+
     /** requestIds that still have a prompt notification. */
     notifiedRequestIds: function () {
+      if (feed) {
+        return feed.list(function (item) { return item.notifyType === "permission_request"; })
+          .map(function (item) { return item.requestId; });
+      }
       var state = null;
       notifications.sendConnectionState({}, function (ws, msg) { state = msg; });
       return (state.notifications || [])
@@ -327,6 +362,7 @@ async function createServer(opts) {
     // flush, then drop every client.
     shutdown: function () {
       sm.destroy();
+      if (feed) feed.stop();
       sm.saveSessionFile(session);
       Array.from(clients).forEach(function (ws) { server.disconnect(ws); });
     },

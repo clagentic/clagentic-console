@@ -1,11 +1,11 @@
 "use strict";
 
-// The "Restart to apply update" / "Restart now" buttons were dead in two ways:
-// a click disabled the button before checking that the frame went anywhere, and
+// The offer row's "Restart" / "Restart now" buttons were dead in two ways: a
+// click disabled the button before checking that the frame went anywhere, and
 // nothing ever gave the button back. A click made while the socket was down (a
 // phone resuming a backgrounded tab) sent nothing, logged nothing and left the
 // button dimmed for good. A confirmation the daemon answered with a fresh offer
-// left the spent card on screen, dimmed, beside the new one.
+// left the spent step on screen, dimmed, beside the new one.
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
@@ -16,18 +16,19 @@ var dom = require("./fake-dom-prompt-cards");
 var { createBuildUpdateRestart } = require("../lib/build-update-restart");
 
 var MODULES = path.join(__dirname, "..", "lib", "public", "modules");
-var instance = 0;
 
 var BUILDS = {
   loadedBuildSha: "a".repeat(40), installedBuildSha: "b".repeat(40), reason: "sha",
   changes: { available: true, truncated: false, reason: null, commits: [] },
 };
 
-function standingOffer() {
+// The offer as the feed sends it to an admin (lib/activity-feed/item.js toWire).
+function offerItem() {
   return {
-    type: "diagnostic", severity: "warning", source: "build-update",
-    message: "A newer build is installed.", buildUpdate: BUILDS,
-    actionable: { label: "Restart to apply update", action: "restart_for_build_update" },
+    id: "system:build_update_offer::", source: "system", kind: "build_update_offer", slug: null, sessionId: null, requestId: null,
+    audience: "admins", state: "waiting", needsAttention: true, actionable: ["restart", "decline"],
+    title: "A newer build is installed", detail: "A newer build is installed.", dueAt: null, createdAt: 1, updatedAt: 1, expiresAt: null,
+    notifyType: "build_update_offer", category: "system", meta: { message: "A newer build is installed.", buildUpdate: BUILDS }, acked: false,
   };
 }
 
@@ -43,29 +44,37 @@ function confirmOffer(token, message) {
 async function client(t) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   dom.setupGlobals();
-  var container = new dom.FakeElement("div");
-  global.document.body.appendChild(container);
-  global.document.getElementById = function (id) { return id === "overlay-stack" ? container : null; };
   var sent = [];
   var socket = { readyState: 0, send: function (body) { sent.push(JSON.parse(body)); } };
   var wsRef = await import(pathToFileURL(path.join(MODULES, "ws-ref.js")).href);
   wsRef.setWs(socket);
-  var diagnostics = await import(dom.moduleUrl("diagnostics.js") + "?case=" + (++instance));
-  return {
+  var offer = await import(dom.moduleUrl("build-offer.js"));
+  var diagnostics = await import(dom.moduleUrl("diagnostics.js"));
+  offer.resetBuildOffer();
+  var c = {
     sent: sent,
     socket: socket,
+    offer: offer,
     diagnostics: diagnostics,
-    container: container,
-    buttons: function (label) {
-      return container.querySelectorAll("button").filter(function (b) { return b.textContent === label; });
+    // The offer's row body as the tray draws it now.
+    draw: function () {
+      var host = new dom.FakeElement("div");
+      offer.buildOfferNodes(offerItem()).forEach(function (n) { host.appendChild(n); });
+      c.container = host;
+      return host;
     },
-    button: function (label) { return this.buttons(label)[0] || null; },
+    buttons: function (label) {
+      return c.container.querySelectorAll("button").filter(function (b) { return b.textContent === label; });
+    },
+    button: function (label) { return c.buttons(label)[0] || null; },
   };
+  return c;
 }
 
 test("a click made while the socket is down sends nothing, keeps the button usable and says why", async function (t) {
   var c = await client(t);
   c.diagnostics.addDiagnostic(confirmOffer("tok-1"));
+  c.draw();
   var btn = c.button("Restart now");
   btn.click();
   assert.deepEqual(c.sent, []);
@@ -79,20 +88,21 @@ test("a click made while the socket is down sends nothing, keeps the button usab
   assert.doesNotMatch(c.container.textContent, /Not connected/, "the note goes once the click went through");
 });
 
-test("a daemon answer other than ok gives the button back; ok keeps it dimmed", async function (t) {
+test("a daemon answer other than ok gives the button back; ok keeps it dimmed and says so", async function (t) {
   var c = await client(t);
   c.socket.readyState = 1;
-  c.diagnostics.addDiagnostic(standingOffer());
-  var offerBtn = c.button("Restart to apply update");
+  c.draw();
+  var offerBtn = c.button("Restart");
   offerBtn.click();
   assert.equal(offerBtn.disabled, true);
-  c.diagnostics.settleBuildUpdateRequest({ type: "restart_for_build_update_result", requestId: c.sent[0].requestId, ok: false, needsConfirmation: true });
+  c.offer.settleBuildUpdateRequest({ type: "restart_for_build_update_result", requestId: c.sent[0].requestId, ok: false, needsConfirmation: true });
   assert.equal(offerBtn.disabled, false);
 
   c.diagnostics.addDiagnostic(confirmOffer("tok-2"));
+  c.draw();
   var confirmBtn = c.button("Restart now");
   confirmBtn.click();
-  c.diagnostics.settleBuildUpdateRequest({ type: "restart_for_build_update_result", requestId: c.sent[1].requestId, ok: true });
+  c.offer.settleBuildUpdateRequest({ type: "restart_for_build_update_result", requestId: c.sent[1].requestId, ok: true });
   assert.equal(confirmBtn.disabled, true, "a scheduled restart keeps the button dimmed");
 });
 
@@ -100,6 +110,7 @@ test("a request nobody answers (refused by the admin gate, reply lost) frees the
   var c = await client(t);
   c.socket.readyState = 1;
   c.diagnostics.addDiagnostic(confirmOffer("tok-3"));
+  c.draw();
   var btn = c.button("Restart now");
   btn.click();
   assert.equal(btn.disabled, true);
@@ -114,8 +125,9 @@ test("a refusal from the daemon is shown to the operator, not swallowed", async 
   var c = await client(t);
   c.socket.readyState = 1;
   c.diagnostics.addDiagnostic(confirmOffer("tok-9"));
+  c.draw();
   c.button("Restart now").click();
-  c.diagnostics.settleBuildUpdateRequest({ requestId: c.sent[0].requestId, ok: false, error: "No newer build is installed, so there is nothing to apply." });
+  c.offer.settleBuildUpdateRequest({ requestId: c.sent[0].requestId, ok: false, error: "No newer build is installed, so there is nothing to apply." });
   assert.match(c.container.textContent, /nothing to apply/);
   assert.equal(c.button("Restart now").disabled, false);
 });
@@ -123,57 +135,58 @@ test("a refusal from the daemon is shown to the operator, not swallowed", async 
 test("a result releases only the request it answers; an uncorrelated result releases nothing", async function (t) {
   var c = await client(t);
   c.socket.readyState = 1;
-  c.diagnostics.addDiagnostic(standingOffer());
-  var panelLike = c.button("Restart to apply update");
+  c.draw();
+  var offerBtn = c.button("Restart");
+  offerBtn.click(); // request 0, still waiting when the confirm step arrives
   c.diagnostics.addDiagnostic(confirmOffer("tok-a"));
+  c.draw();
   var confirmBtn = c.button("Restart now");
-  panelLike.click();
-  confirmBtn.click();
+  confirmBtn.click(); // request 1
   assert.equal(c.sent.length, 2);
   assert.notEqual(c.sent[0].requestId, c.sent[1].requestId);
 
-  c.diagnostics.settleBuildUpdateRequest({ ok: false, error: "no id" });
-  c.diagnostics.settleBuildUpdateRequest({ requestId: "bu-unknown", ok: false });
-  assert.equal(panelLike.disabled, true);
-  assert.equal(confirmBtn.disabled, true);
+  c.offer.settleBuildUpdateRequest({ ok: false, error: "no id" });
+  c.offer.settleBuildUpdateRequest({ requestId: "bu-unknown", ok: false });
+  assert.equal(offerBtn.disabled, true);
+  assert.equal(confirmBtn.disabled, true, "a result that names no pending request releases nothing");
 
-  c.diagnostics.settleBuildUpdateRequest({ requestId: c.sent[1].requestId, ok: false, needsConfirmation: true });
+  c.offer.settleBuildUpdateRequest({ requestId: c.sent[1].requestId, ok: false, needsConfirmation: true });
   assert.equal(confirmBtn.disabled, false, "the answered request is released");
-  assert.equal(panelLike.disabled, true, "the other request still waits for its own answer");
+  assert.equal(offerBtn.disabled, true, "the other request still waits for its own answer");
   t.mock.timers.tick(15000);
-  assert.equal(panelLike.disabled, false, "its own timeout still frees it");
+  assert.equal(offerBtn.disabled, false, "its own timeout still frees it");
 });
 
-test("Enter or Space on a toast button activates the button and does not dismiss the card", async function (t) {
+test("a redraw of the row keeps a waiting or scheduled Restart pending: the new button, not the old node, is what is checked", async function (t) {
   var c = await client(t);
   c.socket.readyState = 1;
-  c.diagnostics.addDiagnostic(confirmOffer("tok-k"));
-  var toast = c.container.querySelectorAll('[data-overlay-source="build-update"]')[0];
-  var btn = c.button("Restart now");
-  var fire = function (key, target) {
-    toast._listeners.keydown.slice().forEach(function (fn) { fn({ key: key, target: target }); });
-  };
-  fire("Enter", btn);
-  fire(" ", btn);
-  t.mock.timers.tick(300);
-  assert.equal(c.container.querySelectorAll('[data-overlay-source="build-update"]').length, 1, "still on screen");
-  btn.click();
-  assert.equal(c.sent.length, 1, "the button still activates");
+  c.draw();
+  c.button("Restart").click();
+  // The feed changed while the request waits: the row is drawn again.
+  c.draw();
+  assert.equal(c.button("Restart").disabled, true, "still waiting for the daemon's answer");
 
-  fire("Escape", btn);
-  t.mock.timers.tick(300);
-  assert.equal(c.container.querySelectorAll('[data-overlay-source="build-update"]').length, 0, "Escape still dismisses");
+  c.offer.settleBuildUpdateRequest({ requestId: c.sent[0].requestId, ok: true });
+  c.draw();
+  assert.equal(c.button("Restart").disabled, true, "a scheduled restart stays pending across a redraw");
+  c.draw();
+  assert.equal(c.button("Restart").disabled, true, "and across the next one");
+
+  c.offer.resetBuildOffer();
+  c.draw();
+  assert.equal(c.button("Restart").disabled, false, "the offer going ends the pending state");
 });
 
 test("a re-issued confirmation replaces the spent one, even when its text is identical", async function (t) {
   var c = await client(t);
   c.socket.readyState = 1;
   c.diagnostics.addDiagnostic(confirmOffer("tok-old"));
+  c.draw();
   c.button("Restart now").click();
   // The daemon spent tok-old and answered with a fresh offer for the same sessions.
   c.diagnostics.addDiagnostic(confirmOffer("tok-new"));
-  t.mock.timers.tick(300);
-  assert.equal(c.buttons("Restart now").length, 1, "one live confirmation, not a dimmed spent card beside it");
+  c.draw();
+  assert.equal(c.buttons("Restart now").length, 1, "one live confirmation, not a dimmed spent step beside it");
   c.button("Restart now").click();
   var last = c.sent[c.sent.length - 1];
   assert.deepEqual(last, { type: "restart_for_build_update", confirmToken: "tok-new", requestId: last.requestId });

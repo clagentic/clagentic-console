@@ -24,6 +24,7 @@ var test = require("node:test");
 var assert = require("node:assert/strict");
 var fs = require("fs");
 var path = require("path");
+var bodyOf = require("./helpers/source-body").bodyOf;
 
 var DIAGNOSTICS_JS = fs.readFileSync(
   path.join(__dirname, "../lib/public/modules/diagnostics.js"),
@@ -31,9 +32,7 @@ var DIAGNOSTICS_JS = fs.readFileSync(
 );
 
 test("diagnostics.js: addDiagnostic reads msg.scope onto the entry", () => {
-  var idx = DIAGNOSTICS_JS.indexOf("export function addDiagnostic");
-  assert.ok(idx !== -1, "expected addDiagnostic to be exported");
-  var block = DIAGNOSTICS_JS.slice(idx, idx + 400);
+  var block = bodyOf(DIAGNOSTICS_JS, "export function addDiagnostic");
 
   assert.match(
     block,
@@ -42,26 +41,12 @@ test("diagnostics.js: addDiagnostic reads msg.scope onto the entry", () => {
   );
 });
 
-test("diagnostics.js: toast header passes entry.scope into _formatSource", () => {
-  var idx = DIAGNOSTICS_JS.indexOf("function _showDiagnosticToast");
-  assert.ok(idx !== -1, "expected _showDiagnosticToast to exist");
-  var block = DIAGNOSTICS_JS.slice(idx, idx + 1200);
+test("diagnostics.js: the panel row passes entry.scope into _formatSource, so two preflight warnings read apart", () => {
+  var block = bodyOf(DIAGNOSTICS_JS, "function _diagnosticRow");
 
   assert.match(
     block,
     /_formatSource\(entry\.source,\s*entry\.scope\)/,
-    "toast header must pass entry.scope to _formatSource so multiple legitimate preflight warnings across settings files render distinguishable source labels (lr-7e22)"
-  );
-});
-
-test("diagnostics.js: panel row passes entry.scope into _formatSource", () => {
-  var idx = DIAGNOSTICS_JS.indexOf("function _diagnosticRow");
-  assert.ok(idx !== -1, "expected _diagnosticRow to exist");
-  var block = DIAGNOSTICS_JS.slice(idx, idx + 1200);
-
-  assert.match(
-    block,
-    /_formatSource\(entry\.source,\s*entry\.scope\)/,
-    "panel row must pass entry.scope to _formatSource, matching the toast header so both surfaces agree on the distinguishable label (lr-7e22)"
+    "panel row must pass entry.scope to _formatSource so multiple legitimate preflight warnings across settings files render distinguishable source labels (lr-7e22); the panel is the one surface that shows them now"
   );
 });

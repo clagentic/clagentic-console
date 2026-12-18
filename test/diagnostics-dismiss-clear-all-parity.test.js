@@ -12,6 +12,7 @@ var test = require("node:test");
 var assert = require("node:assert/strict");
 var fs = require("fs");
 var path = require("path");
+var bodyOf = require("./helpers/source-body").bodyOf;
 
 var DIAGNOSTICS_JS = fs.readFileSync(
   path.join(__dirname, "../lib/public/modules/diagnostics.js"),
@@ -19,9 +20,7 @@ var DIAGNOSTICS_JS = fs.readFileSync(
 );
 
 test("diagnostics.js: each entry gets a stable id at creation", () => {
-  var idx = DIAGNOSTICS_JS.indexOf("export function addDiagnostic");
-  assert.ok(idx !== -1, "expected addDiagnostic to be exported");
-  var block = DIAGNOSTICS_JS.slice(idx, idx + 700);
+  var block = bodyOf(DIAGNOSTICS_JS, "export function addDiagnostic");
 
   assert.match(
     block,
@@ -31,9 +30,7 @@ test("diagnostics.js: each entry gets a stable id at creation", () => {
 });
 
 test("diagnostics.js: clear-all does not send any websocket message (client-side only, no server dismiss contract)", () => {
-  var idx = DIAGNOSTICS_JS.indexOf("function clearAllDiagnostics");
-  assert.ok(idx !== -1, "expected clearAllDiagnostics to be defined");
-  var block = DIAGNOSTICS_JS.slice(idx, idx + 500);
+  var block = bodyOf(DIAGNOSTICS_JS, "function clearAllDiagnostics");
 
   assert.ok(
     block.indexOf("ws.send") === -1 && block.indexOf("getWs") === -1,
@@ -42,18 +39,14 @@ test("diagnostics.js: clear-all does not send any websocket message (client-side
 });
 
 test("diagnostics.js: _updateBadge still hides the badge at zero count (reused unmodified)", () => {
-  var idx = DIAGNOSTICS_JS.indexOf("function _updateBadge");
-  assert.ok(idx !== -1, "expected _updateBadge to be defined");
-  var block = DIAGNOSTICS_JS.slice(idx, idx + 300);
+  var block = bodyOf(DIAGNOSTICS_JS, "function _updateBadge");
 
   assert.match(block, /count === 0/, "_updateBadge must still check for zero count");
   assert.match(block, /classList\.add\(\s*["']hidden["']\s*\)/, "_updateBadge must still hide the badge at zero");
 });
 
 test("diagnostics.js: addDiagnostic dedup logic is untouched (still consults _isDuplicateDiagnostic and returns early)", () => {
-  var idx = DIAGNOSTICS_JS.indexOf("export function addDiagnostic");
-  assert.ok(idx !== -1, "expected addDiagnostic to be exported");
-  var block = DIAGNOSTICS_JS.slice(idx, idx + 400);
+  var block = bodyOf(DIAGNOSTICS_JS, "export function addDiagnostic");
 
   assert.match(block, /_isDuplicateDiagnostic\s*\(/, "addDiagnostic must still consult the dedup check (lr-e901 contract)");
   assert.match(block, /return;/, "addDiagnostic must still bail out early on a duplicate");

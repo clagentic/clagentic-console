@@ -76,24 +76,29 @@ test("the label drops the parts that are absent and reads nothing that is not a 
   assert.equal(label.promptLabelHtml({ project: "<b>x</b>", session: "S" }), '<div class="notif-banner-label">Project: &lt;b&gt;x&lt;/b&gt; | Session: S</div>', "escaped for the banner's innerHTML");
 });
 
+// A permission prompt as the activity feed sends it (lib/activity-feed/item.js toWire).
+function promptItem(id, requestId, meta) {
+  return {
+    id: id, source: "prompt", kind: "permission", slug: "alpha", sessionId: "7", requestId: requestId, audience: "owner",
+    state: "waiting", needsAttention: true, actionable: ["open"], title: "Permission", detail: "", dueAt: null,
+    createdAt: 1, updatedAt: 1, expiresAt: null, notifyType: "permission_request", category: "approval", meta: meta, acked: false,
+  };
+}
+
 test("a permission banner drawn by the notification module carries the label, and one without a label does not", async function (t) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   dom.setupGlobals();
   var storeMod = await import(dom.moduleUrl("store.js"));
   storeMod.createStore({ connected: true });
   var notifications = await import(dom.moduleUrl("app-notifications.js"));
+  var feedStore = await import(dom.moduleUrl("activity-feed-store.js"));
+  feedStore.handleActivitySnapshot({ at: 1, items: [] });
   notifications.initAppNotifications();
   var container = global.document.body.querySelector(".overlay-stack");
   assert.ok(container, "the banner container exists");
 
   function created(id, meta) {
-    notifications.handleNotificationCreated({
-      unreadCount: 1,
-      notification: {
-        id: id, type: "permission_request", slug: "alpha", sessionId: 7, title: "Permission", body: "",
-        meta: Object.assign({ requestId: "r-" + id, kind: "permission", toolName: "Bash", toolInput: { command: "find /var/tmp" } }, meta),
-      },
-    });
+    feedStore.handleActivityChanged({ removed: [], upserts: [promptItem(id, "r-" + id, Object.assign({ requestId: "r-" + id, kind: "permission", toolName: "Bash", toolInput: { command: "find /var/tmp" } }, meta))] });
     return container.querySelector('[data-notif-id="' + id + '"]');
   }
 
@@ -293,18 +298,14 @@ test("the banner title is the same ask: the command, not the description; its su
   var storeMod = await import(dom.moduleUrl("store.js"));
   storeMod.createStore({ connected: true });
   var notifications = await import(dom.moduleUrl("app-notifications.js"));
+  var feedStore = await import(dom.moduleUrl("activity-feed-store.js"));
+  feedStore.handleActivitySnapshot({ at: 1, items: [] });
   notifications.initAppNotifications();
   var container = global.document.body.querySelector(".overlay-stack");
-  notifications.handleNotificationCreated({
-    unreadCount: 1,
-    notification: {
-      id: "b1", type: "permission_request", slug: "alpha", sessionId: 7, title: "Permission", body: "",
-      meta: {
-        requestId: "r-b1", kind: "permission", toolName: "Bash",
-        toolInput: { command: "export CLAGENTIC_SUBAGENT_ID=af5860c5-1111; find /var/tmp", description: "placeholder" },
-      },
-    },
-  });
+  feedStore.handleActivityChanged({ removed: [], upserts: [promptItem("b1", "r-b1", {
+    requestId: "r-b1", kind: "permission", toolName: "Bash",
+    toolInput: { command: "export CLAGENTIC_SUBAGENT_ID=af5860c5-1111; find /var/tmp", description: "placeholder" },
+  })] });
   var banner = container.querySelector('[data-notif-id="b1"]');
   assert.ok(banner, "the banner is drawn");
   assert.ok(banner.innerHTML.indexOf("Can I run (sets CLAGENTIC_SUBAGENT_ID) find /var/tmp?") !== -1, "AC1 AC4 the title names the command");

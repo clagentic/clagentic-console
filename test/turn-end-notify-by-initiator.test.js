@@ -1,9 +1,9 @@
 "use strict";
-// A finished turn is announced (banner and push) only when a person started it.
-// A scheduled firing, a loop iteration and an external trigger raise nothing:
-// nobody is waiting on them. The real bridge takes the turn in through its entry
-// points with each initiator, the real message processor ends it, and the
-// notification surfaces are spies.
+// A finished turn is announced (a feed row of the turn and a push) only when a
+// person started it. A scheduled firing, a loop iteration and an external trigger
+// announce nothing: nobody is waiting on them. The real bridge takes the turn in
+// through its entry points with each initiator, the real message processor ends
+// it, the push is a spy and the feed is a real one.
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
@@ -12,6 +12,7 @@ var os = require("os");
 var path = require("path");
 
 var { INITIATORS } = require("../lib/turn-initiator");
+var testFeed = require("./helpers/test-feed");
 
 function tick() { return new Promise(function (resolve) { setImmediate(resolve); }); }
 async function settle() { for (var i = 0; i < 6; i++) await tick(); }
@@ -56,7 +57,16 @@ test.before(function () {
 // One turn: `enter` hands the bridge the turn's message(s), then the agent ends it.
 async function runTurn(enter) {
   var query = fakeQuery();
-  var announced = { banners: [], pushes: [] };
+  var announced = { pushes: [] };
+  var feed = testFeed.installFeed();
+  try {
+    return await runTurnOn(feed, enter, query, announced);
+  } finally {
+    testFeed.removeFeed(feed);
+  }
+}
+
+async function runTurnOn(feed, enter, query, announced) {
   var adapter = {
     vendor: "claude",
     createQuery: function () { return Promise.resolve(query); },
@@ -74,9 +84,6 @@ async function runTurn(enter) {
       sendPush: function (p) { announced.pushes.push(p.type); },
       sendPushToUser: function (u, p) { announced.pushes.push(p.type); },
     },
-    getNotificationsModule: function () {
-      return { show: function (type) { announced.banners.push(type); }, dismissKeys: function () {} };
-    },
   });
   var session = world.sm.createSessionRaw({});
   session.vendor = "claude";
@@ -86,8 +93,9 @@ async function runTurn(enter) {
   await enter(bridge, session);
   query.emit({ yokeType: "result" });
   await settle();
+  var rows = feed.list(function (item) { return item.notifyType === "response_done"; }).length;
   return {
-    banners: announced.banners.filter(function (t) { return t === "response_done"; }).length,
+    rows: rows,
     pushes: announced.pushes.filter(function (t) { return t === "response_done"; }).length,
   };
 }
@@ -113,10 +121,10 @@ var ROWS = [
 ];
 
 ROWS.forEach(function (row) {
-  test("AC4: the end of " + row.name + (row.announced ? " is announced" : " raises no banner and no push"), async function () {
+  test("AC4: the end of " + row.name + (row.announced ? " is announced" : " raises no announced row and no push"), async function () {
     var got = await runTurn(row.enter);
     var want = row.announced ? 1 : 0;
-    assert.equal(got.banners, want, "banner");
+    assert.equal(got.rows, want, "feed row");
     assert.equal(got.pushes, want, "push");
   });
 });

@@ -404,7 +404,7 @@ test("term request: a foreign terminal created in the window is not marked and g
 test("term request: the server echoes a client request id on term_created", function () {
   var src = fs.readFileSync(path.join(__dirname, "..", "lib", "project-user-message.js"), "utf8");
   assert.ok(/created\.requestId = msg\.requestId/.test(src));
-  var login = fs.readFileSync(path.join(__dirname, "..", "lib", "public", "modules", "app-notifications.js"), "utf8");
+  var login = fs.readFileSync(path.join(__dirname, "..", "lib", "public", "modules", "login-command.js"), "utf8");
   assert.ok(/type: "term_create"[^)]*requestId: requestId/.test(login));
 });
 

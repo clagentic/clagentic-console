@@ -1,0 +1,183 @@
+/* ==========================================================================
+   Activity - the header indicator and the tray (modules/activity-indicator.js,
+   activity-tray.js, activity-rows.js)
+
+   The tray is the shared list panel (menus.css) with named sections; this styles
+   the indicator, the section headers and what a row holds. A prompt's card
+   inside a row is the banner's (notifications-center.css), drawn from the same
+   markup. At the width the stylesheets call a phone the tray is a bottom sheet.
+   ========================================================================== */
+
+/* --------------------------------------------------------
+   Indicator (topbar): inherits .top-bar-actions button styles
+   -------------------------------------------------------- */
+#activity-btn {
+  position: relative;
+  gap: var(--space-2);
+}
+#activity-btn.active {
+  color: var(--accent);
+}
+
+/* How many things need the person. */
+.activity-count {
+  font-size: var(--font-size-2xs);
+  font-weight: 700;
+  line-height: var(--line-height-xs);
+  min-width: 15px;
+  text-align: center;
+  font-family: inherit;
+  color: var(--text);
+}
+.activity-count.hidden { display: none; }
+
+/* The red dot: something is waiting on the person. */
+.activity-dot {
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--error);
+  pointer-events: none;
+}
+.activity-dot.hidden { display: none; }
+
+/* --------------------------------------------------------
+   Sections
+   -------------------------------------------------------- */
+.list-panel-group-header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-7);
+  border-bottom: 1px solid var(--border-subtle, var(--border));
+  background: var(--bg-alt, var(--bg));
+  font-family: var(--font-mono, monospace);
+  font-size: var(--font-size-2xs);
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--text-muted);
+}
+.list-panel-group-count {
+  color: var(--text-dimmer, var(--text-muted));
+}
+.list-panel-group-action {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-2) var(--space-4);
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  font-family: inherit;
+  font-size: var(--font-size-2xs);
+  letter-spacing: 0.06em;
+  text-transform: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: color 0.15s, border-color 0.15s;
+}
+.list-panel-group-action:hover {
+  color: var(--text);
+  border-color: var(--border-bright, var(--border));
+}
+.list-panel-group-action:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* --------------------------------------------------------
+   Rows
+   -------------------------------------------------------- */
+.activity-row { cursor: default; }
+.activity-row[data-acked="true"] { opacity: 0.55; }
+
+/* The card a banner would be: an icon, then text. */
+.activity-row-card {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--overlay-banner-gap);
+}
+.activity-row-card .notif-banner-title,
+.activity-row-card .notif-banner-text {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.activity-row-detail {
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.activity-row-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  margin-top: var(--space-2);
+}
+.activity-row-time {
+  margin-left: auto;
+  font-size: var(--font-size-2xs);
+  color: var(--text-dimmer, var(--text-muted));
+}
+
+.activity-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+}
+.activity-row-action {
+  padding: var(--space-2) var(--space-5);
+  border-radius: var(--radius-3);
+  border: 1px solid var(--border);
+  background: none;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.15s, color 0.15s;
+}
+.activity-row-action:hover { color: var(--text); }
+.activity-row-action:disabled { opacity: 0.5; cursor: default; }
+.activity-row-action:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.activity-row-action-primary {
+  background: var(--accent);
+  border-color: transparent;
+  color: var(--on-accent);
+}
+.activity-row-action-primary:hover { opacity: 0.85; color: var(--on-accent); }
+
+/* --------------------------------------------------------
+   Phone: a bottom sheet over the page
+   -------------------------------------------------------- */
+@media (max-width: 768px) {
+  #activity-tray[data-presentation="sheet"] {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    max-height: 75vh;
+    padding-bottom: var(--safe-bottom, 0);
+    border-radius: var(--radius-6) var(--radius-6) 0 0;
+    box-shadow: 0 -8px 24px rgba(var(--shadow-rgb), 0.3);
+  }
+  #activity-tray[data-presentation="sheet"] .list-panel-body {
+    overscroll-behavior: contain;
+  }
+  /* Touch targets: the section control and a row's actions. */
+  .list-panel-group-action,
+  .activity-row-action {
+    min-height: 36px;
+  }
+}
