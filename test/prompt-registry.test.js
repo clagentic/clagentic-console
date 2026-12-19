@@ -56,7 +56,10 @@ function makeRegistry() {
     onProcessingChanged: function () { badgeRefreshes++; },
   });
   function addSession(localId) {
-    var s = { localId: localId, queryInstance: null };
+    // Owned, so the push audience is the owner and never read from the host's
+    // users store (an ownerless session reads it, and an absent file counts as
+    // multi-user, which pushes to no one).
+    var s = { localId: localId, queryInstance: null, ownerId: "u-registry-test" };
     sessions.set(localId, s);
     return s;
   }
