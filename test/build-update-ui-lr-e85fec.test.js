@@ -1,9 +1,10 @@
 "use strict";
 
-// The client half of the offer, driven through the real diagnostics module over
-// a fake DOM: the first click only asks, only the confirmation carries the
-// token the daemon issued, declining sends nothing, and a retraction removes
-// the action.
+// The client half of the offer, driven through the real build-offer module over
+// a fake DOM: the first click only asks, only the confirmation carries the token
+// the daemon issued, Decline is its own action, and a retraction removes the
+// confirm step. The offer's row is drawn by activity-rows.js from the feed item;
+// what it holds (its detail and its actions) is build-offer.js's.
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
@@ -11,24 +12,29 @@ var path = require("path");
 var { pathToFileURL } = require("url");
 
 var dom = require("./fake-dom-prompt-cards");
+var page = require("./helpers/tray-page").page;
 
 var MODULES = path.join(__dirname, "..", "lib", "public", "modules");
-var instance = 0;
 
 var BUILDS = {
   loadedBuildSha: "a".repeat(40), installedBuildSha: "b".repeat(40), reason: "sha",
   changes: { available: true, truncated: false, reason: null, commits: [{ sha: "1234567890ab", subject: "fix a thing" }] },
 };
 
-function standingOffer() {
+// The build pair the offer below names: what a decline carries.
+var BUILD_PAIR = "a".repeat(40) + ":" + "b".repeat(40);
+
+// The offer as the feed sends it to an admin (lib/activity-feed/item.js toWire).
+function offerItem() {
   return {
-    type: "diagnostic", severity: "warning", source: "build-update",
-    message: "A newer build is installed.",
-    buildUpdate: BUILDS,
-    actionable: { label: "Restart to apply update", action: "restart_for_build_update" },
+    id: "system:build_update_offer::", source: "system", kind: "build_update_offer", slug: null, sessionId: null, requestId: null,
+    audience: "admins", state: "waiting", needsAttention: true, actionable: ["restart", "decline"],
+    title: "A newer build is installed", detail: "A newer build is installed.", dueAt: null, createdAt: 1, updatedAt: 1, expiresAt: null,
+    notifyType: "build_update_offer", category: "system", meta: { message: "A newer build is installed.", buildUpdate: BUILDS }, acked: false,
   };
 }
 
+// What the daemon sends back to the admin who asked: the confirm step.
 function confirmOffer(token) {
   return {
     type: "diagnostic", severity: "warning", source: "build-update",
@@ -38,40 +44,50 @@ function confirmOffer(token) {
   };
 }
 
-// One browser: a fresh diagnostics module instance over a fake DOM, with the
-// websocket frames it sends recorded.
+// One browser: fresh build-offer and diagnostics instances over a fake DOM, with
+// the websocket frames sent recorded.
 async function client(t) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   dom.setupGlobals();
-  var container = new dom.FakeElement("div");
-  global.document.body.appendChild(container);
-  global.document.getElementById = function (id) { return id === "overlay-stack" ? container : null; };
   var sent = [];
   var wsRef = await import(pathToFileURL(path.join(MODULES, "ws-ref.js")).href);
   wsRef.setWs({ readyState: 1, send: function (body) { sent.push(JSON.parse(body)); } });
-  var diagnostics = await import(dom.moduleUrl("diagnostics.js") + "?case=" + (++instance));
-  return {
+  // The page's one instance of each: diagnostics hands the confirm step to
+  // build-offer, so both are the same module the page loads.
+  var offer = await import(dom.moduleUrl("build-offer.js"));
+  var diagnostics = await import(dom.moduleUrl("diagnostics.js"));
+  offer.resetBuildOffer();
+  var c = {
     sent: sent,
+    offer: offer,
     diagnostics: diagnostics,
-    container: container,
-    button: function (label) {
-      return container.querySelectorAll("button").filter(function (b) { return b.textContent === label; })[0] || null;
+    // The offer's row body as it is now: drawn again each time, as the tray does.
+    draw: function () {
+      var host = new dom.FakeElement("div");
+      offer.buildOfferNodes(offerItem()).forEach(function (n) { host.appendChild(n); });
+      c.host = host;
+      return host;
     },
-    toastsOf: function (source) { return container.querySelectorAll('[data-overlay-source="' + source + '"]'); },
+    button: function (label) {
+      return c.host.querySelectorAll("button").filter(function (b) { return b.textContent === label; })[0] || null;
+    },
     settle: function () { t.mock.timers.tick(300); },
   };
+  return c;
 }
 
 test("the first click only asks for the offer: no token, no restart; the interruptions then show", async function (t) {
   var c = await client(t);
-  c.diagnostics.addDiagnostic(standingOffer());
-  c.button("Restart to apply update").click();
+  c.draw();
+  c.button("Restart").click();
   assert.deepEqual(c.sent, [{ type: "restart_for_build_update", requestId: c.sent[0].requestId }]);
   assert.equal(typeof c.sent[0].requestId, "string");
 
-  // The daemon's answer to that click arrives as another diagnostic.
+  // The daemon's answer to that click arrives as a diagnostic, and the row draws its confirm step.
   c.diagnostics.addDiagnostic(confirmOffer("tok-1"));
-  var shown = c.container.textContent;
+  assert.equal(c.offer.buildConfirmHeld(), true);
+  c.draw();
+  var shown = c.host.textContent;
   assert.ok(shown.indexOf("would end 2 live sessions and 1 background agent") !== -1, shown);
   assert.ok(shown.indexOf("[lore] build lane") !== -1, shown);
   assert.equal(c.sent.length, 1, "showing the list sent nothing further");
@@ -81,119 +97,86 @@ test("the first click only asks for the offer: no token, no restart; the interru
 test("confirming sends exactly one restart carrying the daemon's token", async function (t) {
   var c = await client(t);
   c.diagnostics.addDiagnostic(confirmOffer("tok-2"));
+  c.draw();
   var confirm = c.button("Restart now");
   confirm.click();
   confirm.click(); // a second click on the same button
   assert.deepEqual(c.sent, [{ type: "restart_for_build_update", confirmToken: "tok-2", requestId: c.sent[0].requestId }]);
 });
 
-test("an offer with no token sends nothing when confirmed", async function (t) {
+test("a confirmation with no token is not a confirm step: the row stays the offer and sends nothing", async function (t) {
   var c = await client(t);
   c.diagnostics.addDiagnostic(confirmOffer(undefined));
-  c.button("Restart now").click();
+  c.draw();
+  assert.equal(c.button("Restart now"), null);
+  assert.ok(c.button("Restart"));
   assert.deepEqual(c.sent, []);
 });
 
-test("declining sends nothing and removes the offer", async function (t) {
+test("Decline is its own action: it sends build_update_decline, drops the confirm step and asks for nothing else (AC4)", async function (t) {
   var c = await client(t);
   c.diagnostics.addDiagnostic(confirmOffer("tok-3"));
-  c.button("Not now").click();
-  c.settle();
-  assert.deepEqual(c.sent, []);
-  assert.equal(c.toastsOf("build-update").length, 0);
+  c.draw();
+  c.button("Decline").click();
+  assert.deepEqual(c.sent, [{ type: "build_update_decline", build: BUILD_PAIR }]);
+  assert.equal(c.offer.buildConfirmHeld(), false, "the held token is not kept for an offer that was declined");
 });
 
-test("a diagnostic cannot name an action the client does not know", async function (t) {
+test("Decline from the offer itself, before any confirm, sends the same action", async function (t) {
   var c = await client(t);
-  c.diagnostics.addDiagnostic({
-    type: "diagnostic", severity: "warning", source: "x", message: "m",
+  c.draw();
+  c.button("Decline").click();
+  assert.deepEqual(c.sent, [{ type: "build_update_decline", build: BUILD_PAIR }]);
+});
+
+test("a diagnostic cannot name an action the client does not know: no confirm step, and the log row is words with only its dismiss", async function (t) {
+  var p = await page(t);
+  // Even carrying a token and the offer's own source, an action the client does
+  // not know is not the confirm step.
+  p.diagnostics.addDiagnostic({
+    type: "diagnostic", severity: "warning", source: "build-update", message: "m",
+    buildUpdate: Object.assign({ token: "tok-x" }, BUILDS),
     actionable: { label: "Do it", action: "shutdown_server" },
   });
-  assert.equal(c.button("Do it"), null, "no button is rendered for an unlisted action");
-  assert.deepEqual(c.sent, []);
+  assert.equal(p.offer.buildConfirmHeld(), false, "the unknown action is not wired to anything");
+  p.diagBtn.click();
+  var rows = p.rows(p.diagPanel);
+  assert.equal(rows.length, 1, "the diagnostic is in the log");
+  assert.deepEqual(rows[0].querySelectorAll("button").map(function (b) { return b.className; }), ["list-panel-row-dismiss diagnostics-item-dismiss"], "the row holds no action button");
+  assert.deepEqual(p.sent, []);
 });
 
-test("a retraction removes the build-update offer and its action, and leaves other diagnostics", async function (t) {
-  var c = await client(t);
-  c.diagnostics.addDiagnostic(standingOffer());
-  c.diagnostics.addDiagnostic(confirmOffer("tok-4"));
-  c.diagnostics.addDiagnostic({ type: "diagnostic", severity: "warning", source: "preflight", message: "unrelated" });
-  assert.equal(c.toastsOf("build-update").length, 2);
+test("a retraction removes the confirm step, and leaves other diagnostics alone", async function (t) {
+  var p = await page(t);
+  p.diagnostics.addDiagnostic(confirmOffer("tok-4"));
+  assert.equal(p.offer.buildConfirmHeld(), true);
+  p.diagnostics.addDiagnostic({ type: "diagnostic", severity: "warning", source: "preflight", message: "unrelated" });
 
-  c.diagnostics.retractDiagnostics("build-update");
-  c.settle();
-  assert.equal(c.toastsOf("build-update").length, 0);
-  assert.equal(c.toastsOf("preflight").length, 1, "an unrelated diagnostic stays");
-  assert.equal(c.button("Restart now"), null);
-  assert.equal(c.button("Restart to apply update"), null);
-  assert.deepEqual(c.sent, []);
+  p.diagnostics.retractDiagnostics("build-update");
+  assert.equal(p.offer.buildConfirmHeld(), false);
+  p.diagBtn.click();
+  var left = p.rows(p.diagPanel);
+  assert.equal(left.length, 1, "only the retracted source's entry went");
+  assert.match(left[0].textContent, /unrelated/);
+  assert.deepEqual(p.sent, []);
 });
 
-function offerNotification(id, message) {
-  return {
-    id: id, type: "build_update_offer", slug: "", sessionId: null,
-    meta: { message: message || "A newer build is installed.", buildUpdate: BUILDS, actionable: standingOffer().actionable },
-  };
-}
-
-test("a re-issued offer notification replaces the entry in place: one action button, and the confirmation survives", async function (t) {
+test("a re-issued confirmation replaces the spent one: the newer token is the one sent", async function (t) {
   var c = await client(t);
-  c.diagnostics.applyBuildOffer(offerNotification("n1"));
+  c.diagnostics.addDiagnostic(confirmOffer("tok-old"));
+  c.diagnostics.addDiagnostic(confirmOffer("tok-new"));
+  c.draw();
+  c.button("Restart now").click();
+  assert.equal(c.sent[0].confirmToken, "tok-new");
+});
+
+test("the same confirmation shown again after a retraction is not swallowed as a duplicate", async function (t) {
+  var c = await client(t);
   c.diagnostics.addDiagnostic(confirmOffer("tok-5"));
-  c.diagnostics.applyBuildOffer(offerNotification("n2", "A newer build is installed (changes read)."));
-  c.settle();
-  assert.equal(c.container.querySelectorAll("button").filter(function (b) { return b.textContent === "Restart to apply update"; }).length, 1, "the offer is a pop-up with the restart action, replaced in place by the re-issue");
-  assert.equal(c.toastsOf("build-update").length, 2, "the offer's pop-up and the confirmation the operator asked for");
-  assert.ok(c.button("Restart now"), "the confirmation the operator is reading was not replaced");
-  assert.deepEqual(c.sent, []);
-  // The re-issue was applied: the offer now held is the second notification, so
-  // declining it closes that one (an applyBuildOffer that did nothing sends none).
-  c.button("Not now").click();
-  assert.deepEqual(c.sent, [{ type: "notification_dismiss", ids: ["n2"] }]);
-});
-
-test("the same offer notification arriving again (a reconnect's state) changes nothing", async function (t) {
-  var c = await client(t);
-  c.diagnostics.applyBuildOffer(offerNotification("n1"));
-  c.diagnostics.addDiagnostic(confirmOffer("tok-6"));
-  c.diagnostics.applyBuildOffer(offerNotification("n1"));
-  c.settle();
-  assert.ok(c.button("Restart now"), "the confirmation is untouched");
-  assert.deepEqual(c.sent, []);
-});
-
-test("withdrawing the offer removes its entry only, and a notification without an offer shows none", async function (t) {
-  var c = await client(t);
-  c.diagnostics.applyBuildOffer({ id: "n0", type: "build_update_offer", meta: {} });
-  c.diagnostics.applyBuildOffer(offerNotification("n1"));
-  c.diagnostics.addDiagnostic(confirmOffer("tok-7"));
-  c.diagnostics.withdrawBuildOffer();
-  c.settle();
-  assert.ok(c.button("Restart now"), "the confirmation stays");
-  c.diagnostics.applyBuildOffer(offerNotification("n1"));
-  c.diagnostics.withdrawBuildOffer();
-  assert.deepEqual(c.sent, [], "withdrawing is local: it closes nothing on the server");
-  // No offer state is left: declining now has no notification to close.
-  c.button("Not now").click();
-  assert.deepEqual(c.sent, [], "after the withdrawal there is no offer to decline");
-});
-
-test("declining the confirmation closes the offer's notification, so every page and device drops it", async function (t) {
-  var c = await client(t);
-  c.diagnostics.applyBuildOffer(offerNotification("n9"));
-  c.diagnostics.addDiagnostic(confirmOffer("tok-8"));
-  c.button("Not now").click();
-  c.settle();
-  assert.deepEqual(c.sent, [{ type: "notification_dismiss", ids: ["n9"] }]);
-});
-
-test("the same offer shown again after a retraction is not swallowed as a duplicate", async function (t) {
-  var c = await client(t);
-  c.diagnostics.addDiagnostic(standingOffer());
   c.diagnostics.retractDiagnostics("build-update");
-  c.settle();
-  c.diagnostics.addDiagnostic(standingOffer());
-  assert.ok(c.button("Restart to apply update"));
+  c.diagnostics.addDiagnostic(confirmOffer("tok-5"));
+  c.draw();
+  assert.ok(c.button("Restart now"));
 });
 
 // A DOM small enough to read back what build-update-detail.js builds.

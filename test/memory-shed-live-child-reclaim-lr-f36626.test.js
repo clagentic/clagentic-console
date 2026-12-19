@@ -17,7 +17,7 @@
  * each such session:
  *   - sets a durable session.pendingAutoResume marker (persisted via
  *     sm.saveSessionFile so it survives a daemon restart)
- *   - broadcasts a Diagnostics-panel diagnostic (source 'memory-reclaim')
+ *   - raises an activity feed item (kind reclaim) for everyone who may see it
  *   - sendAndRecord's an inline type:"error" marker into that session's own
  *     history (renders as the existing red .sys-msg.error chat bubble)
  *
@@ -32,6 +32,7 @@ var path = require("path");
 var os = require("os");
 
 var { shedMemory, _resetRateLimitForTest } = require("../lib/memory-shed");
+var testFeed = require("./helpers/test-feed");
 
 function makeTempHome() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-test-lrf36626-"));
@@ -167,8 +168,9 @@ test("lr-f36626: shedMemory marks a reclaimed live-child session with a durable 
   }
 });
 
-test("lr-f36626: shedMemory notifies both surfaces and sets pendingAutoResume when a live-child session is actually reclaimed", function () {
+test("lr-f36626: shedMemory notifies the feed and the transcript and sets pendingAutoResume when a live-child session is actually reclaimed", function () {
   var tmpHome = makeTempHome();
+  var feed = testFeed.installFeed();
   try {
     var sm = makeSessionManager(tmpHome);
     var withChild = fillSession(sm, "reclaimed", { "task-1": true });
@@ -188,12 +190,17 @@ test("lr-f36626: shedMemory notifies both surfaces and sets pendingAutoResume wh
     assert.equal(withChild.pendingAutoResume, true);
     assert.equal(withChild.pendingAutoResumeReason, "memory_pressure_reclaim");
 
-    // Diagnostics panel: routine pressure diagnostic + the per-session
-    // memory-reclaim diagnostic, both delivered via the project's send().
-    var reclaimDiag = diagnostics.filter(function (d) { return d.source === "memory-reclaim"; });
-    assert.equal(reclaimDiag.length, 1);
-    assert.equal(reclaimDiag[0].type, "diagnostic");
-    assert.equal(reclaimDiag[0].severity, "warning");
+    // The per-session notice is the feed's item, for everyone who may see the
+    // session; the routine pressure diagnostic still goes through the project's
+    // send(), and no per-session diagnostic does.
+    var reclaimItems = feed.list(function (item) { return item.kind === "reclaim"; });
+    assert.equal(reclaimItems.length, 1);
+    assert.equal(reclaimItems[0].slug, "p");
+    assert.equal(reclaimItems[0].sessionId, String(withChild.localId));
+    assert.equal(reclaimItems[0].audience.sessionAccess, true);
+    assert.match(reclaimItems[0].detail, /memory pressure/i);
+    assert.equal(diagnostics.filter(function (d) { return d.source === "memory-reclaim"; }).length, 0);
+    assert.equal(diagnostics.filter(function (d) { return d.source === "memory"; }).length, 1);
 
     // Inline red chat marker: an type:"error" entry sendAndRecord'd into the
     // affected session's own history (renders via the existing sys-msg.error
@@ -210,6 +217,7 @@ test("lr-f36626: shedMemory notifies both surfaces and sets pendingAutoResume wh
     assert.equal(errorEntries.length, 1);
     assert.ok(/memory pressure/i.test(errorEntries[0].text));
   } finally {
+    testFeed.removeFeed(feed);
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
@@ -239,19 +247,20 @@ test("lr-f36626: shedMemory persists the pendingAutoResume marker so it survives
   }
 });
 
-test("lr-f36626: idle-no-child shedding pass (no live-child reclaim) does not emit the memory-reclaim diagnostic", function () {
+test("lr-f36626: idle-no-child shedding pass (no live-child reclaim) raises no reclaim item", function () {
   var tmpHome = makeTempHome();
+  var feed = testFeed.installFeed();
   try {
     var sm = makeSessionManager(tmpHome);
     fillSession(sm, "plain", {}); // no live child at all
 
-    var diagnostics = [];
-    var result = shedMemory({ projects: [{ slug: "p", sm: sm, send: function (o) { diagnostics.push(o); } }] });
+    var result = shedMemory({ projects: [{ slug: "p", sm: sm, send: function () {} }] });
 
     assert.equal(result.liveChildReclaimed, 0);
-    var reclaimDiag = diagnostics.filter(function (d) { return d.source === "memory-reclaim"; });
-    assert.equal(reclaimDiag.length, 0, "no live child was ever at risk — nothing to notify beyond the routine pressure diagnostic");
+    assert.equal(feed.list(function (item) { return item.kind === "reclaim"; }).length, 0,
+      "no live child was ever at risk: nothing to notify beyond the routine pressure diagnostic");
   } finally {
+    testFeed.removeFeed(feed);
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });

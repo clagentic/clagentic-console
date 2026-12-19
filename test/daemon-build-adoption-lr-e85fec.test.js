@@ -55,18 +55,18 @@ function buildUpdateDiagnostics(sock) {
   return sock.messages.filter(function (m) { return m.type === "diagnostic" && m.source === "build-update"; });
 }
 
-// The standing offer is a core notification: the offers a socket holds now, in
-// the order the daemon sent them (a created one is held, a dismissed one is not,
-// and the state a connection is sent replaces what it held).
+// The standing offer is an activity feed item: the offers a socket holds now, in
+// the order the daemon sent them (a snapshot replaces what the connection held,
+// a change upserts and withdraws).
 function heldOffers(sock) {
   var held = [];
+  function isOffer(i) { return i.kind === "build_update_offer"; }
   sock.messages.forEach(function (m) {
-    if (m.type === "notifications_state") {
-      held = (m.notifications || []).filter(function (n) { return n.type === "build_update_offer"; });
-    } else if (m.type === "notification_created" && m.notification.type === "build_update_offer") {
-      held.push(m.notification);
-    } else if (m.type === "notification_dismissed") {
-      held = held.filter(function (n) { return m.ids.indexOf(n.id) === -1; });
+    if (m.type === "activity_snapshot") {
+      held = (m.items || []).filter(isOffer);
+    } else if (m.type === "activity_changed") {
+      held = held.filter(function (i) { return m.removed.indexOf(i.id) === -1 && !m.upserts.some(function (u) { return u.id === i.id; }); });
+      held = held.concat(m.upserts.filter(isOffer));
     }
   });
   return held;
@@ -93,8 +93,8 @@ test("a fresh daemon on the installed build is adopted and logs no stale warning
     // A client that connects while no offer stands is sent a state without one.
     var late = await d.openAdminSocket();
     await waitUntil(function () {
-      return late.messages.find(function (m) { return m.type === "notifications_state"; });
-    }, 10000, "the notification state on connect");
+      return late.messages.find(function (m) { return m.type === "activity_snapshot"; });
+    }, 10000, "the activity snapshot on connect");
     assert.equal(heldOffers(late).length, 0);
     late.ws.terminate();
   } finally {
@@ -145,19 +145,21 @@ test("a different installed build is stale, offered, and restarts nothing until 
 
     inst.installBuild(shaNew, "marker-new");
 
-    var announced = (await waitUntil(function () { return heldOffers(sock)[0]; }, 15000, "the update offer")).meta;
-    assert.equal(announced.actionable.action, "restart_for_build_update");
+    var announcedItem = await waitUntil(function () { return heldOffers(sock)[0]; }, 15000, "the update offer");
+    var announced = announcedItem.meta;
+    assert.deepEqual(announcedItem.actionable, ["restart", "decline"]);
     assert.equal(announced.buildUpdate.loadedBuildSha, shaOld);
     assert.equal(announced.buildUpdate.installedBuildSha, shaNew);
     assert.equal(announced.buildUpdate.interruptions, undefined, "the notification carries no session content");
     assert.equal(announced.buildUpdate.token, undefined, "the notification carries no confirmation token");
     // The offer is shown at once; when git answers, the core replaces it with the
     // one that lists the changes, so exactly one offer is ever held.
-    var listed = (await waitUntil(function () {
+    var listedItem = await waitUntil(function () {
       return heldOffers(sock).find(function (n) { return n.meta.buildUpdate && n.meta.buildUpdate.changes.available; });
-    }, 15000, "the offer refreshed with its change list")).meta;
+    }, 15000, "the offer refreshed with its change list");
+    var listed = listedItem.meta;
+    assert.deepEqual(listedItem.actionable, ["restart", "decline"], "the refreshed offer still carries its actions");
     assert.equal(heldOffers(sock).length, 1, "the change list replaces the offer rather than adding a second one");
-    assert.equal(listed.actionable.action, "restart_for_build_update");
     assert.ok(listed.buildUpdate.changes.commits.length >= 1, "the commits between the builds are listed");
 
     var s = await status(d);

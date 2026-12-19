@@ -11,39 +11,35 @@ var fs = require("fs");
 var os = require("os");
 var path = require("path");
 
-// The banner store persists under the console config directory: keep it off
-// the host's own.
+// The feed persists under the console config directory: keep it off the host's
+// own.
 var HOME = fs.mkdtempSync(path.join(os.tmpdir(), "heap-bounds-"));
 process.env.CLAGENTIC_CONSOLE_HOME = HOME;
 
-var notifications = require("../lib/project-notifications");
 var skills = require("../lib/server-skills");
 var { createMessageQueue } = require("../lib/sdk-message-queue");
 var { logSwallowed } = require("../lib/log-swallowed");
 var { onAbortOnce } = require("../lib/yoke/adapters/abort-listener");
+var { notifyFor } = require("../lib/notify");
+var { MAX_RECENT, createStore } = require("../lib/activity-feed/store");
+var testFeed = require("./helpers/test-feed");
 
 var ROOT = path.join(__dirname, "..");
 
-function store() {
-  var sent = [];
-  var api = notifications.attachNotifications({
-    broadcastAll: function (m) { sent.push(m); },
-  });
-  api.stateOf = function () {
-    var out = null;
-    api.sendConnectionState({}, function (ws, m) { out = m; }, null);
-    return out.notifications;
-  };
-  return api;
+// What a page is held of a prompt or a finished turn is the feed's item.
+function withFeed(fn) {
+  var feed = testFeed.installFeed();
+  try {
+    return fn(feed);
+  } finally {
+    testFeed.removeFeed(feed);
+  }
 }
 
-function notifyInput(toolInput) {
-  return store().notify("permission_request", { requestId: "r", toolName: "T", toolInput: toolInput });
-}
-
-function reloaded(rows) {
-  fs.writeFileSync(notifications.NOTIF_FILE, JSON.stringify(rows));
-  return store().stateOf();
+function notifyInput(feed, toolInput) {
+  notifyFor(null).notify("permission_request", { slug: "p", sessionId: 1, requestId: "r" },
+    { banner: { title: "T", toolName: "T", toolInput: toolInput } }, { ownerId: null });
+  return feed.list(function (item) { return item.requestId === "r"; })[0];
 }
 
 var BUDGET = 2000;
@@ -51,67 +47,106 @@ var BUDGET = 2000;
 // Each row is one variant; a failing row is named by its subtest.
 var NOTIFICATION_ROWS = [
   { name: "the list stops at the cap and drops the oldest", run: function () {
-    var api = store();
-    var over = notifications.MAX_NOTIFICATIONS + 25;
-    for (var i = 0; i < over; i++) api.notify("update_available", { version: "v" + i });
-    var list = api.stateOf();
-    assert.equal(list.length, notifications.MAX_NOTIFICATIONS);
-    assert.equal(list[0].meta.version, "v" + (over - 1), "newest first");
-    assert.equal(list[list.length - 1].meta.version, "v" + (over - notifications.MAX_NOTIFICATIONS), "oldest dropped");
-    assert.equal(JSON.parse(fs.readFileSync(notifications.NOTIF_FILE, "utf8")).length, notifications.MAX_NOTIFICATIONS);
+    // A clock that moves on every call, so "oldest" is never a tie.
+    var clock = Date.now();
+    var feed = testFeed.installFeed({ now: function () { return ++clock; } });
+    try {
+      var over = MAX_RECENT + 25;
+      var core = notifyFor(null);
+      for (var i = 0; i < over; i++) {
+        core.notify("response_done", { slug: "p", sessionId: i }, { banner: { title: "T", preview: "v" + i } }, { ownerId: null });
+      }
+      var list = feed.list();
+      assert.equal(list.length, MAX_RECENT);
+      var ids = list.map(function (item) { return Number(item.sessionId); }).sort(function (a, b) { return a - b; });
+      assert.equal(ids[ids.length - 1], over - 1, "newest kept");
+      assert.equal(ids[0], over - MAX_RECENT, "oldest dropped");
+    } finally {
+      testFeed.removeFeed(feed);
+    }
   } },
   { name: "a large value is clipped, a nested object keeps its shape as a marker, an input within budget is untouched", run: function () {
-    var n = notifyInput({ file_path: "/a/b", content: "x".repeat(200000), nested: { big: "y".repeat(50000) }, list: ["z".repeat(9000)] });
-    var input = n.meta.toolInput;
-    assert.equal(input.file_path, "/a/b");
-    assert.ok(input.content.length < 1000);
-    assert.equal(typeof input.nested, "object", "a nested object stays an object");
-    assert.equal(input.nested._truncated, true);
-    assert.equal(typeof input.nested.preview, "string");
-    assert.equal(typeof input.list, "object");
-    assert.ok(JSON.stringify(input).length <= BUDGET);
-    assert.deepEqual(notifyInput({ command: "ls" }).meta.toolInput, { command: "ls" });
+    withFeed(function (feed) {
+      var n = notifyInput(feed, { file_path: "/a/b", content: "x".repeat(200000), nested: { big: "y".repeat(50000) }, list: ["z".repeat(9000)] });
+      var input = n.meta.toolInput;
+      assert.equal(input.file_path, "/a/b");
+      assert.ok(input.content.length < 1000);
+      assert.equal(typeof input.nested, "object", "a nested object stays an object");
+      assert.equal(input.nested._truncated, true);
+      assert.equal(typeof input.nested.preview, "string");
+      assert.equal(typeof input.list, "object");
+      assert.ok(JSON.stringify(input).length <= BUDGET);
+      assert.deepEqual(notifyInput(feed, { command: "ls" }).meta.toolInput, { command: "ls" });
+    });
   } },
   { name: "many short keys are held to the total and marked truncated, in one pass", run: function () {
-    var input = {};
-    for (var i = 0; i < 100000; i++) input["key" + i] = "v" + i;
-    // Work is counted, not timed: a pass that re-serialized the whole object
-    // per dropped key would make tens of thousands of calls.
-    var realStringify = JSON.stringify;
-    var calls = 0;
-    var out;
-    try {
-      JSON.stringify = function () { calls++; return realStringify.apply(JSON, arguments); };
-      out = notifyInput(input).meta.toolInput;
-    } finally {
-      JSON.stringify = realStringify;
-    }
-    var kept = Object.keys(out).length;
-    assert.ok(calls <= 2 * (kept + 1) + 10, calls + " stringify calls for " + kept + " kept keys");
-    assert.ok(JSON.stringify(out).length <= BUDGET, "was " + JSON.stringify(out).length);
-    assert.equal(out._truncated, true);
-    assert.equal(out.key0, "v0", "leading keys kept");
+    withFeed(function (feed) {
+      var input = {};
+      for (var i = 0; i < 100000; i++) input["key" + i] = "v" + i;
+      // Work is counted, not timed: a pass that re-serialized the whole object
+      // per dropped key would make tens of thousands of calls.
+      var realStringify = JSON.stringify;
+      var calls = 0;
+      var out;
+      try {
+        JSON.stringify = function () { calls++; return realStringify.apply(JSON, arguments); };
+        out = notifyInput(feed, input).meta.toolInput;
+      } finally {
+        JSON.stringify = realStringify;
+      }
+      var kept = Object.keys(out).length;
+      assert.ok(calls <= 2 * (kept + 1) + 10, calls + " stringify calls for " + kept + " kept keys");
+      assert.ok(JSON.stringify(out).length <= BUDGET, "was " + JSON.stringify(out).length);
+      assert.equal(out._truncated, true);
+      assert.equal(out.key0, "v0", "leading keys kept");
+    });
   } },
-  { name: "a reload truncates a legacy entry's large tool input", run: function () {
-    var list = reloaded([{ id: "legacy", type: "response_done", createdAt: Date.now(), meta: { toolInput: { content: "z".repeat(300000) } } }]);
+  { name: "a reload clips a persisted item's large meta", run: function () {
+    var doc = persistedDoc();
+    doc.items[0].meta = { toolInput: { content: "z".repeat(300000) } };
+    var list = reloadedFrom(doc);
     assert.equal(list.length, 1);
-    assert.ok(JSON.stringify(list[0].meta.toolInput).length <= BUDGET);
-    assert.equal(list[0].meta.toolInput._truncated, true);
+    assert.equal(list[0].meta._truncated, true, "an item never carries more than the page can be sent whole");
+    assert.ok(JSON.stringify(list[0].meta).length < 1000);
   } },
   { name: "a reload caps the list and drops what is past the age limit", run: function () {
+    var doc = persistedDoc();
+    var proto = doc.items[0];
     var now = Date.now();
-    var rows = [];
-    for (var i = 0; i < notifications.MAX_NOTIFICATIONS + 30; i++) {
-      rows.push({ id: "n" + i, type: "response_done", createdAt: now - i, meta: {} });
+    doc.items = [];
+    for (var i = 0; i < MAX_RECENT + 30; i++) {
+      doc.items.push(Object.assign({}, proto, { id: "task:n" + i, sessionId: String(i), updatedAt: now - i, createdAt: now - i }));
     }
-    rows.push({ id: "old", type: "response_done", createdAt: now - 40 * 24 * 60 * 60 * 1000, meta: {} });
-    var list = reloaded(rows);
-    assert.equal(list.length, notifications.MAX_NOTIFICATIONS);
-    assert.ok(!list.some(function (n) { return n.id === "old"; }));
+    doc.items.push(Object.assign({}, proto, { id: "task:old", updatedAt: now - 40 * 24 * 60 * 60 * 1000, createdAt: now - 40 * 24 * 60 * 60 * 1000 }));
+    var list = reloadedFrom(doc);
+    assert.equal(list.length, MAX_RECENT);
+    assert.ok(!list.some(function (item) { return item.id === "task:old"; }), "the aged row is gone");
   } },
 ];
 
-test("notifications are bounded (AC1)", async function (t) {
+// What the feed writes for one finished turn, as a document a daemon would reload.
+function persistedDoc() {
+  var captured = null;
+  var feed = testFeed.installFeed({ persistItems: function (doc) { captured = JSON.parse(JSON.stringify(doc)); return Promise.resolve(); } });
+  try {
+    notifyFor(null).notify("response_done", { slug: "p", sessionId: 1 }, { banner: { title: "T", preview: "v" } }, { ownerId: null });
+    feed.flush();
+  } finally {
+    testFeed.removeFeed(feed);
+  }
+  assert.ok(captured && captured.items && captured.items.length === 1, "one persisted item to start from");
+  return captured;
+}
+
+// A store started over a document on disk: what a restarted daemon holds.
+function reloadedFrom(doc) {
+  var file = path.join(HOME, "reload-" + (++reloadSeq) + ".json");
+  fs.writeFileSync(file, JSON.stringify(doc));
+  return createStore({ file: file, persist: function () { return Promise.resolve(); } }).list();
+}
+var reloadSeq = 0;
+
+test("what the feed holds of notifications is bounded (AC1)", async function (t) {
   for (var row of NOTIFICATION_ROWS) await t.test(row.name, row.run);
 });
 

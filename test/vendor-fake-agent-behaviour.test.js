@@ -265,7 +265,6 @@ CASES.forEach(function (testCase) {
       var storeMod = await frontend("store.js");
       var messages = await frontend("app-messages.js");
       var rendering = await frontend("app-rendering.js");
-      var notifications = await frontend("app-notifications.js");
       var sidebar = await frontend("sidebar-sessions.js", testCase.name);
       storeMod.createStore({ connected: true, cachedAllUsers: [] });
       var store = storeMod.store;
@@ -294,15 +293,15 @@ CASES.forEach(function (testCase) {
 
       // Notification module: a not-logged-in notice for the agent names the
       // agent's own sign-in command, and an explicit command is kept.
-      assert.deepEqual(notifications.authLoginFor({ type: "auth_required", vendor: FAKE_ID }), { vendor: FAKE_ID, loginCommand: "acme-agent signin" });
-      assert.equal(notifications.authLoginFor({ meta: { vendor: FAKE_ID } }).loginCommand, "acme-agent signin");
-      assert.deepEqual(notifications.authLoginFor({}), { vendor: FAKE_ID, loginCommand: "acme-agent signin" }, "no agent named: the default agent");
-      assert.equal(notifications.authLoginFor({ vendor: FAKE_ID, loginCommand: "other login" }).loginCommand, "other login");
-      notifications.initAppNotifications();
-      notifications.showAuthRequiredBanner({ vendor: FAKE_ID, title: "Acme Agent is not logged in." });
-      var banner = global.document.body.querySelector('[data-auth-banner="true"]');
-      assert.ok(banner, "the banner is shown");
-      assert.ok(banner.innerHTML.indexOf("Acme Agent is not logged in.") !== -1);
+      var login = await frontend("login-command.js");
+      var card = await frontend("notification-card.js");
+      assert.deepEqual(login.authLoginFor({ type: "auth_required", vendor: FAKE_ID }), { vendor: FAKE_ID, loginCommand: "acme-agent signin" });
+      assert.equal(login.authLoginFor({ meta: { vendor: FAKE_ID } }).loginCommand, "acme-agent signin");
+      assert.deepEqual(login.authLoginFor({}), { vendor: FAKE_ID, loginCommand: "acme-agent signin" }, "no agent named: the default agent");
+      assert.equal(login.authLoginFor({ vendor: FAKE_ID, loginCommand: "other login" }).loginCommand, "other login");
+      var parts = card.notificationParts({ id: "n1", type: "auth_required", vendor: FAKE_ID, title: "Acme Agent is not logged in." });
+      assert.equal(parts.attrs["data-auth-banner"], "true", "the card is the sign-in card");
+      assert.ok(parts.content.indexOf("Acme Agent is not logged in.") !== -1);
 
       // Sidebar: the Agent Chat entry follows the capability of the agent in use,
       // on first render and when the agent changes underneath it.

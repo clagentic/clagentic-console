@@ -52,9 +52,9 @@ test("base.css: no .toast rule remains to leak a center-bottom offset into a toa
     "no toast or banner rule in base.css centers itself with left:50%");
 });
 
-test("diagnostics.css: no toast rule sets left or bottom, so the stack alone places the card", () => {
+test("diagnostics.css: no toast rule remains (diagnostics are a log), and none positions itself", () => {
   var toastRules = cssRules.rules(DIAGNOSTICS_CSS).filter(function (r) { return /toast/.test(r.selector); });
-  assert.ok(toastRules.length > 0, "the toast content rules are still present");
+  assert.equal(toastRules.length, 0, "a diagnostic draws no toast, so the stylesheet has no toast rule to leak an offset");
   toastRules.forEach(function (r) {
     assert.ok(!/(^|[;\s])(left|bottom|right|top|position)\s*:/.test(r.body),
       "lr-56fb36: " + r.selector + " must not position itself (left/bottom/right/top/position)");

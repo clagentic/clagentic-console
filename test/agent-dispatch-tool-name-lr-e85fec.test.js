@@ -18,6 +18,7 @@ var { pathToFileURL } = require("node:url");
 var { attachMessageProcessor } = require("../lib/sdk-message-processor");
 var { promptsFor } = require("../lib/prompt-registry");
 var sessionReclaim = require("../lib/session-reclaim");
+var testFeed = require("./helpers/test-feed");
 var backend = require("../lib/agent-dispatch-tool");
 
 var CAPTURED_TOOL_START = {"type":"tool_start","id":"toolu_01Bs8dtwZsfL53nTWLNYrxuS","name":"Agent","_ts":1791980481515};
@@ -125,13 +126,20 @@ test("the interrupt list and the reap notice name the Agent dispatch", function 
 
   assert.deepEqual(sessionReclaim.liveAgentTasks(session), [{ id: AGENT_ID, label: DESCRIPTION }]);
 
-  var sent = [];
-  var result = sessionReclaim.announceLiveAgentReclaim({
-    session: session, sm: sm, send: function (m) { sent.push(m); },
-    slug: "s", reason: "idle_reap", source: "idle-reaper", cause: "Idle.",
-  });
+  var feed = testFeed.installFeed();
+  var result;
+  try {
+    result = sessionReclaim.announceLiveAgentReclaim({
+      session: session, sm: sm,
+      slug: "s", reason: "idle_reap", cause: "Idle.",
+    });
+    var items = feed.list(function (item) { return item.kind === "reclaim"; });
+    assert.equal(items.length, 1);
+    assert.ok(items[0].detail.indexOf('"' + DESCRIPTION + '"') !== -1, "the notice names the agent by its description");
+  } finally {
+    testFeed.removeFeed(feed);
+  }
   assert.deepEqual(result.labels, [DESCRIPTION]);
-  assert.ok(sent[0].message.indexOf('"' + DESCRIPTION + '"') !== -1, "the notice names the agent by its description");
   assert.equal(session.pendingAutoResume, true);
 });
 

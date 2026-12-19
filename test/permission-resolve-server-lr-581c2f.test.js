@@ -1,7 +1,7 @@
 "use strict";
 // Server-side coverage for the permission resolve path: a grant still lands
 // after a long-open request, an unknown/stale response is answered explicitly,
-// and every path that ends a request dismisses its notification banner.
+// and every path that ends a request withdraws its activity feed item.
 
 var nodeTest = require("node:test");
 var test = nodeTest.test;
@@ -13,11 +13,33 @@ var os = require("os");
 
 var { createSDKBridge } = require("../lib/sdk-bridge");
 var { attachSessions } = require("../lib/project-sessions");
-var { idsByType, sameIdsForEveryType } = require("./dismissed-banner-keys");
+var activityFeed = require("../lib/activity-feed");
 
 var IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 
-function makeSessionManager(tmpHome, notifications) {
+// A real feed over a file in the given directory: what a page is shown for a
+// request is its feed item, mirrored by the notify bridge.
+function makeFeed(dir) {
+  var feed = activityFeed.createActivityFeed({
+    forEachConnection: function () {},
+    projectAccess: { canAccess: function () { return true; } },
+    isMultiUser: function () { return false; },
+    itemsFile: path.join(dir, "activity-feed.json"),
+    acksFile: path.join(dir, "activity-acks.json"),
+  });
+  activityFeed.install(feed);
+  return feed;
+}
+
+function promptIds(feed) {
+  return feed.list(function (item) { return item.source === "prompt"; }).map(function (item) { return item.requestId; }).sort();
+}
+
+test.afterEach(function () {
+  activityFeed.uninstall(activityFeed.installed());
+});
+
+function makeSessionManager(tmpHome) {
   ["../lib/config", "../lib/sessions", "../lib/utils"].forEach(function (m) {
     delete require.cache[require.resolve(m)];
   });
@@ -35,26 +57,13 @@ function makeSessionManager(tmpHome, notifications) {
     send: function () {},
     sendTo: function () {},
     sendEach: function () {},
-    getNotificationsModule: function () { return notifications || null; },
   });
-}
-
-function makeNotifications() {
-  var dismissedKeys = [];
-  return {
-    dismissedKeys: dismissedKeys,
-    show: function () {},
-    // Every raw key of every call, undeduplicated: the core sends one key per
-    // banner type for each id (permission, ask_user and elicitation all
-    // register a banner), and an id sent twice for one type is a defect.
-    dismissKeys: function (keys) { keys.forEach(function (k) { dismissedKeys.push(k); }); },
-  };
 }
 
 function makeHarness() {
   var tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-test-perm-resolve-"));
-  var notifications = makeNotifications();
-  var sm = makeSessionManager(tmpHome, notifications);
+  var feed = makeFeed(tmpHome);
+  var sm = makeSessionManager(tmpHome);
   var adapter = {
     vendor: "claude",
     createQuery: function () { throw new Error("not used"); },
@@ -67,14 +76,12 @@ function makeHarness() {
     send: function () {},
     adapter: adapter,
     adapters: { claude: adapter },
-    getNotificationsModule: function () { return notifications; },
     onProcessingChanged: function () {},
   });
   var sent = [];
   var handlers = attachSessions({
     cwd: tmpHome, slug: "test-perm-resolve", osUsers: false, currentVersion: "0.0.0",
     sm: sm, sdk: bridge, tm: null, clients: [], opts: {},
-    getNotificationsModule: function () { return notifications; },
     send: function () {},
     sendTo: function (ws, msg) { sent.push(msg); },
     sendToAdmins: function () {},
@@ -94,7 +101,7 @@ function makeHarness() {
     getProjectCount: function () { return 0; },
     getScheduleCount: function () { return 0; },
   });
-  return { tmpHome: tmpHome, sm: sm, bridge: bridge, handlers: handlers, notifications: notifications, sent: sent };
+  return { tmpHome: tmpHome, sm: sm, bridge: bridge, handlers: handlers, feed: feed, sent: sent };
 }
 
 function cleanup(h) {
@@ -148,7 +155,7 @@ test("survives the idle reaper and allow_always still resolves and persists the 
 });
 });
 
-test("resolving a request dismisses its notification", function () {
+test("resolving a request withdraws its feed item", function () {
   var h = makeHarness();
   try {
     var session = h.sm.createSessionRaw({});
@@ -157,27 +164,36 @@ test("resolving a request dismisses its notification", function () {
     var decision = h.bridge.handleCanUseTool(session, "Write", { file_path: "/tmp/x" }, { toolUseID: "tu-2", signal: null });
     var requestId = Object.keys(session.pendingPermissions)[0];
     assert.ok(requestId, "a pending permission must be registered");
+    assert.deepEqual(promptIds(h.feed), [requestId], "the request is a prompt item while it waits");
 
     h.handlers.handleSessionsMessage({ _session: session }, { type: "permission_response", requestId: requestId, decision: "allow" });
 
-    // The request-keyed banner and the tool-use-keyed one the core also closes.
-    assert.deepEqual(idsByType(h.notifications.dismissedKeys), sameIdsForEveryType([requestId, "tu-2"]));
+    assert.deepEqual(promptIds(h.feed), []);
     return decision;
   } finally {
     cleanup(h);
   }
 });
 
-test("a response for an unknown request gets an explicit stale reply and its banner is dismissed", function () {
+test("a response for an unknown request gets an explicit stale reply and leaves another prompt's item alone", function () {
   var h = makeHarness();
   try {
     var session = h.sm.createSessionRaw({});
     session.pendingPermissions = {};
+    h.sm.sessions.set(session.localId, session);
+    h.bridge.handleCanUseTool(session, "Write", { file_path: "/tmp/x" }, { toolUseID: "tu-4", signal: null });
+    var held = promptIds(h.feed);
+    assert.equal(held.length, 1);
+    // A page still shows an item for a request the registry no longer knows.
+    var real = h.feed.list(function (item) { return item.source === "prompt"; })[0];
+    require("../lib/notify").notifyFor(null).notify("permission_request",
+      { slug: real.slug || "", sessionId: session.localId, requestId: "does-not-exist" }, { banner: { toolName: "Bash" } }, { ownerId: null });
+    assert.deepEqual(promptIds(h.feed), held.concat(["does-not-exist"]).sort(), "the stale request has its item");
 
     h.handlers.handleSessionsMessage({ _session: session }, { type: "permission_response", requestId: "does-not-exist", decision: "allow_always" });
 
     assert.deepEqual(h.sent, [{ type: "permission_cancel", requestId: "does-not-exist", reason: "stale" }]);
-    assert.deepEqual(idsByType(h.notifications.dismissedKeys), sameIdsForEveryType(["does-not-exist"]));
+    assert.deepEqual(promptIds(h.feed), held, "the stale request's item is withdrawn, and only that one");
   } finally {
     cleanup(h);
   }
@@ -193,7 +209,7 @@ test("a response with no resolvable session still gets a stale reply", function 
   }
 });
 
-test("aborting a pending request dismisses its notification", function () {
+test("aborting a pending request withdraws its feed item", function () {
   var h = makeHarness();
   try {
     var session = h.sm.createSessionRaw({});
@@ -202,81 +218,55 @@ test("aborting a pending request dismisses its notification", function () {
     var decision = h.bridge.handleCanUseTool(session, "Write", { file_path: "/tmp/x" }, { toolUseID: "tu-3", signal: ac.signal });
     var requestId = Object.keys(session.pendingPermissions)[0];
     assert.ok(requestId, "a pending permission must be registered");
+    assert.deepEqual(promptIds(h.feed), [requestId]);
 
     ac.abort();
 
-    assert.deepEqual(idsByType(h.notifications.dismissedKeys), sameIdsForEveryType([requestId, "tu-3"]));
+    assert.deepEqual(promptIds(h.feed), []);
     return decision;
   } finally {
     cleanup(h);
   }
 });
 
-function purgeNotificationsModule() {
-  ["../lib/config", "../lib/project-notifications"].forEach(function (m) {
-    delete require.cache[require.resolve(m)];
-  });
-}
-
-// Re-reads CLAGENTIC_HOME, so each call models a fresh daemon process.
-function freshNotificationsModule() {
-  purgeNotificationsModule();
-  return require("../lib/project-notifications");
-}
-
-test("a core resolve removes only the matching permission banner from the notifications module", function () {
+test("a core resolve removes only the matching permission item from the feed", function () {
   var tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-test-perm-notif-"));
-  var origHome = process.env.CLAGENTIC_HOME;
-  process.env.CLAGENTIC_HOME = tmpHome;
   try {
-    var { attachNotifications } = freshNotificationsModule();
-    var broadcasts = [];
-    var nm = attachNotifications({ broadcastAll: function (m) { broadcasts.push(m); }, pushModule: null });
-    var core = require("../lib/notify").notifyFor(null, nm);
+    var feed = makeFeed(tmpHome);
+    var core = require("../lib/notify").notifyFor(null);
     function raise(requestId) {
       core.notify("permission_request", { slug: "p", sessionId: 1, requestId: requestId },
         { push: { title: "t", body: "b" }, banner: { toolName: "Bash" } }, { ownerId: null });
     }
     raise("r1");
     raise("r2");
+    assert.deepEqual(promptIds(feed), ["r1", "r2"]);
 
     core.resolve({ slug: "p", sessionId: 1, requestId: "r1" }, { ownerId: null });
-
-    var dismissals = broadcasts.filter(function (m) { return m.type === "notification_dismissed"; });
-    assert.equal(dismissals.length, 1);
-    assert.equal(dismissals[0].ids.length, 1);
-    assert.equal(nm.getUnreadCount(), 1);
+    assert.deepEqual(promptIds(feed), ["r2"]);
     core.resolve({ slug: "p", sessionId: 1, requestId: "unknown" }, { ownerId: null });
-    assert.equal(nm.getUnreadCount(), 1);
+    assert.deepEqual(promptIds(feed), ["r2"]);
   } finally {
-    if (origHome === undefined) delete process.env.CLAGENTIC_HOME;
-    else process.env.CLAGENTIC_HOME = origHome;
-    purgeNotificationsModule();
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
 
-// No permission resolver survives a restart, so a persisted permission
-// notification would offer buttons nothing can answer.
-test("a restarted notifications module drops persisted permission banners and keeps the rest", function () {
+// No permission resolver survives a restart, so a persisted permission item
+// would offer buttons nothing can answer: only what finished is kept.
+test("a restarted feed drops permission items and keeps what finished", async function () {
   var tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-test-perm-notif-restart-"));
-  var origHome = process.env.CLAGENTIC_HOME;
-  process.env.CLAGENTIC_HOME = tmpHome;
   try {
-    var first = freshNotificationsModule().attachNotifications({ broadcastAll: function () {}, pushModule: null });
-    first.notify("permission_request", { requestId: "r1", toolName: "Bash" });
-    first.notify("response_done", { title: "Done" });
-    assert.equal(first.getUnreadCount(), 2);
+    var first = makeFeed(tmpHome);
+    var core = require("../lib/notify").notifyFor(null);
+    core.notify("permission_request", { slug: "p", sessionId: 1, requestId: "r1" },
+      { push: { title: "t", body: "b" }, banner: { toolName: "Bash" } }, { ownerId: null });
+    core.notify("response_done", { slug: "p", sessionId: 1 }, { push: { title: "Done", body: "" } }, { ownerId: null });
+    assert.equal(first.list().length, 2);
+    await first.flush();
 
-    var restarted = freshNotificationsModule().attachNotifications({ broadcastAll: function () {}, pushModule: null });
-    var state = null;
-    restarted.sendConnectionState({}, function (ws, msg) { state = msg; });
-
-    assert.deepEqual(state.notifications.map(function (n) { return n.type; }), ["response_done"]);
+    var restarted = makeFeed(tmpHome);
+    assert.deepEqual(restarted.list().map(function (item) { return item.notifyType; }), ["response_done"]);
   } finally {
-    if (origHome === undefined) delete process.env.CLAGENTIC_HOME;
-    else process.env.CLAGENTIC_HOME = origHome;
-    purgeNotificationsModule();
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });

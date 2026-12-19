@@ -29,6 +29,7 @@ var test = require("node:test");
 var assert = require("node:assert/strict");
 var fs = require("fs");
 var path = require("path");
+var bodyOf = require("./helpers/source-body").bodyOf;
 
 var DIAGNOSTICS_JS = fs.readFileSync(
   path.join(__dirname, "../lib/public/modules/diagnostics.js"),
@@ -47,10 +48,8 @@ var OVERLAY_CSS = fs.readFileSync(
 // Defect 2 — doubling / dedup
 // ---------------------------------------------------------------------------
 
-test("diagnostics.js: addDiagnostic checks for a duplicate before pushing/toasting", () => {
-  var idx = DIAGNOSTICS_JS.indexOf("export function addDiagnostic");
-  assert.ok(idx !== -1, "expected addDiagnostic to be exported");
-  var block = DIAGNOSTICS_JS.slice(idx, idx + 400);
+test("diagnostics.js: addDiagnostic checks for a duplicate before recording an entry", () => {
+  var block = bodyOf(DIAGNOSTICS_JS, "export function addDiagnostic");
 
   assert.match(
     block,
@@ -65,9 +64,7 @@ test("diagnostics.js: addDiagnostic checks for a duplicate before pushing/toasti
 });
 
 test("diagnostics.js: dedup identity includes source, scope, and message", () => {
-  var idx = DIAGNOSTICS_JS.indexOf("function _diagnosticKey");
-  assert.ok(idx !== -1, "expected a _diagnosticKey helper to exist");
-  var block = DIAGNOSTICS_JS.slice(idx, idx + 300);
+  var block = bodyOf(DIAGNOSTICS_JS, "function _diagnosticKey");
 
   assert.match(block, /msg\.source/, "dedup key must include source");
   assert.match(block, /msg\.scope/,
@@ -94,9 +91,7 @@ test("diagnostics.js: dedup uses a bounded time window, not a permanent block", 
 // The container is now the one shared overlay stack (overlay.css), not a
 // diagnostics-only #diagnostic-toast-container.
 test("overlay.css: .overlay-stack is a fixed, corner-anchored, gap-stacked container", () => {
-  var idx = OVERLAY_CSS.indexOf(".overlay-stack {");
-  assert.ok(idx !== -1, "expected .overlay-stack rule to exist");
-  var block = OVERLAY_CSS.slice(idx, idx + 600);
+  var block = bodyOf(OVERLAY_CSS, ".overlay-stack {");
 
   assert.match(block, /position:\s*fixed/, "container must be position:fixed");
   assert.match(block, /display:\s*flex/, "container must use flex layout for stacking");
@@ -113,22 +108,18 @@ test("diagnostics.css: the toast content rules carry no position of their own", 
     "individual toasts must not be positioned by diagnostics.css anymore -- positioning comes from the shared stack so multiple concurrent toasts stack instead of overlapping at the same fixed spot");
 });
 
-test("diagnostics.js: toasts are drawn through the shared overlay, not appended to document.body", () => {
-  var idx = DIAGNOSTICS_JS.indexOf("function _showDiagnosticToast");
-  assert.ok(idx !== -1, "expected _showDiagnosticToast to exist");
-  var block = DIAGNOSTICS_JS.slice(idx, idx + 2500);
-
-  assert.match(
-    block,
-    /showOverlay\(\{[^}]*kind:\s*"toast"/,
-    "_showDiagnosticToast must draw through the shared stacking overlay, not document.body directly (lr-e901 placement/stacking defect)"
-  );
+test("diagnostics.js: a diagnostic draws no card of its own, in the stack or on document.body (AC5)", () => {
+  var draws = /showOverlay|showToast|document\.body\s*\.\s*appendChild\s*\(|_showDiagnosticToast/;
+  // The guard matches the call shapes a card would be drawn with, or it guards nothing.
+  ["showOverlay({ kind: 'toast' })", "showToast(msg)", "document.body.appendChild(el)", "document.body\n  .appendChild(el)", "_showDiagnosticToast(entry)"].forEach(function (sample) {
+    assert.match(sample, draws, "the guard catches: " + sample);
+  });
+  assert.doesNotMatch(DIAGNOSTICS_JS, draws,
+    "the Diagnostics panel is a passive log: no pop-up, whatever the severity");
 });
 
 test("overlay.css: the phone keeps the top-anchor behavior on the stack (lr-2fdd intact)", () => {
-  var idx = OVERLAY_CSS.indexOf("@media (max-width: 768px)");
-  assert.ok(idx !== -1, "expected a mobile media query to exist");
-  var block = OVERLAY_CSS.slice(idx, idx + 400);
+  var block = bodyOf(OVERLAY_CSS, "@media (max-width: 768px)");
 
   assert.match(
     block,

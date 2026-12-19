@@ -12,41 +12,65 @@ var path = require("path");
 var { EventEmitter } = require("events");
 
 var { createPromptRegistry, promptsFor } = require("../lib/prompt-registry");
-var { idsByType, sameIdsForEveryType } = require("./dismissed-banner-keys");
+var activityFeed = require("../lib/activity-feed");
+
+// What a page is shown for a prompt is the activity feed's item (the notify
+// bridge mirrors the registry's one notify() and its one resolve()): a real feed
+// is installed, and its prompt items are what "notified" means here.
+function makeFeed() {
+  var feed = activityFeed.createActivityFeed({
+    forEachConnection: function () {},
+    projectAccess: { canAccess: function () { return true; } },
+    isMultiUser: function () { return false; },
+    itemsFile: path.join(os.tmpdir(), "prompt-registry-feed-" + process.pid + ".json"),
+    acksFile: path.join(os.tmpdir(), "prompt-registry-acks-" + process.pid + ".json"),
+    persistItems: function () { return Promise.resolve(); },
+    persistAcks: function () { return Promise.resolve(); },
+  });
+  activityFeed.install(feed);
+  return feed;
+}
+
+test.afterEach(function () {
+  activityFeed.uninstall(activityFeed.installed());
+});
 
 function makeRegistry() {
   var recorded = [];
   var saved = [];
-  var dismissedKeys = [];
-  var dismissedRequests = [];
-  var notified = [];
   var badgeRefreshes = 0;
   var sessions = new Map();
   var index = {};
+  var feed = makeFeed();
+  var pushes = [];
+  var push = {
+    sendPush: function (p) { pushes.push(p); },
+    sendPushToUser: function (u, p) { pushes.push(p); },
+  };
   var registry = createPromptRegistry({
     index: index,
+    getPushModule: function () { return push; },
     getSession: function (id) { return sessions.get(id) || null; },
     sendAndRecord: function (session, msg) { recorded.push(msg); },
     saveSessionFile: function (session) { saved.push(session.localId); },
-    getNotificationsModule: function () {
-      return {
-        show: function (type, data) { notified.push(data.requestId); },
-        // Every raw key of every call, undeduplicated: the core sends one key
-        // per banner type for each id (permission, ask_user and elicitation all
-        // register a banner), and an id sent twice for one type is a defect.
-        dismissKeys: function (keys) { keys.forEach(function (k) { dismissedKeys.push(k); }); },
-        dismissRequest: function (slug, id) { dismissedRequests.push(id); },
-      };
-    },
     onProcessingChanged: function () { badgeRefreshes++; },
   });
   function addSession(localId) {
-    var s = { localId: localId, queryInstance: null };
+    // Owned, so the push audience is the owner and never read from the host's
+    // users store (an ownerless session reads it, and an absent file counts as
+    // multi-user, which pushes to no one).
+    var s = { localId: localId, queryInstance: null, ownerId: "u-registry-test" };
     sessions.set(localId, s);
     return s;
   }
   return {
-    registry: registry, recorded: recorded, saved: saved, dismissedKeys: dismissedKeys, dismissedRequests: dismissedRequests, notified: notified, index: index,
+    registry: registry, recorded: recorded, saved: saved, index: index,
+    // The request ids the feed holds a prompt item for.
+    notified: function () {
+      return feed.list(function (item) { return item.source === "prompt"; }).map(function (item) { return item.requestId; });
+    },
+    // The pushes that closed a shown notification on the person's devices.
+    pushCloses: function () { return pushes.filter(function (p) { return p.type === "notify_close"; }); },
     addSession: addSession, badgeRefreshes: function () { return badgeRefreshes; },
   };
 }
@@ -97,7 +121,7 @@ test("open records the prompt, indexes it, notifies when asked, and refreshes th
     grantCover: "Every Bash call, whatever it does (whole-tool grant)",
     label: { project: "", session: "(untitled session)", agent: "" },
   }]);
-  assert.deepEqual(h.notified, [opened.requestId]);
+  assert.deepEqual(h.notified(), [opened.requestId]);
   assert.equal(h.badgeRefreshes(), 1);
 });
 
@@ -123,10 +147,15 @@ test("each kind keeps its prompts in its own store and the ask prompt takes its 
 test("an answer settles exactly once; a second answer is stale and still retires the banner", async function () {
   var h = makeRegistry();
   var s = h.addSession(1);
-  var opened = openBash(h, s, "tu-1");
+  var opened = openBash(h, s, "tu-1", { notification: { title: "t", body: "b", slug: "p", push: { title: "t", body: "b" } } });
+  assert.equal(h.pushCloses().length, 0);
 
   var first = h.registry.respond(opened.requestId, { decision: "allow" });
+  var closedByFirst = h.pushCloses().length;
+  assert.equal(closedByFirst, 1, "the answer closes the shown notification on the person's devices, once");
   var second = h.registry.respond(opened.requestId, { decision: "deny" });
+  assert.equal(second.status, "stale");
+  assert.equal(h.pushCloses().length, 1, "the stale second answer finds nothing left to close, and closes nothing twice");
 
   assert.equal(first.status, "resolved");
   assert.equal(second.status, "stale");
@@ -134,12 +163,9 @@ test("an answer settles exactly once; a second answer is stale and still retires
   assert.deepEqual(eventsOf(h, "prompt_resolved"), [{ type: "prompt_resolved", requestId: opened.requestId, kind: "permission", decision: "allow" }]);
   assertEmptyTable(s.pendingPermissions);
   assert.equal(h.index[opened.requestId], undefined);
-  // The core also closes the tool-use id's key (a question's push is keyed by
-  // it), which names no banner here. Resolve closes the request key and the
-  // tool-use key under each banner type; the stale second answer names no
-  // session, so it retires the request's banners once, by request id.
-  assert.deepEqual(idsByType(h.dismissedKeys), sameIdsForEveryType([opened.requestId, "tu-1"]));
-  assert.deepEqual(h.dismissedRequests, [opened.requestId]);
+  // The prompt's feed item went with its answer: the stale second answer
+  // retires nothing more and leaves no item behind.
+  assert.deepEqual(h.notified(), []);
 });
 
 test("permission decisions map to the vendor outcome and anything unknown fails closed", async function () {
@@ -275,7 +301,7 @@ test("a signal that is already aborted is answered as cancelled and never become
     assert.equal(opened.pending, false, names[i]);
     assert.equal(isPending(h, opened.requestId), false, names[i]);
     assert.deepEqual(h.recorded, [], names[i] + ": nothing is broadcast or recorded, so no client history holds a phantom prompt");
-    assert.deepEqual(h.notified, [], names[i] + ": no banner for a prompt that never waited");
+    assert.deepEqual(h.notified(), [], names[i] + ": no feed item for a prompt that never waited");
     assert.deepEqual(Object.keys(h.index), [], names[i] + ": nothing is indexed");
     assert.equal(h.badgeRefreshes(), 0, names[i]);
     assert.deepEqual(await opened.answer, KINDS[names[i]].cancelled("aborted"), names[i] + ": the callback gets the kind's cancelled answer");
@@ -446,7 +472,7 @@ test("cancelSession without recording settles every resolver and emits no event"
   assert.deepEqual(await a.answer, { behavior: "deny", message: "Session deleted" });
   assert.deepEqual(await ask.answer, { behavior: "deny", message: "Cancelled" });
   assert.equal(eventsOf(h, "prompt_cancel").length, 0);
-  assert.deepEqual(idsByType(h.dismissedKeys), sameIdsForEveryType([a.requestId, "tu-a", "tu-ask"]));
+  assert.deepEqual(h.notified(), [], "every prompt's feed item is withdrawn");
 });
 
 test("shutdown ends every pending prompt, recorded, sub-agent ones included", async function () {

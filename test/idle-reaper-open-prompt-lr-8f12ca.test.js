@@ -13,6 +13,7 @@ var assert = require("node:assert/strict");
 
 var { promptsFor, createPromptRegistry } = require("../lib/prompt-registry");
 var sessionReclaim = require("../lib/session-reclaim");
+var testFeed = require("./helpers/test-feed");
 
 var TICK_MS = 60 * 1000;
 
@@ -43,18 +44,26 @@ function makeSm() {
       session.history.push(obj);
     },
     sendToSession: function () {},
-    notifications: null,
   };
-  // Wired as the project wires it, so a prompt's notification is observable.
+  // Wired as the project wires it, so a prompt's feed item is observable.
   sm.permissionRequestIndex = Object.create(null);
   sm.prompts = createPromptRegistry({
     index: sm.permissionRequestIndex,
     getSession: function (id) { return sm.sessions.get(id); },
     sendAndRecord: function (session, obj) { return sm.sendAndRecord(session, obj); },
     saveSessionFile: function (session) { return sm.saveSessionFile(session); },
-    getNotificationsModule: function () { return sm.notifications; },
+    getProjectSlug: function () { return "proj"; },
   });
   return sm;
+}
+
+// The activity feed every notice of this file is told to.
+var feed = null;
+test.beforeEach(function () { feed = testFeed.installFeed(); });
+test.afterEach(function () { testFeed.removeFeed(feed); });
+
+function feedItems(kind) {
+  return feed.list(function (item) { return item.kind === kind; });
 }
 
 function makeSession(localId, overrides) {
@@ -135,7 +144,7 @@ test("a session with an open top-level ask prompt is not reaped either", functio
   }
 });
 
-test("reaping a session whose background agents went silent names them, marks it resumable and tells both surfaces", function (t) {
+test("reaping a session whose background agents went silent names them, marks it resumable and tells the feed and the transcript", function (t) {
   t.mock.timers.enable({ apis: ["setInterval"] });
   try {
     var sm = makeSm();
@@ -153,12 +162,15 @@ test("reaping a session whose background agents went silent names them, marks it
     assert.equal(session.pendingAutoResumeReason, "idle_reap");
     assert.ok(sm.saved.indexOf(3) !== -1, "the resumable marker is persisted");
 
-    assert.equal(h.sent.length, 1);
-    assert.equal(h.sent[0].type, "diagnostic");
-    assert.equal(h.sent[0].source, "idle-reap");
-    assert.match(h.sent[0].message, /Run the migration/);
-    assert.match(h.sent[0].message, /reviewer/);
-    assert.match(h.sent[0].message, /Clagentic: Console/);
+    // The one notice is the feed's item; nothing is broadcast to every client.
+    assert.equal(h.sent.length, 0);
+    var items = feedItems("reclaim");
+    assert.equal(items.length, 1);
+    assert.equal(items[0].slug, "proj");
+    assert.equal(items[0].sessionId, "3");
+    assert.match(items[0].detail, /Run the migration/);
+    assert.match(items[0].detail, /reviewer/);
+    assert.match(items[0].detail, /Clagentic: Console/);
 
     var inline = session.history.filter(function (e) { return e.type === "error"; });
     assert.equal(inline.length, 1);
@@ -191,8 +203,6 @@ test("reaping a session with no background agents stays silent, as before", func
 
 test("a permission prompt raised by a background agent names the agent on the card and in the notification", function () {
   var sm = makeSm();
-  var notes = [];
-  sm.notifications = { show: function (type, payload) { notes.push({ type: type, payload: payload }); }, dismissKeys: function () {} };
   var h = makeBridge(sm);
   var prompts = promptsFor(sm);
   var session = makeSession(5, { activeTaskToolIds: { "task-1": true } });
@@ -208,8 +218,9 @@ test("a permission prompt raised by a background agent names the agent on the ca
   var req = session.history.filter(function (e) { return e.type === "prompt_request"; });
   assert.equal(req.length, 1, "the prompt is recorded for every client");
   assert.match(req[0].decisionReason, /Create the tasks/);
+  var notes = feedItems("permission");
   assert.equal(notes.length, 1);
-  assert.match(notes[0].payload.title, /^Background agent "Create the tasks": /);
+  assert.match(notes[0].title, /^Background agent "Create the tasks": /);
 
   prompts.respond(req[0].requestId, { decision: "deny" });
   return pending;
@@ -257,8 +268,6 @@ test("a dispatched Task is named from its input, and forgotten when it ends", fu
 
 test("a top-level permission prompt is unchanged by agent naming", function () {
   var sm = makeSm();
-  var notes = [];
-  sm.notifications = { show: function (type, payload) { notes.push(payload); }, dismissKeys: function () {} };
   var h = makeBridge(sm);
   var session = makeSession(6);
   sm.sessions.set(6, session);
@@ -270,7 +279,7 @@ test("a top-level permission prompt is unchanged by agent naming", function () {
   });
   var req = session.history.filter(function (e) { return e.type === "prompt_request"; })[0];
   assert.equal(req.decisionReason, "because");
-  assert.doesNotMatch(notes[0].title, /Background agent/);
+  assert.doesNotMatch(feedItems("permission")[0].title, /Background agent/);
   promptsFor(sm).respond(req.requestId, { decision: "deny" });
   return pending;
 });
@@ -340,20 +349,19 @@ test("a Task that completed with its prompt still open keeps its name for memory
     h.bridge.stopIdleReaper();
 
     // Memory-pressure reclaim names the Task, not the fallback.
-    var shedSent = [];
     sm.forceEvictToLimit = function () { return { evicted: 1, reclaimedLiveChild: [session] }; };
     sm.LRU_HISTORY_LIMIT = 10;
     sm.retrimHistory = function () {};
     shedMemory({
-      projects: [{ slug: "proj", sm: sm, send: function (o) { shedSent.push(o); } }],
+      projects: [{ slug: "proj", sm: sm, send: function () {} }],
       log: function () {},
       nowMs: Date.now() + 3600 * 1000,
       rssBefore: 2000, readRssBytes: function () { return 1000; },
     });
-    var reclaim = shedSent.filter(function (o) { return o.source === "memory-reclaim"; });
+    var reclaim = feedItems("reclaim");
     assert.equal(reclaim.length, 1);
-    assert.match(reclaim[0].message, /Create the lore tasks/);
-    assert.doesNotMatch(reclaim[0].message, /"background agent"|background agent \(/);
+    assert.match(reclaim[0].detail, /Create the lore tasks/);
+    assert.doesNotMatch(reclaim[0].detail, /"background agent"|background agent \(/);
 
     // Once the prompt settles the Task leaves tracking and the name goes with it.
     prompts.respond(opened.requestId, { decision: "deny" });

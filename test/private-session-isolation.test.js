@@ -327,29 +327,37 @@ test("a running private session's activity is not announced to members who canno
 
 // --- the activity feed ----------------------------------------------------------------
 
-test("activity: an idle-reap or memory-shed notice of a private session reaches only the viewers who may see it", async function () {
+// The ended session's notice reaches everyone who may see the session
+// (canAccessSession): the same people the diagnostic it replaced reached.
+var RECLAIM_ROWS = [
+  { name: "an idle reap of a private session", visibility: "private", reason: "idle_reap", cause: "Ended after an idle spell.", told: ["alice"] },
+  { name: "a memory shed of a private session", visibility: "private", reason: "memory_pressure_reclaim", cause: "Memory pressure reclaimed this session.", told: ["alice"] },
+  { name: "an idle reap of a shared session", visibility: "shared", reason: "idle_reap", cause: "Ended after an idle spell.", told: ["alice", "bob", "carol"] },
+  { name: "a memory shed of a shared session", visibility: "shared", reason: "memory_pressure_reclaim", cause: "Memory pressure reclaimed this session.", told: ["alice", "bob", "carol"] },
+];
+
+test("activity: an idle-reap or memory-shed notice reaches exactly the viewers who may see the session", async function () {
   var sessionReclaim = require("../lib/session-reclaim");
-  var rows = [
-    { source: "idle-reap", reason: "idle_reap", cause: "Ended after an idle spell." },
-    { source: "memory-reclaim", reason: "memory_pressure_reclaim", cause: "Memory pressure reclaimed this session." },
-  ];
-  var a1 = await connect("alice");
-  var b1 = await connect("bob");
-  var c1 = await connect("carol");
-  for (var row of rows) {
-    var priv = makeSession("alice", "private");
-    priv.activeTaskToolIds = { toolu_r: true };
-    priv.taskLabels = { toolu_r: "Private reviewer " + row.source };
-    [a1, b1, c1].forEach(function (c) { c.inbox.length = 0; });
-    // The callers hand the announcer the project-wide send.
-    sessionReclaim.announceLiveAgentReclaim({ session: priv, sm: SM, send: CTX.send, slug: "team", reason: row.reason, source: row.source, cause: row.cause });
-    var isNotice = function (m) { return m.type === "diagnostic" && m.source === row.source; };
-    await a1.waitFor(isNotice);
+  var clients = { alice: await connect("alice"), bob: await connect("bob"), carol: await connect("carol") };
+  var isReclaimChange = function (m) {
+    return m.type === "activity_changed" && m.upserts.some(function (i) { return i.kind === "reclaim"; });
+  };
+  for (var row of RECLAIM_ROWS) {
+    var session = makeSession("alice", row.visibility);
+    session.activeTaskToolIds = { toolu_r: true };
+    session.taskLabels = { toolu_r: "Reviewer of " + row.name };
+    Object.keys(clients).forEach(function (k) { clients[k].inbox.length = 0; });
+    sessionReclaim.announceLiveAgentReclaim({ session: session, sm: SM, slug: "team", reason: row.reason, cause: row.cause });
+    await Promise.all(row.told.map(function (k) { return clients[k].waitFor(isReclaimChange); }));
     await harness.settle(200);
-    assert.match(got(a1, isNotice)[0].message, /Private reviewer/, row.source + ": the owner is told");
-    [b1, c1].forEach(function (c) {
-      assert.deepEqual(got(c, isNotice), [], row.source + ": nobody else gets the notice");
-      assert.ok(!JSON.stringify(c.inbox).includes("Private reviewer"), row.source + ": nor the agents' names");
+    Object.keys(clients).forEach(function (k) {
+      var heard = got(clients[k], isReclaimChange).length > 0;
+      assert.equal(heard, row.told.indexOf(k) !== -1, row.name + ": " + k + (heard ? " is told" : " is not told"));
+      if (row.told.indexOf(k) === -1) {
+        assert.ok(!JSON.stringify(clients[k].inbox).includes("Reviewer of"), row.name + ": " + k + " gets neither the notice nor the agents' names");
+      }
     });
+    assert.ok(got(clients.alice, isReclaimChange)[0].upserts[0].detail.includes("Reviewer of " + row.name), row.name + ": the owner's item names the agent");
+    assert.deepEqual(got(clients.alice, function (m) { return m.type === "diagnostic"; }), [], row.name + ": no diagnostic");
   }
 });

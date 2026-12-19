@@ -373,12 +373,6 @@ test("listing and revoking name a session by id; an unknown or non-numeric id is
 
 // --- labels ----------------------------------------------------------------
 
-function notificationFor(server, requestId) {
-  var state = null;
-  server.notifications.sendConnectionState({}, function (ws, msg) { state = msg; });
-  return state.notifications.filter(function (n) { return n.meta && n.meta.requestId === requestId; })[0];
-}
-
 function pushRecorder() {
   var sent = [];
   return {
@@ -417,8 +411,8 @@ test("prompts from two projects each carry their own project, session title and 
     assert.deepEqual(cardA.label, { project: "Project Alpha", session: "DO NOT ANSWER probe", agent: "" });
     assert.deepEqual(cardB.label, { project: "Project Beta", session: "Release notes", agent: "scan the repository" });
 
-    var bannerA = notificationFor(a, askA.id);
-    var bannerB = notificationFor(b, askB.id);
+    var bannerA = a.promptItem(askA.id);
+    var bannerB = b.promptItem(askB.id);
     assert.deepEqual(bannerA.meta.label, cardA.label, "the banner carries the same label as the card");
     assert.deepEqual(bannerB.meta.label, cardB.label);
 
