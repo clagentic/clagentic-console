@@ -322,6 +322,41 @@ test("lr-85ebc2: an item that leaves a viewer's audience is recorded as withdraw
   }
 });
 
+test("lr-85ebc2: a snapshot to a socket that is not open counts no delivery", function () {
+  var rig = deliveryRig();
+  try {
+    rig.restart(RESTART_DETAIL);
+    var ws = { readyState: 3, send: function () {}, _clagenticUser: { id: "u-alice" }, _clagenticAuthenticated: true };
+    rig.feed.connect(ws, function () {});
+    assert.deepEqual(rig.entry().users, {});
+  } finally {
+    testFeed.removeFeed(rig.feed);
+  }
+});
+
+test("lr-85ebc2: the readout as a whole never exceeds the store's item cap", function () {
+  var cap = require("../lib/activity-feed/store").MAX_RECENT;
+  var rig = deliveryRig();
+  try {
+    rig.connect("u-alice");
+    var put = function (from, n) {
+      for (var i = from; i < from + n; i++) {
+        rig.feed.restartInterrupted({ slug: "team", session: { localId: i, ownerId: null }, message: RESTART_DETAIL });
+      }
+    };
+    put(1, 100);
+    rig.feed.flush();
+    for (var i = 1; i <= 100; i++) rig.feed.drop("system:restart:team:" + i);
+    put(1000, cap);
+    var out = rig.feed.deliveryReadout();
+    assert.equal(rig.feed.list().length, cap, "the store is full");
+    assert.equal(out.length, cap, "held items plus dropped records are cut at the cap");
+    assert.ok(out.every(function (e) { return e.held; }), "held items come first");
+  } finally {
+    testFeed.removeFeed(rig.feed);
+  }
+});
+
 test("lr-85ebc2: with no feed installed the readout is empty, not an error", function () {
   var res = require("../lib/sdk-bridge").buildActivityDiagnosticsResponse();
   assert.deepEqual(res.activityDelivery, []);
