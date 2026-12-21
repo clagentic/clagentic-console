@@ -15,7 +15,6 @@ var test = require("node:test");
 var assert = require("node:assert/strict");
 var crypto = require("crypto");
 var RealXterm = require("@xterm/xterm").Terminal;
-var HeadlessXterm = require("@xterm/headless").Terminal;
 var fakeDom = require("./fake-dom-prompt-cards");
 
 function mod(name, query) { return import(fakeDom.moduleUrl(name) + (query || "")); }
@@ -154,13 +153,9 @@ PASTE_PATHS.forEach(function (row) {
   BRACKETED_MODES.forEach(function (mode) {
     test("paste via " + row[0] + ", " + mode[0] + ": markers " + (mode[2] ? "wrap" : "do not wrap") + " the one-CR-per-line payload", async function () {
       var h = await harness();
-      // The program's own output reaches the page's xterm; a headless xterm fed the same bytes is the oracle for the mode.
-      var oracle = new HeadlessXterm({ allowProposedApi: true });
-      for (var i = 0; i < mode[1].length; i++) {
-        await writeAndWait(h.xterm.realXterm, mode[1][i]);
-        await writeAndWait(oracle, mode[1][i]);
-      }
-      assert.equal(oracle.modes.bracketedPasteMode, mode[2]);
+      // The program's own output reaches the page's xterm, which reports the mode it holds.
+      for (var i = 0; i < mode[1].length; i++) await writeAndWait(h.xterm.realXterm, mode[1][i]);
+      assert.equal(h.xterm.realXterm.modes.bracketedPasteMode, mode[2]);
       await row[1](h, CRLF_PAYLOAD);
       assert.equal(h.wire(), mode[2] ? "\x1b[200~" + WIRE_PAYLOAD + "\x1b[201~" : WIRE_PAYLOAD);
     });
