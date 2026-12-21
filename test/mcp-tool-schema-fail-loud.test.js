@@ -177,12 +177,23 @@ test("tool dispatch through the project: local and remote servers call the handl
   ["../lib/config", "../lib/sessions", "../lib/utils", "../lib/project"].forEach(function (m) {
     delete require.cache[require.resolve(m)];
   });
+  // The in-app clay-browser server exists only when the project has an adapter,
+  // and the adapter exists only when its agent's CLI is installed on the host.
+  // The project builds the same adapter it would on an installed host: the
+  // install probe of the preferred agent answers yes, and nothing else is faked.
+  var yoke = require("../lib/yoke");
+  var vendor = yoke.registry.get(yoke.registry.ids()[0]);
+  var realProbe = vendor.probeInstalled;
+  vendor.probeInstalled = function () { return true; };
+  yoke.invalidateAuthCache();
   var ctx = require("../lib/project").createProjectContext({
     cwd: cwd, slug: "mcp-dispatch", title: "mcp-dispatch", debug: false, currentVersion: "0.0.0",
     onGetProjectMcpServers: function () { return ["srv"]; },
     notificationsModule: { handleNotificationMessage: function () { return false; } },
   });
   t.after(function () {
+    vendor.probeInstalled = realProbe;
+    yoke.invalidateAuthCache();
     try { ctx.destroy({ reason: "test" }); } catch (e) { /* already destroyed */ }
     if (prevHome === undefined) delete process.env.CLAGENTIC_CONSOLE_HOME;
     else process.env.CLAGENTIC_CONSOLE_HOME = prevHome;
