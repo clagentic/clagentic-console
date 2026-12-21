@@ -300,6 +300,27 @@ test("AC7: the Claude adapter and the updater resolve the same binary", function
   }
 });
 
+// A host with no installed claude falls back to the SDK's bundled binary, which
+// the resolver does not name. The updater then has nothing to update: it must
+// not run `<binary> update` against the bundled one.
+test("AC4: with no installed claude the updater finds no binary and runs no update", async function () {
+  var home = tmp("vcu-nohost-");
+  var fake = makeFake({});
+  var h = makeUpdater(fake, {
+    resolveBinary: function () {
+      return claudeBinary.resolveClaudeBinaryPath({
+        env: { HOME: home },
+        which: function () { throw new Error("not found"); },
+        systemCandidates: [],
+      });
+    },
+  });
+  var rec = await h.updater.run("schedule");
+  assert.strictEqual(rec.outcome, "skipped");
+  assert.match(rec.reason, /binary not found/);
+  assert.strictEqual(updateCalls(fake), 0);
+});
+
 // Per-user OS isolation: two mapped accounts, each with its own home, install
 // and sessions. asUser is the seam: the fake records which account each child
 // was started as and hands back the command unchanged, so the fake claude runs.
