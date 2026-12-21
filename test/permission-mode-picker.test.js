@@ -36,20 +36,43 @@ test("the picker offers the three base modes always, and Don't ask and Auto only
   assert.equal(labels.bypassPermissions, "Bypass permissions");
 });
 
-test("Auto is hidden only when the selected model reports supportsAutoMode false", async function () {
+test("Auto is disabled with a reason only when the selected model reports supportsAutoMode false", async function () {
   var { modeOptions } = await modeOptionsModule();
   var caps = claudeCapabilities();
   [
-    { model: { value: "m", supportsAutoMode: false }, auto: false },
-    { model: { value: "m", supportsAutoMode: true }, auto: true },
-    { model: { value: "m" }, auto: true },
-    { model: { value: "m", supportsAutoMode: "false" }, auto: true },
-    { model: null, auto: true },
+    { model: { value: "m", supportsAutoMode: false }, disabled: true },
+    { model: { value: "m", supportsAutoMode: true }, disabled: false },
+    { model: { value: "m" }, disabled: false },
+    { model: { value: "m", supportsAutoMode: "false" }, disabled: false },
+    { model: null, disabled: false },
   ].forEach(function (row) {
-    var offered = values(modeOptions(caps, false, row.model));
-    assert.equal(offered.indexOf("auto") !== -1, row.auto, JSON.stringify(row.model));
-    assert.equal(offered.indexOf("dontAsk") !== -1, true, "Don't ask is unaffected");
+    var options = modeOptions(caps, false, row.model);
+    var auto = options.filter(function (o) { return o.value === "auto"; })[0];
+    assert.ok(auto, "Auto stays listed: " + JSON.stringify(row.model));
+    assert.equal(auto.disabled, row.disabled, JSON.stringify(row.model));
+    assert.equal(!!auto.reason, row.disabled, "a disabled mode carries its reason");
+    options.filter(function (o) { return o.value !== "auto"; }).forEach(function (o) {
+      assert.equal(o.disabled, false, o.value + " is unaffected");
+    });
   });
+});
+
+test("a mode the vendor refused for the session is disabled with the vendor's text, in both pickers", async function () {
+  var { modeOptions, capabilityModeOptions } = await modeOptionsModule();
+  var caps = claudeCapabilities();
+  var refused = { auto: "Cannot set permission mode to auto: auto mode disabled by settings" };
+  var options = modeOptions(caps, false, null, refused);
+  assert.deepEqual(values(options), ["default", "plan", "acceptEdits", "dontAsk", "auto"], "nothing is hidden");
+  var auto = options.filter(function (o) { return o.value === "auto"; })[0];
+  assert.deepEqual([auto.disabled, auto.reason], [true, refused.auto]);
+  assert.equal(options.filter(function (o) { return o.disabled; }).length, 1);
+
+  var picker = capabilityModeOptions(caps, refused);
+  assert.deepEqual(picker.map(function (o) { return [o.value, o.disabled, o.reason]; }), [["dontAsk", false, ""], ["auto", true, refused.auto]]);
+  assert.ok(picker.every(function (o) { return typeof o.desc === "string" && o.desc; }));
+
+  var plain = modeOptions(caps, true, { supportsAutoMode: true }, {});
+  assert.ok(plain.every(function (o) { return o.disabled === false && o.reason === ""; }), "a vendor that accepts every mode: all enabled");
 });
 
 test("each mode value has one pinned label and hint", async function () {
@@ -136,5 +159,30 @@ test("set_permission_mode: with no capabilities known, auto and dontAsk are refu
     });
     await world.flush();
     assert.deepEqual(applied, []);
+  });
+});
+
+test("set_permission_mode: a vendor refusal keeps the mode, tells the user, and disables that mode for that session", async function () {
+  await withServer(async function (server) {
+    var c = client();
+    server.connect(c.ws);
+    var refusal = "Cannot set permission mode to auto: auto mode disabled by settings";
+    server.session.queryInstance.setPermissionMode = function (mode) {
+      return mode === "auto" ? Promise.reject(new Error(refusal)) : Promise.resolve();
+    };
+    server.sm.capabilitiesByVendor = { claude: claudeCapabilities() };
+    server.session.vendor = "claude";
+    server.session.permissionMode = "plan";
+    c.inbox.length = 0;
+
+    server.handlers.handleSessionsMessage(c.ws, { type: "set_permission_mode", mode: "auto" });
+    await world.flush();
+    assert.equal(server.session.permissionMode, "plan", "the previous mode is kept");
+    var errors = c.inbox.filter(function (m) { return m.type === "error"; });
+    assert.ok(errors.some(function (m) { return m.text.indexOf(refusal) !== -1; }), "the refusal text is shown");
+    var states = c.inbox.filter(function (m) { return m.type === "config_state"; });
+    var last = states[states.length - 1];
+    assert.equal(last.mode, "plan");
+    assert.deepEqual(last.unavailableModes, { auto: refusal }, "the picker is told Auto is unavailable, with the text");
   });
 });
