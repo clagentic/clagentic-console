@@ -57,7 +57,7 @@ test("Auto is disabled with a reason only when the selected model reports suppor
   });
 });
 
-test("a mode the vendor refused for the session is disabled with the vendor's text, in both pickers", async function () {
+test("a mode the vendor refused for the session is disabled with the vendor's text in the session picker only", async function () {
   var { modeOptions, capabilityModeOptions } = await modeOptionsModule();
   var caps = claudeCapabilities();
   var refused = { auto: "Cannot set permission mode to auto: auto mode disabled by settings" };
@@ -67,9 +67,11 @@ test("a mode the vendor refused for the session is disabled with the vendor's te
   assert.deepEqual([auto.disabled, auto.reason], [true, refused.auto]);
   assert.equal(options.filter(function (o) { return o.disabled; }).length, 1);
 
-  var picker = capabilityModeOptions(caps, refused);
-  assert.deepEqual(picker.map(function (o) { return [o.value, o.disabled, o.reason]; }), [["dontAsk", false, ""], ["auto", true, refused.auto]]);
+  var picker = capabilityModeOptions(caps, { supportsAutoMode: false });
+  assert.deepEqual(picker.map(function (o) { return [o.value, o.disabled]; }), [["dontAsk", false], ["auto", true]], "the before-click model signal disables Auto in the default picker");
   assert.ok(picker.every(function (o) { return typeof o.desc === "string" && o.desc; }));
+  var defaults = capabilityModeOptions(caps, null, refused);
+  assert.ok(defaults.every(function (o) { return !o.disabled; }), "a session's recorded refusal does not disable a mode as a saved default");
 
   var plain = modeOptions(caps, true, { supportsAutoMode: true }, {});
   assert.ok(plain.every(function (o) { return o.disabled === false && o.reason === ""; }), "a vendor that accepts every mode: all enabled");
