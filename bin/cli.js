@@ -230,7 +230,7 @@ for (var i = 0; i < args.length; i++) {
   console.log("       clagentic-console --add <path>     Add a project to the running daemon");
   console.log("       clagentic-console --remove <path>  Remove a project from the running daemon");
   console.log("       clagentic-console --list            List registered projects");
-  console.log("       clagentic-console --activity-diagnostics  Print activity-divergence probe totals as JSON (agent-readable)");
+  console.log("       clagentic-console --activity-diagnostics  Print activity-divergence probe totals and per-item feed delivery as JSON (agent-readable)");
   console.log("       clagentic-console --usage  Print account usage per vendor and rate-limit bucket as JSON, with how fresh each reading is and why, and per-bucket pace against the window (pace.paceDelta, pace.projectedAtReset) (agent-readable)");
   console.log("       clagentic-console --process-build-status  Print the running process's loaded build SHA as JSON (agent-readable)");
   // The agent verbs' lines come from the one usage source their own --help reads.
@@ -259,7 +259,7 @@ for (var i = 0; i < args.length; i++) {
     console.log("  --add <path>       Add a project directory (use '.' for current)");
     console.log("  --remove <path>    Remove a project directory");
     console.log("  --list             List all registered projects");
-    console.log("  --activity-diagnostics  Print activity-divergence probe totals as JSON");
+    console.log("  --activity-diagnostics  Print activity-divergence probe totals and per-item feed delivery as JSON");
     console.log("  --usage            Print account usage per vendor and rate-limit bucket as JSON, with freshness, why a reading is old, and pace against the window (pace.paceDelta, pace.projectedAtReset)");
     console.log("  --process-build-status  Print the running process's loaded build SHA as JSON");
     console.log("  --headless         Start daemon and exit immediately (implies --yes)");
