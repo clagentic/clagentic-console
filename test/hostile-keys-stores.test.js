@@ -19,6 +19,7 @@ var { createSessionManager } = require("../lib/sessions");
 var { promptsFor } = require("../lib/prompt-registry");
 var { sanitizeAllowedTools } = require("../lib/utils");
 var { attachMcp } = require("../lib/project-mcp");
+var { findRegisteredTool } = require("../lib/mcp-tool-schema");
 var { createLocalMcp } = require("../lib/mcp-local");
 
 test.after(function () { fs.rmSync(SANDBOX, { recursive: true, force: true }); });
@@ -135,7 +136,7 @@ test("a tool result is accepted only from the socket the call went to", async fu
   var other = { readyState: 1 };
   var b = bridge(ext);
   await offerServer(b, ext);
-  var tool = b.mcp.getMcpServers().srv.instance._registeredTools.t;
+  var tool = findRegisteredTool(b.mcp.getMcpServers().srv, "t");
   var settled = null;
   var call = tool.handler({}).then(function (r) { settled = { ok: r }; }, function (e) { settled = { err: e.message }; });
   var request = b.sent.filter(function (s) { return s.msg.type === "mcp_tool_call"; })[0];
