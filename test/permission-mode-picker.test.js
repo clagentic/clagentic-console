@@ -36,45 +36,68 @@ test("the picker offers the three base modes always, and Don't ask and Auto only
   assert.equal(labels.bypassPermissions, "Bypass permissions");
 });
 
-test("Auto is disabled with a reason only when the selected model reports supportsAutoMode false", async function () {
+var REFUSAL = "Cannot set permission mode to auto: auto mode disabled by settings";
+
+test("a mode is disabled with the vendor's reason when the model reports it unavailable or the session recorded the vendor's refusal, and never hidden", async function () {
   var { modeOptions } = await modeOptionsModule();
   var caps = claudeCapabilities();
+  var ALL = ["default", "plan", "acceptEdits", "dontAsk", "auto"];
   [
-    { model: { value: "m", supportsAutoMode: false }, disabled: true },
-    { model: { value: "m", supportsAutoMode: true }, disabled: false },
-    { model: { value: "m" }, disabled: false },
-    { model: { value: "m", supportsAutoMode: "false" }, disabled: false },
-    { model: null, disabled: false },
+    { model: { value: "m", supportsAutoMode: false }, disabled: { auto: true } },
+    { model: { value: "m", supportsAutoMode: true }, disabled: {} },
+    { model: { value: "m" }, disabled: {} },
+    { model: { value: "m", supportsAutoMode: "false" }, disabled: {} },
+    { model: null, disabled: {} },
+    { model: null, refused: { auto: REFUSAL }, disabled: { auto: true }, reason: { auto: REFUSAL } },
+    { model: { value: "m", supportsAutoMode: true }, refused: { auto: REFUSAL }, disabled: { auto: true }, reason: { auto: REFUSAL } },
+    { model: null, refused: { dontAsk: "no" }, disabled: { dontAsk: true }, reason: { dontAsk: "no" } },
+    { model: null, refused: {}, disabled: {} },
   ].forEach(function (row) {
-    var options = modeOptions(caps, false, row.model);
-    var auto = options.filter(function (o) { return o.value === "auto"; })[0];
-    assert.ok(auto, "Auto stays listed: " + JSON.stringify(row.model));
-    assert.equal(auto.disabled, row.disabled, JSON.stringify(row.model));
-    assert.equal(!!auto.reason, row.disabled, "a disabled mode carries its reason");
-    options.filter(function (o) { return o.value !== "auto"; }).forEach(function (o) {
-      assert.equal(o.disabled, false, o.value + " is unaffected");
+    var label = JSON.stringify(row);
+    var options = modeOptions(caps, false, row.model, row.refused);
+    assert.deepEqual(values(options), ALL, "nothing is hidden: " + label);
+    options.forEach(function (o) {
+      assert.equal(o.disabled, !!row.disabled[o.value], o.value + " " + label);
+      assert.equal(o.reason, (row.reason && row.reason[o.value]) || (o.disabled ? "The selected model does not support Auto mode." : ""), "reason " + o.value + " " + label);
     });
   });
 });
 
-test("a mode the vendor refused for the session is disabled with the vendor's text in the session picker only", async function () {
-  var { modeOptions, capabilityModeOptions } = await modeOptionsModule();
-  var caps = claudeCapabilities();
-  var refused = { auto: "Cannot set permission mode to auto: auto mode disabled by settings" };
-  var options = modeOptions(caps, false, null, refused);
-  assert.deepEqual(values(options), ["default", "plan", "acceptEdits", "dontAsk", "auto"], "nothing is hidden");
-  var auto = options.filter(function (o) { return o.value === "auto"; })[0];
-  assert.deepEqual([auto.disabled, auto.reason], [true, refused.auto]);
-  assert.equal(options.filter(function (o) { return o.disabled; }).length, 1);
-
-  var picker = capabilityModeOptions(caps, { supportsAutoMode: false });
-  assert.deepEqual(picker.map(function (o) { return [o.value, o.disabled]; }), [["dontAsk", false], ["auto", true]], "the before-click model signal disables Auto in the default picker");
-  assert.ok(picker.every(function (o) { return typeof o.desc === "string" && o.desc; }));
-  var defaults = capabilityModeOptions(caps, null, refused);
-  assert.ok(defaults.every(function (o) { return !o.disabled; }), "a session's recorded refusal does not disable a mode as a saved default");
-
-  var plain = modeOptions(caps, true, { supportsAutoMode: true }, {});
-  assert.ok(plain.every(function (o) { return o.disabled === false && o.reason === ""; }), "a vendor that accepts every mode: all enabled");
+// A recorded refusal belongs to one session. The Settings default pickers go
+// through renderModeList: whatever a caller hands it about a session's refusals,
+// every mode stays selectable as a saved default.
+test("a session's recorded refusal does not disable a mode in the default picker", async function () {
+  function el() {
+    var e = { children: [], className: "", textContent: "", attrs: {}, listeners: {}, classList: { add: function () {}, remove: function () {} } };
+    e.appendChild = function (c) { e.children.push(c); return c; };
+    e.setAttribute = function (k, v) { e.attrs[k] = v; };
+    e.addEventListener = function (evt, fn) { e.listeners[evt] = fn; };
+    e.querySelectorAll = function () { return []; };
+    return e;
+  }
+  var list = el();
+  global.document = { createElement: el, getElementById: function (id) { return id === "ss-mode-list" ? list : null; } };
+  global.lucide = { createIcons: function () {} };
+  try {
+    var defaults = await import(pathToFileURL(path.join(__dirname, "..", "lib", "public", "modules", "settings-defaults.js")).href);
+    var sent = [];
+    defaults.renderModeList("ss", {
+      capabilities: claudeCapabilities(),
+      currentMode: "default",
+      unavailableModes: { auto: REFUSAL },
+      sendMsg: function (type, data) { sent.push(data.mode); },
+      modeMsgType: "set_server_default_mode",
+    });
+    assert.equal(list.children.length, 5);
+    list.children.forEach(function (item) {
+      assert.equal(item.attrs["aria-disabled"], undefined);
+      item.listeners.click();
+    });
+    assert.deepEqual(sent, ["default", "plan", "acceptEdits", "dontAsk", "auto"]);
+  } finally {
+    delete global.document;
+    delete global.lucide;
+  }
 });
 
 test("each mode value has one pinned label and hint", async function () {
@@ -164,27 +187,37 @@ test("set_permission_mode: with no capabilities known, auto and dontAsk are refu
   });
 });
 
-test("set_permission_mode: a vendor refusal keeps the mode, tells the user, and disables that mode for that session", async function () {
+test("set_permission_mode: only the vendor's refusal is recorded; the picker is told, and a new query asks again", async function () {
   await withServer(async function (server) {
     var c = client();
     server.connect(c.ws);
-    var refusal = "Cannot set permission mode to auto: auto mode disabled by settings";
-    server.session.queryInstance.setPermissionMode = function (mode) {
-      return mode === "auto" ? Promise.reject(new Error(refusal)) : Promise.resolve();
-    };
     server.sm.capabilitiesByVendor = { claude: claudeCapabilities() };
     server.session.vendor = "claude";
-    server.session.permissionMode = "plan";
-    c.inbox.length = 0;
+    var vendorRefusal = Object.assign(new Error(REFUSAL), { errorClass: "control_request_failed" });
+    var rows = [
+      { name: "a vendor refusal", err: vendorRefusal, recorded: { auto: REFUSAL } },
+      { name: "a transport error", err: new Error("Query closed before response received"), recorded: {} },
+      { name: "a vendor refusal, then a new query", err: vendorRefusal, recorded: { auto: REFUSAL }, recreate: true },
+    ];
+    for (var i = 0; i < rows.length; i++) {
+      var row = rows[i];
+      server.session.unavailableModes = {};
+      server.session.permissionMode = "plan";
+      server.session.queryInstance.setPermissionMode = function () { return Promise.reject(row.err); };
+      c.inbox.length = 0;
 
-    server.handlers.handleSessionsMessage(c.ws, { type: "set_permission_mode", mode: "auto" });
-    await world.flush();
-    assert.equal(server.session.permissionMode, "plan", "the previous mode is kept");
-    var errors = c.inbox.filter(function (m) { return m.type === "error"; });
-    assert.ok(errors.some(function (m) { return m.text.indexOf(refusal) !== -1; }), "the refusal text is shown");
-    var states = c.inbox.filter(function (m) { return m.type === "config_state"; });
-    var last = states[states.length - 1];
-    assert.equal(last.mode, "plan");
-    assert.deepEqual(last.unavailableModes, { auto: refusal }, "the picker is told Auto is unavailable, with the text");
+      server.handlers.handleSessionsMessage(c.ws, { type: "set_permission_mode", mode: "auto" });
+      await world.flush();
+      assert.equal(server.session.permissionMode, "plan", row.name + ": the previous mode is kept");
+      assert.ok(c.inbox.some(function (m) { return m.type === "error" && m.text.indexOf(row.err.message) !== -1; }), row.name + ": the text is shown");
+      var states = c.inbox.filter(function (m) { return m.type === "config_state"; });
+      var last = states[states.length - 1];
+      assert.equal(last.mode, "plan");
+      assert.deepEqual(last.unavailableModes, row.recorded, row.name);
+      if (row.recreate) {
+        await server.startQuery();
+        assert.deepEqual(server.session.unavailableModes, {}, row.name + ": a recreated query clears what was refused");
+      }
+    }
   });
 });
