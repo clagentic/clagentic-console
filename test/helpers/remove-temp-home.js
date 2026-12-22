@@ -87,7 +87,10 @@ function signalAll(pids, signal) {
 }
 
 // Stops what the harness started and the test holds no handle to. Only a
-// process that carries this instance's token is signalled. The wait ends when
+// process that carries this instance's token is signalled. SIGTERM and SIGKILL
+// each get their own wait of half the bound, with the SIGKILL between the two
+// rather than inside a timed loop: a loaded host can stall one sleep past the
+// whole bound, and the SIGKILL must still be sent. A wait ends when
 // each pid is gone (not alive, or its start time changed, meaning the pid was
 // reused), never when the identity check turns false: an exiting process has
 // already released its memory, so its environ reads empty while it is still
@@ -110,21 +113,23 @@ async function stopOwned(token, ms, log, io) {
   function owned(p) { return deps.owned(p, token); }
   function pidOf(p) { return p.pid; }
   function present(p) { return deps.alive(p.pid) && deps.startOf(p.pid) === p.start; }
-  deps.signal(procs.map(pidOf), "SIGTERM");
-  var end = Date.now() + ms;
-  var killedAt = Date.now() + ms / 2;
-  var killed = false;
-  while (Date.now() < end) {
-    procs = procs.filter(present);
-    if (procs.length === 0) return [];
-    if (!killed && Date.now() >= killedAt) {
-      var killable = procs.filter(owned).map(pidOf);
-      if (killable.length > 0) deps.signal(killable, "SIGKILL");
-      killed = true;
+  // The last sleep is cut to what is left, so two waits do not overshoot the
+  // bound by a poll each.
+  async function waitGone(limit) {
+    var end = Date.now() + limit;
+    for (;;) {
+      procs = procs.filter(present);
+      var left = end - Date.now();
+      if (procs.length === 0 || left <= 0) return;
+      await sleep(Math.min(POLL_MS, left));
     }
-    await sleep(POLL_MS);
   }
-  return procs.filter(present).map(pidOf);
+  deps.signal(procs.map(pidOf), "SIGTERM");
+  await waitGone(ms / 2);
+  var killable = procs.filter(owned).map(pidOf);
+  if (killable.length > 0) deps.signal(killable, "SIGKILL");
+  await waitGone(ms / 2);
+  return procs.map(pidOf);
 }
 
 // A child is a ChildProcess the test spawned, or a bare pid recorded elsewhere
