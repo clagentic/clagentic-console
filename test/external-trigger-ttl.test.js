@@ -125,10 +125,10 @@ test("schema-invalid past TTL moves to expired/", function () {
   assert.ok(!fs.existsSync(f));
 });
 
-test("unknown projectSlug past TTL moves to expired/, even after dispatched is set", function () {
+test("unknown projectSlug past TTL moves to expired/, even after a first scan held it", function () {
   var dir = mkdir();
   var f = path.join(dir, "unk.json");
-  // Fresh at first scan: dispatched[id] gets set and the file is left in place.
+  // Fresh at first scan: the file is left in place.
   var created = new Date(Date.now() - TTL_MS / 2).toISOString();
   fs.writeFileSync(f, JSON.stringify(pushTrigger({ id: "unk", projectSlug: "nope", createdAt: created })));
   var et = attachExternalTrigger({

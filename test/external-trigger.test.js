@@ -223,7 +223,7 @@ test("handleFile: routes to registered project", function () {
   });
 });
 
-test("handleFile: drops trigger for unregistered project", function () {
+test("handleFile: delivers nothing for an unregistered project", function () {
   var tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-trigger-test-"));
   var spawnLog = [];
   var et = attachExternalTrigger({
@@ -242,6 +242,157 @@ test("handleFile: drops trigger for unregistered project", function () {
       fs.rmSync(tmpDir, { recursive: true, force: true });
       resolve();
     }, 600);
+  });
+});
+
+// A project the console does not have yet. Each row drives the 30 s poll by
+// hand: `appearsAt` is the scan before which the project is added, and
+// `attempts` counts what reached the session.
+var LATE_PROJECT_ROWS = [
+  { name: "never added: one warning, the file stays", appearsAt: null, pushThrows: false, attempts: 0, fileStays: true },
+  { name: "added later: delivered once and archived", appearsAt: 2, pushThrows: false, attempts: 1, fileStays: false },
+  { name: "added later, delivery fails: held without a rapid retry", appearsAt: 2, pushThrows: true, attempts: 1, fileStays: true },
+];
+
+LATE_PROJECT_ROWS.forEach(function (row) {
+  test("trigger for a project that is not there, " + row.name, function (t) {
+    var tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-trigger-test-"));
+    var trigger = makeTrigger({ version: 2, id: "trigger-late-001", projectSlug: "late", sessionId: "cli-late" });
+    var filePath = path.join(tmpDir, trigger.id + ".json");
+    fs.writeFileSync(filePath, JSON.stringify(trigger));
+
+    var attempts = 0;
+    var late = makeFakeProjectWithSession([], "cli-late");
+    late.sdk.pushMessage = function () {
+      attempts++;
+      if (row.pushThrows) throw new Error("push failed");
+    };
+    var projects = {};
+
+    var warnings = [];
+    t.mock.method(console, "warn", function (line) { warnings.push(String(line)); });
+    var poll = null;
+    var realSetInterval = global.setInterval;
+    t.mock.method(global, "setInterval", function (fn, ms) {
+      if (ms === 30 * 1000) poll = fn;
+      return realSetInterval(fn, ms);
+    });
+
+    var et = attachExternalTrigger({
+      triggersDir: tmpDir,
+      getProject: function (slug) { return projects[slug] || null; },
+    });
+    et.startWatcher();
+    for (var scan = 1; scan <= 4; scan++) {
+      if (scan === row.appearsAt) projects.late = late;
+      poll();
+    }
+    et.stopWatcher();
+
+    assert.strictEqual(attempts, row.attempts);
+    assert.strictEqual(fs.existsSync(filePath), row.fileStays);
+    assert.strictEqual(warnings.filter(function (w) { return w.indexOf("Unknown projectSlug") !== -1; }).length, 1);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+});
+
+// The id comes from the file: it keys the watcher's bookkeeping and names the
+// archived file.
+var ID_ROWS = [
+  { id: "constructor", accepted: true },
+  { id: "__proto__", accepted: true },
+  { id: "2026-01-01T00:00:00Z my trigger.v2..final", accepted: true },
+  { id: "../escaped", accepted: false },
+  { id: "a/b", accepted: false },
+  { id: ".", accepted: false },
+  { id: "..", accepted: false },
+  { id: "nul\u0000byte", accepted: false },
+  // The archive name, ".json" included, is limited to 255 bytes.
+  { id: "a".repeat(250), label: "of 255 archive-name bytes", accepted: true },
+  { id: "\u00e9".repeat(126), label: "of 257 archive-name bytes in 131 characters", accepted: false },
+];
+
+ID_ROWS.forEach(function (row) {
+  test("trigger id " + (row.label || JSON.stringify(row.id)) + (row.accepted ? " is delivered" : " is refused"), function () {
+    var root = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-trigger-test-"));
+    var tmpDir = path.join(root, "triggers");
+    fs.mkdirSync(tmpDir);
+    var filePath = path.join(tmpDir, "t.json");
+    fs.writeFileSync(filePath, JSON.stringify(makeTrigger({ id: row.id })));
+
+    var spawnLog = [];
+    var et = attachExternalTrigger({
+      triggersDir: tmpDir,
+      getProject: function () { return makeFakeProject(spawnLog); },
+    });
+    et.startWatcher();
+    et.stopWatcher();
+
+    assert.strictEqual(spawnLog.length, row.accepted ? 1 : 0);
+    assert.strictEqual(fs.existsSync(filePath), !row.accepted);
+    // Nothing is written beside processed/ or above the triggers dir.
+    assert.deepStrictEqual(fs.readdirSync(root), ["triggers"]);
+    assert.deepStrictEqual(fs.readdirSync(tmpDir).sort(), row.accepted ? ["expired", "processed"] : ["expired", "processed", "t.json"]);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+});
+
+// A field whose value cannot be turned into a string must not end the scan:
+// the file behind it is still handled. Nor may a value from a file break or
+// flood a log line. `raw` replaces the field with JSON text too deep to build
+// with JSON.stringify; `says` is what exactly one log line reads.
+var UNPRINTABLE = { toString: 1, valueOf: 1 };
+var LONG_PAST = "2000-01-01T00:00:00Z";
+var BREAKS = "\r\n\u001b\u0085\u2028\u2029";
+function nested(depth) { return "[".repeat(depth) + "]".repeat(depth); }
+var UNPRINTABLE_ROWS = [
+  { name: "unprintable id, past its time limit", fields: { id: UNPRINTABLE, createdAt: LONG_PAST }, expired: true, says: "a-bad.json" },
+  { name: "unprintable version", fields: { version: UNPRINTABLE }, says: "a-bad.json: unsupported version: [object]" },
+  { name: "version nested 5,000 deep", fields: {}, raw: { version: nested(5000) }, says: "a-bad.json: unsupported version: [array]" },
+  { name: "version nested 50,000 deep, past its time limit", fields: { createdAt: LONG_PAST }, raw: { version: nested(50000) }, expired: true, says: "a-bad.json" },
+  { name: "project lookup that throws", fields: { projectSlug: "throws" }, says: "Failed to handle a-bad.json: lookup failed" },
+  { name: "number for a version", fields: { version: 99 }, says: "Invalid trigger a-bad.json: unsupported version: 99" },
+  { name: "string for a version", fields: { version: "1" }, says: "Invalid trigger a-bad.json: unsupported version: \"1\"" },
+  { name: "unknown project", fields: { id: "plain-id", projectSlug: "nope" }, says: "[external-trigger] Unknown projectSlug 'nope' in trigger plain-id \u2014 held until the project exists or the trigger expires" },
+  { name: "long version with line breaks", fields: { version: BREAKS + "v".repeat(5000) }, says: "unsupported version:" },
+  { name: "id and projectSlug with line breaks", fields: { id: "forged" + BREAKS + "i".repeat(200), projectSlug: BREAKS + "s".repeat(5000) }, says: "Unknown projectSlug '\\u000d\\u000a\\u001b\\u0085\\u2028\\u2029sss" },
+  { name: "file name with a line break", file: "a\nbad.json", fields: { version: 99 }, says: "Invalid trigger a\\u000abad.json" },
+];
+
+UNPRINTABLE_ROWS.forEach(function (row) {
+  test("a trigger with: " + row.name + " does not stop the scan or break a log line", function (t) {
+    var tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-trigger-test-"));
+    var file = row.file || "a-bad.json";
+    var raw = row.raw || {};
+    var text = JSON.stringify(makeTrigger(Object.assign({}, row.fields, raw)));
+    Object.keys(raw).forEach(function (key) { text = text.replace(JSON.stringify(raw[key]), raw[key]); });
+    fs.writeFileSync(path.join(tmpDir, file), text);
+    fs.writeFileSync(path.join(tmpDir, "b-good.json"), JSON.stringify(makeTrigger({ id: "behind-it" })));
+
+    var lines = [];
+    ["log", "warn", "error"].forEach(function (method) {
+      t.mock.method(console, method, function () { lines.push(Array.prototype.join.call(arguments, " ")); });
+    });
+    var spawnLog = [];
+    var et = attachExternalTrigger({
+      triggersDir: tmpDir,
+      getProject: function (slug) {
+        if (slug === "throws") throw new Error("lookup failed");
+        return slug === "test-project" ? makeFakeProject(spawnLog) : null;
+      },
+    });
+    et.startWatcher();
+    et.stopWatcher();
+
+    assert.strictEqual(spawnLog.length, 1);
+    assert.strictEqual(fs.existsSync(path.join(tmpDir, "expired", file)), !!row.expired);
+    assert.strictEqual(fs.existsSync(path.join(tmpDir, file)), !row.expired);
+    assert.strictEqual(lines.filter(function (l) { return l.indexOf(row.says) !== -1; }).length, 1);
+    lines.forEach(function (l) {
+      assert.ok(!/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(l), JSON.stringify(l.slice(0, 200)));
+      assert.ok(l.length <= 1200, "line of " + l.length + " characters");
+    });
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 });
 
