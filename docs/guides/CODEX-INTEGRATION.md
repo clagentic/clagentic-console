@@ -164,7 +164,7 @@ This matters when the server replies to the in-flight `turn/interrupt`.
 
 ### 9. Thread ID filtering
 
-App-server is singleton but sessions can switch mid-turn. Filter events by `params.threadId !== state.threadId` to prevent old-thread events leaking into new sessions.
+The app-server is shared across sessions, which may belong to different people. A query handles what names a thread (`params.threadId`, or `params.thread.id` on `thread/started`) only when it is the query's own thread; section 17 says how that holds before a new thread has an id.
 
 ### 10. Skills
 
@@ -233,6 +233,20 @@ Read from the app-server schema of codex 0.167.2 (`codex app-server generate-jso
 ### 16. One app-server per account under OS user isolation
 
 In os-users mode each mapped Linux account gets its own app-server, started through `os-users.asUser` with that account's uid, gid, supplementary groups, HOME and minimal environment, and keyed by the account so it is never shared. A caller that names no account is refused (`CODEX_OS_USER_REQUIRED`); never start an app-server as the daemon's account in that mode.
+
+### 17. Web search, usage limits and warnings
+
+Read from the app-server schema of codex 0.167.2 (`codex app-server generate-json-schema`). The mapping is in `lib/yoke/adapters/codex-events.js`.
+
+**Web search.** A `webSearch` item is a tool card that completes. Its input follows `action.type`: the query (`search`), the page URL (`openPage`), or the pattern and URL (`findInPage`). The query may be named only on `item/completed`, so the input is sent again when it changes. Of `results` only the count is shown.
+
+**Usage limits.** `account/rateLimits/read` (`excludeResetCreditDetails: true`) runs once per app-server, after it is ready, and no session waits for it. The server keeps the latest snapshot, updated by `account/rateLimits/updated`, and each session is shown it once when it starts listening (windows whose reset has passed are left out); a refusal (an API-key account) shows nothing. Updates then follow the same `rate_limit` path. A limit notice alone is never `rejected`: a reached window is `allowed_warning`.
+
+**Auto-continue.** It follows the turn the limit stopped. A turn that fails with `TurnError.codexErrorInfo` `usageLimitExceeded` (on `turn/completed` with status `failed`, on `turn/failed`, or on the final `error` before it) emits one `rejected` event for the reached window that resets last, then the failure. With no reached window and reset known, only the failure is shown. `rateLimitExceeded` is not the usage limit and is a plain failure.
+
+**Warnings and errors.** `warning`, `guardianWarning`, `configWarning`, `deprecationNotice` and `error` with `willRetry: true` go to the Diagnostics panel (`source: codex`). A `configWarning` shows `summary` and `details`, never the file path. `error` with `willRetry: false` is not shown on its own: the failed turn that follows shows it once, as the chat error that ends the turn. Warnings sent before any session is listening are kept and shown at each session's first turn.
+
+**Routing.** `account/rateLimits/updated`, `configWarning`, `deprecationNotice` and `warning` without a `threadId` go to every session of the app-server. A notification with a `threadId`, and every server request, goes only to its own thread. A query acts on nothing that names a thread until it knows the thread is its own: a resume knows it from the start, and a new thread's query holds every notification and server request that names one (at most 200 notifications a thread; requests are always kept) until `thread/start` answers, then handles its own in order and drops the rest.
 
 ---
 
