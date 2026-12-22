@@ -14,6 +14,7 @@ var WebSocket = require("ws");
 var { sendIPCCommand } = require("../../lib/ipc");
 var { TOKEN_ENV, newHarnessToken, verifyOwnedPid } = require("./process-ownership");
 var { removeTempHome } = require("../helpers/remove-temp-home");
+var { describeProcess } = require("../helpers/describe-process");
 var {
   findFreePort,
   waitForServer,
@@ -28,6 +29,8 @@ var LISTEN_ATTEMPTS = 5;
 var DEFAULT_READY_MS = 20000;
 var HTTP_READY_MS = 10000; // after the listen line, HTTP must answer promptly
 var JOURNAL_WAIT_MS = 10000; // default bound on a wait for one expected journal line
+var SUCCESSOR_ANSWER_MS = 30000; // default bound on a wait for a self-spawned replacement
+var LOG_TAIL_CHARS = 4000;
 
 // Variables a supervisor sets; removed so a test run from inside a service
 // does not make the daemon under test believe it is supervised.
@@ -132,6 +135,18 @@ function waitForJournalEnd(proc, ms) {
     if (exited && ended()) return done();
     proc.once("close", done);
   });
+}
+
+// A self-spawned replacement writes here, not to the harness's pipe, and
+// cleanup deletes it with the home.
+function logTail(file) {
+  var text;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch (e) {
+    return e.code === "ENOENT" ? "log file missing: " + file : "log file cannot be read (" + e.code + "): " + file;
+  }
+  return text ? "end of the log file " + file + ":\n" + text.slice(-LOG_TAIL_CHARS) : "log file empty: " + file;
 }
 
 // SIGKILL the child this harness spawned and wait until it has exited.
@@ -275,6 +290,32 @@ async function bootDaemon(o) {
         throw new Error("cannot read the successor pid from " + file + ": " + e.message);
       }
       return cfg.pid && cfg.pid !== proc.pid ? cfg.pid : null;
+    },
+    // Waits for the self-spawned replacement to answer get_status on the socket
+    // and resolves the pid that answers. Call after the old daemon has exited.
+    // The failure carries what cleanup is about to destroy, so it is read here.
+    waitForSuccessor: async function (ms) {
+      var bound = ms || SUCCESSOR_ANSWER_MS;
+      var end = Date.now() + bound;
+      var last = null;
+      while (Date.now() < end) {
+        last = await sendIPCCommand(d.sock, { cmd: "get_status" });
+        if (last && last.ok && last.pid) return last.pid;
+        await new Promise(function (r) { setTimeout(r, 100); });
+      }
+      var successor = null;
+      var recorded;
+      try {
+        successor = d.successorPid();
+        recorded = successor ? String(successor) : "none";
+      } catch (e) {
+        recorded = e.message;
+      }
+      throw new Error("timed out waiting for the self-spawned daemon to answer get_status within " + bound + " ms" +
+        "\nlast answer from the socket: " + JSON.stringify(last) +
+        "\nrecorded pid: " + recorded +
+        "\n" + describeProcess(successor) +
+        "\n" + logTail(path.join(consoleDir, "daemon.log")));
     },
     // A test that drives an unsupervised restart calls this first; cleanup then
     // fails unless a successor pid was recorded that it can stop.

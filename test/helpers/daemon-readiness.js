@@ -12,6 +12,7 @@
 
 var net = require("net");
 var http = require("http");
+var { describeProcess } = require("./describe-process");
 
 var LISTEN_LINE = /\[daemon\] Listening on /;
 var PORT_IN_USE_LINE = /\[daemon\] Port \d+ in use, retrying/;
@@ -102,15 +103,33 @@ function boundedRequest(step, boundMs, opts) {
 //   returns true, not from the call. For a short bound that must not expire
 //   while a loaded host is still starting the child (the child's first side
 //   effect is the condition). The pre-start wait is capped by START_WAIT_MS.
-// A timeout says whether the daemon exited or never bound, with its log.
+// A timeout says whether the daemon exited or never bound, with its log, the
+// state of the child and the host, and the longest gap between two polls here
+// (a long one means this test process was held up itself). Output already
+// waiting in the pipe is read first and shown, but does not turn the failure
+// into a pass: that would be a longer limit.
 function waitForDaemonListening(proc, getLog, timeoutMs, opts) {
   var fromOffset = (opts && opts.fromOffset) || 0;
   var tolerateInUse = !!(opts && opts.tolerateInUse);
   var startWhen = (opts && opts.startWhen) || null;
   var called = Date.now();
   var start = startWhen ? null : called;
+  var lastPoll = called;
+  var longestGap = 0;
   return new Promise(function (resolve, reject) {
     var finished = false;
+    function giveUp(headline) {
+      // Decided: neither a late line nor a late exit changes the outcome.
+      finished = true;
+      proc.removeListener("exit", onExit);
+      // Two turns, so that one whole I/O phase of the event loop lies between.
+      setImmediate(function () {
+        setImmediate(function () {
+          reject(new Error(headline + ":\n" + getLog() + "\n--- at the time limit ---\n" + describeProcess(proc.pid) +
+            "\nlongest gap between two polls: " + longestGap + " ms"));
+        });
+      });
+    }
     function finish(err, value) {
       if (finished) { return; }
       finished = true;
@@ -123,6 +142,9 @@ function waitForDaemonListening(proc, getLog, timeoutMs, opts) {
     proc.once("exit", onExit);
     (function poll() {
       if (finished) { return; }
+      var now = Date.now();
+      longestGap = Math.max(longestGap, now - lastPoll);
+      lastPoll = now;
       var log = getLog();
       var scoped = fromOffset ? log.slice(fromOffset) : log;
       if (!tolerateInUse && PORT_IN_USE_LINE.test(scoped)) {
@@ -136,12 +158,12 @@ function waitForDaemonListening(proc, getLog, timeoutMs, opts) {
         if (startWhen()) {
           start = Date.now();
         } else if (Date.now() - called > START_WAIT_MS) {
-          finish(new Error("daemon never started: startWhen did not hold within " + START_WAIT_MS + " ms:\n" + log));
+          giveUp("daemon never started: startWhen did not hold within " + START_WAIT_MS + " ms");
           return;
         }
       }
       if (start !== null && Date.now() - start > timeoutMs) {
-        finish(new Error("daemon never bound: still running, but logged no listen line within " + timeoutMs + " ms:\n" + log));
+        giveUp("daemon never bound: still running, but logged no listen line within " + timeoutMs + " ms");
         return;
       }
       setTimeout(poll, 50);
