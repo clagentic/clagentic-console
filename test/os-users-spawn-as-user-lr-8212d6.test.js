@@ -2005,6 +2005,25 @@ LOOP_PERSON_ROWS.push({ id: "without os-users mode nothing is asked and nothing 
   assert.equal(next.started[0].text, "changed again");
 } });
 
+// A start while a loop runs, in os-users mode and without.
+[true, false].forEach(function (on) {
+  LOOP_PERSON_ROWS.push({ id: "a start while a loop runs is refused" + (on ? "" : ", without os-users mode"), drive: function () {
+    var h = loopCase(U_GROUPED, on);
+    tickWithSetpriv(h);
+    personSocket(h, GROUPED)({ type: "loop_message", text: "queued words" });
+    function state() {
+      var s = h.engine.loopState;
+      return JSON.stringify([h.engine.loopRegistry.getAll(), s.loopId, s.personId, s.iteration, s.pendingUserMessages, fs.readdirSync(path.dirname(loopPath(h, "x")))]);
+    }
+    var before = state();
+    h.sent.length = 0;
+    personSocket(h, PLAIN)({ type: "loop_start", maxIterations: 9, approveToolsAutomatically: false, settings: { model: "m" } });
+    assert.deepEqual(h.sent, [{ type: "loop_registry_error", text: "A loop is already running" }]);
+    assert.equal(state(), before);
+    assert.equal(h.made.length, 1);
+  } });
+});
+
 LOOP_PERSON_ROWS.forEach(function (row) {
   test("loop person: " + row.id, function () { return loopWorld(row.drive); });
 });
