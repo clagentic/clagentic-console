@@ -128,9 +128,10 @@ async function runUpTo(loop, slug, mode, stopAt, turnRole) {
     data: { name: loop.name, taskId: loop.id, date: "2000-01-01", time: "00:00", maxIterations: loop.maxIterations },
   });
   // The list spans every project, so wait for this loop's own record.
-  await browser.waitFor(function (m) {
+  var listed = await browser.waitFor(function (m) {
     return m.type === "loop_registry_updated" && m.records.some(function (r) { return r.name === loop.name; });
   });
+  var recordId = listed.records.filter(function (r) { return r.name === loop.name; })[0].id;
   first.polls.forEach(function (poll) { poll(); });
 
   var seen = 0;
@@ -150,7 +151,7 @@ async function runUpTo(loop, slug, mode, stopAt, turnRole) {
     turn = await nextTurn();
   }
   assert.equal(turn.loop.role, turnRole);
-  return { context: first, browser: browser, turn: turn };
+  return { context: first, browser: browser, turn: turn, recordId: recordId };
 }
 
 // The browser opens the project in the new context.
@@ -206,7 +207,34 @@ INTERRUPTED_ROWS.forEach(function (row) {
     assert.equal(finished.iterations, row.iteration);
     var results = finished.results.map(function (r) { return r.iteration + " " + r.verdict; });
     assert.deepEqual(results, row.mode === "judge" ? earlier.concat(row.iteration + " pass") : []);
+    var scheduled = await next.browser.waitFor(function (m) { return m.type === "schedule_run_finished"; });
+    assert.equal(scheduled.recordId, run.recordId);
     next.browser.ws.terminate();
+  });
+});
+
+// A stop with the daemon up: the turn that then ends must not finish the loop
+// any other way.
+var STOP_ROWS = [
+  { name: "the last simple-mode turn", slug: "up-simple", mode: "simple", turnRole: "coder", maxIterations: 1 },
+  { name: "a turn with no judge", slug: "up-nojudge", mode: "judge", turnRole: "coder", maxIterations: 1 },
+  { name: "a judge turn that then answers PASS", slug: "up-pass", mode: "judge", turnRole: "judge", maxIterations: 3 },
+];
+
+STOP_ROWS.forEach(function (row) {
+  test("a loop stopped during " + row.name + " ends as stopped", async function () {
+    var loop = makeLoop(row.slug, row.mode, row.maxIterations);
+    var run = await runUpTo(loop, row.slug, row.mode, 1, row.turnRole);
+    run.browser.send({ type: "loop_stop" });
+    await run.browser.waitFor(function (m) { return m.type === "loop_stopping"; });
+
+    if (row.turnRole === "judge") endJudge(run.turn, "PASS: done");
+    else run.turn.onQueryComplete(run.turn);
+
+    var finished = await run.browser.waitFor(function (m) { return m.type === "loop_finished"; });
+    assert.equal(finished.reason, "stopped");
+    assert.equal(lastRunResult(loop.dir), "stopped");
+    run.browser.ws.terminate();
   });
 });
 
