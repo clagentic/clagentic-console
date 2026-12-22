@@ -193,6 +193,29 @@ var TABLE = [
       assert.equal(lines.length, 1);
       assert.match(lines[0], /an install will affect this process until it restarts/);
     } },
+  { name: "a start says once, before the first file is copied, that it is copying, also when it tries twice; a start that reuses the copy says nothing",
+    run: function (pkg, root, home) {
+      var lines = [];
+      var linesAtCopy = [];
+      var flaky = Object.assign({}, fs, {
+        cpSync: function (src, dest, opts) {
+          linesAtCopy.push(lines.length);
+          if (linesAtCopy.length === 1) throw Object.assign(new Error("transient"), { code: "EIO" });
+          return fs.cpSync(src, dest, opts);
+        },
+      });
+      function launch(fsx) {
+        return releaseDir.resolveDaemonLaunch({ packageRoot: pkg, consoleDir: home, fs: fsx, log: function (l) { lines.push(l); } });
+      }
+      var first = launch(flaky);
+      assert.ok(first.releaseDir, lines.join("\n"));
+      assert.equal(linesAtCopy[0], 1, "the line is out before the first file is copied");
+      assert.equal(lines.length, 1, lines.join("\n"));
+      assert.match(lines[0], /Clagentic: Console is copying the installed build/);
+      lines.length = 0;
+      assert.equal(launch(fs).releaseDir, first.releaseDir);
+      assert.deepEqual(lines, []);
+    } },
   { name: "a prepared launch runs from the release directory and hands the daemon the installed package",
     run: function (pkg, root, home) {
       var launch = releaseDir.resolveDaemonLaunch({ packageRoot: pkg, consoleDir: home });
