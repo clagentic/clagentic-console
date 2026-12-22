@@ -485,6 +485,12 @@
   gap: var(--space-4);
 }
 
+.ralph-wizard-error {
+  padding: var(--space-4) var(--space-10);
+  font-size: var(--font-size-md);
+  color: var(--error);
+}
+
 /* Ralph Buttons */
 .ralph-btn {
   padding: var(--space-4) var(--space-8);
