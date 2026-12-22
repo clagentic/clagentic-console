@@ -174,9 +174,12 @@ This prints JSON to stdout:
 {
   "activeLiveCount": 0,
   "activityDivergenceCount": 0,
-  "activityDivergenceRecentSamples": []
+  "activityDivergenceRecentSamples": [],
+  "activityDelivery": []
 }
 ```
+
+`activityDelivery` is the activity feed's per-item delivery readout (`lib/activity-feed/readout.js`, recorded by the fanout only after a message went out; empty with no feed installed). One entry per item the store holds, plus any item dropped since with its record kept: `id`, `held`, `source`, `kind`, `state`, `audience` (the audience kind), `users` (per user key `{deliveries, withdrawals}`, one delivery per connection sent a snapshot or an upsert; a user never sent the item is not listed) and `checkedNotSent` (connections checked for the item and not sent it). It holds ids, counts and user keys only, never a title, detail or meta, and at most the store's item cap (200) of entries in all, held items first, then the records of dropped items.
 
 Samples carry no session-identifying field (`ts`, `rawIsProcessing`,
 `derivedIsActive`, `hasQueryInstance` only) — the same shape

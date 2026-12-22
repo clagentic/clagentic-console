@@ -224,3 +224,140 @@ test("bin/cli.js: --activity-diagnostics flag is wired to handleActivityDiagnost
   assert.match(src, /--activity-diagnostics/, "expected a --activity-diagnostics flag in bin/cli.js");
   assert.match(src, /handleActivityDiagnostics\(\)/, "the flag must call handleActivityDiagnostics()");
 });
+
+// ---------------------------------------------------------------------------
+// 5. The per-item delivery readout (lr-85ebc2), through a real feed, the real
+//    audience and the real fanout, with fake connections.
+// ---------------------------------------------------------------------------
+
+var testFeed = require("./helpers/test-feed");
+
+var RESTART_TITLE = "Restarted while work was running";
+var RESTART_DETAIL = "Watcher was running when the console restarted";
+
+function deliveryRig(overrides) {
+  var rig = { eligible: { "u-alice": true }, conns: [] };
+  rig.feed = testFeed.installFeed(Object.assign({
+    isMultiUser: function () { return true; },
+    sessionAccessOf: function (slug, sessionId, userId) { return rig.eligible[userId] === true; },
+    forEachConnection: function (fn) { rig.conns.forEach(function (c) { fn(c.ws, c.viewer); }); },
+  }, overrides || {}));
+  rig.connect = function (userId) {
+    var ws = { readyState: 1, send: function () {}, _clagenticUser: { id: userId }, _clagenticAuthenticated: true };
+    var conn = { ws: ws, viewer: { userId: userId, proof: { authenticated: true } } };
+    rig.conns.push(conn);
+    rig.feed.connect(ws, function (socket, msg) { socket.send(JSON.stringify(msg)); });
+    return conn;
+  };
+  rig.restart = function (message) {
+    rig.feed.restartInterrupted({ slug: "team", session: { localId: 7, ownerId: null }, message: message });
+  };
+  rig.entry = function () {
+    return rig.feed.deliveryReadout().filter(function (e) { return e.kind === "restart"; })[0];
+  };
+  return rig;
+}
+
+test("lr-85ebc2: the readout lists each eligible user once per connection and no ineligible user, and holds no content", function () {
+  var rig = deliveryRig();
+  try {
+    rig.connect("u-alice");
+    rig.connect("u-alice");
+    rig.connect("u-bob");
+    rig.feed.restartInterrupted({ slug: "team", session: { localId: 7, ownerId: null }, message: RESTART_DETAIL });
+    rig.feed.flush();
+
+    var res = require("../lib/sdk-bridge").buildActivityDiagnosticsResponse();
+    assert.equal(res.ok, true);
+    assert.equal(typeof res.activeLiveCount, "number", "the existing fields stay");
+    var entry = res.activityDelivery.filter(function (e) { return e.kind === "restart"; })[0];
+    assert.deepEqual([entry.source, entry.state, entry.audience, entry.held], ["system", "info", "admins", true]);
+    assert.deepEqual(Object.keys(entry.users), ["u-alice"], "the ineligible user is not listed");
+    assert.deepEqual(entry.users["u-alice"], { deliveries: 2, withdrawals: 0 });
+    assert.equal(entry.checkedNotSent, 1, "the ineligible user's connection was checked and not sent it");
+
+    var text = JSON.stringify(res.activityDelivery);
+    [RESTART_TITLE, RESTART_DETAIL].forEach(function (s) { assert.ok(!text.includes(s), "no content in the readout"); });
+  } finally {
+    testFeed.removeFeed(rig.feed);
+  }
+});
+
+test("lr-85ebc2: a snapshot counts a delivery to the user it reaches and a check for the one it does not", function () {
+  var rig = deliveryRig();
+  try {
+    rig.restart(RESTART_DETAIL);
+    rig.connect("u-alice");
+    rig.connect("u-bob");
+    var entry = rig.entry();
+    assert.deepEqual(entry.users["u-alice"], { deliveries: 1, withdrawals: 0 });
+    assert.equal(entry.users["u-bob"], undefined);
+    assert.equal(entry.checkedNotSent, 1);
+  } finally {
+    testFeed.removeFeed(rig.feed);
+  }
+});
+
+test("lr-85ebc2: an item that leaves a viewer's audience is recorded as withdrawn from that user", function () {
+  var rig = deliveryRig();
+  try {
+    rig.connect("u-alice");
+    rig.restart(RESTART_DETAIL);
+    rig.feed.flush();
+    assert.deepEqual(rig.entry().users["u-alice"], { deliveries: 1, withdrawals: 0 });
+
+    rig.eligible["u-alice"] = false;
+    rig.restart(RESTART_DETAIL + " again");
+    rig.feed.flush();
+    assert.deepEqual(rig.entry().users["u-alice"], { deliveries: 1, withdrawals: 1 });
+
+    var id = rig.entry().id;
+    rig.feed.drop(id);
+    rig.feed.flush();
+    var gone = rig.feed.deliveryReadout().filter(function (e) { return e.id === id; })[0];
+    assert.equal(gone.held, false, "a dropped item keeps its record, without its fields");
+    assert.equal(gone.kind, null);
+  } finally {
+    testFeed.removeFeed(rig.feed);
+  }
+});
+
+test("lr-85ebc2: a snapshot to a socket that is not open counts no delivery", function () {
+  var rig = deliveryRig();
+  try {
+    rig.restart(RESTART_DETAIL);
+    var ws = { readyState: 3, send: function () {}, _clagenticUser: { id: "u-alice" }, _clagenticAuthenticated: true };
+    rig.feed.connect(ws, function () {});
+    assert.deepEqual(rig.entry().users, {});
+  } finally {
+    testFeed.removeFeed(rig.feed);
+  }
+});
+
+test("lr-85ebc2: the readout as a whole never exceeds the store's item cap", function () {
+  var cap = require("../lib/activity-feed/store").MAX_RECENT;
+  var rig = deliveryRig();
+  try {
+    rig.connect("u-alice");
+    var put = function (from, n) {
+      for (var i = from; i < from + n; i++) {
+        rig.feed.restartInterrupted({ slug: "team", session: { localId: i, ownerId: null }, message: RESTART_DETAIL });
+      }
+    };
+    put(1, 100);
+    rig.feed.flush();
+    for (var i = 1; i <= 100; i++) rig.feed.drop("system:restart:team:" + i);
+    put(1000, cap);
+    var out = rig.feed.deliveryReadout();
+    assert.equal(rig.feed.list().length, cap, "the store is full");
+    assert.equal(out.length, cap, "held items plus dropped records are cut at the cap");
+    assert.ok(out.every(function (e) { return e.held; }), "held items come first");
+  } finally {
+    testFeed.removeFeed(rig.feed);
+  }
+});
+
+test("lr-85ebc2: with no feed installed the readout is empty, not an error", function () {
+  var res = require("../lib/sdk-bridge").buildActivityDiagnosticsResponse();
+  assert.deepEqual(res.activityDelivery, []);
+});
