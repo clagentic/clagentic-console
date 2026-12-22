@@ -1230,7 +1230,17 @@ function askLoop(r, account, user) {
   }
 }
 
+// A filter whose name is empty. No process line, which git would take instead,
+// and the file keeps its size, so that git reads it through the filter.
+function emptyNameFilterProgram(r) {
+  fs.appendFileSync(path.join(r.dir, ".git", "config"), "[filter \"\"]\n\tclean = " + r.program("unnamed", "cat") + "\n");
+  fs.writeFileSync(path.join(r.dir, ".gitattributes"), "*.txt filter=\n");
+  fs.writeFileSync(path.join(r.dir, "f.txt"), "one\nowt\n");
+}
+
 // `write` marks the one request that uses the person's whole git config.
+// `plain` is git's own command for the request, run by the owner without the
+// console, to show that the row's program does start there.
 var REQUESTS = [
   { id: "file history", place: signatureProgram, ask: function (r, a, u) { return askFiles(r, a, u, { type: "fs_file_history", path: "f.txt" }); } },
   { id: "diff of a commit", place: signatureProgram, ask: function (r, a, u) { return askFiles(r, a, u, { type: "fs_git_diff", path: "f.txt", hash: r.hash }); } },
@@ -1238,6 +1248,11 @@ var REQUESTS = [
   { id: "diff between two commits", place: signatureProgram, ask: function (r, a, u) { return askFiles(r, a, u, { type: "fs_git_diff", path: "f.txt", hash: r.first, hash2: r.hash }); } },
   { id: "the diff against a commit", place: filterProgram, ask: function (r, a) {
     try { return { result: projectGit.runGit(["diff", r.first], { cwd: r.dir, osUsers: true, account: a }) }; } catch (e) { return { error: e.message }; }
+  } },
+  { id: "the check and the diff before and after a loop, a filter with an empty name", place: emptyNameFilterProgram, plain: [["status", "--porcelain"], ["diff", "HEAD"]], ask: function (r, a) {
+    var status = askRoute(r, a, "/api/git-dirty");
+    if (status.error) return status;
+    return { result: [status.result, projectGit.runGit(["diff", "HEAD"], { cwd: r.dir, osUsers: true, account: a })] };
   } },
   { id: "the check before a loop", place: filterProgram, ask: function (r, a) { return askRoute(r, a, "/api/git-dirty"); } },
   { id: "a loop's diff", place: filterProgram, ask: askLoop },
@@ -1279,6 +1294,12 @@ REQUESTS.forEach(function (request) {
       var r = sharedRepo();
       request.place(r);
       r.share();
+
+      (request.plain || []).forEach(function (args) {
+        execFileSync("git", args, { cwd: r.dir, uid: OWNER, gid: OWNER, env: { PATH: realPath, HOME: homes.owner, GIT_OPTIONAL_LOCKS: "0" }, stdio: "pipe" });
+        assert.ok(r.ranAs().length > 0, "plain git " + args[0] + " starts the program");
+        fs.writeFileSync(r.marks, "");
+      });
 
       // Somebody else, before and after trusting the folder.
       var refused = request.ask(r, person, PEOPLE.person);
