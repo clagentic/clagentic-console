@@ -511,6 +511,7 @@ button.top-bar-pill.pill-accent:hover { background: color-mix(in srgb, var(--acc
   color: var(--text);
   line-height: 1.5;
   margin-bottom: var(--space-9);
+  white-space: pre-line;
 }
 
 .confirm-choice {

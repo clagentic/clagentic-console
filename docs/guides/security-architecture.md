@@ -41,7 +41,7 @@ When OS-level isolation is on and a user is mapped to a Linux account, that user
 
 **Project access.** A project has an owner, a visibility and an allowed-users list. A project with no visibility is private; only an explicit `public` opens it to every signed-in user. Access is granted to the owner, to listed users, and to admins. One resolver answers every access question, and an answer that cannot be given is a refusal. Authentication is proven separately from principal resolution, so a route that forgets its login check refuses.
 
-**Session access.** A session has an owner and a visibility. New sessions default to `shared`: any user with access to the project can see and type into the session. A `private` session is visible only to its owner. A session with no owner (opened by the local socket, a trigger file or a loop) is visible only to admins through the session access rule.
+**Session access.** A session has an owner and a visibility. New sessions default to `shared`: any user with access to the project can see and type into the session. A `private` session is visible only to its owner. A session with no owner (opened by the local socket or a trigger file, or by a loop outside OS-level mode) is visible only to admins through the session access rule.
 
 **What only admins do.** User management, invites, SMTP, external sign-in settings, project ownership and visibility, the global Claude instructions, and the shared environment variables.
 
@@ -53,6 +53,7 @@ The console runs in one of two modes. Which one is set by whether OS-level isola
 |---|---|---|
 | **Project files** | Read and write by the daemon account. Other users: through the console, limited by project access rules only. Admin: every project. | Each user's agent, terminal and file browser run as that user's Linux account; an ACL on the project directory grants the owner's account access. The kernel enforces it, so another user's agent cannot read the files. Daemon account: all. Admin: every project in the console. |
 | **Sessions and transcripts** | One store in the console config directory, for all users. Other users: per the session rule (shared by default, private on request). Admin: all projects; private sessions are not exempted by the session rule. Daemon account: all files. | Same store, same rule. A shared session's turn runs as the session owner's account and Claude login, whoever types. A session with no owner runs as the daemon account. |
+| **Git for a project** | Runs as the daemon account. | Runs as the Linux account of the person who asks; a folder of somebody else works once that person has trusted it. See below. |
 | **Claude credentials** | One login, the daemon account's own Claude directory, used by every user's sessions. Other users with the file browser can read that directory through the plan-file preview. | Each user has their own Linux home and their own Claude login. The file browser's plan-file preview path check also admits the daemon account's Claude directory; the read itself is made as the user's account, so the operating system decides. |
 | **Terminals** | Needs the Terminal permission (off by default for users). Runs as the daemon account. Another user: no access to an owned terminal. Admin: access. | Runs as the user's Linux account. Same ownership rule. |
 | **Settings environment variables** | Admin-only to read and write. The saved variables are added to every runtime started afterwards, for every user. | Same: shared variables reach every user's runtime. |
@@ -61,6 +62,8 @@ The console runs in one of two modes. Which one is set by whether OS-level isola
 | **The config directory** | Owner-only (mode 0700), holds `users.json`, tokens, sessions, direct messages, push subscriptions, logs and the local socket. Daemon account only. | Same. One directory holds every user's data, owned by the daemon account. |
 
 Reading the matrix against the goal of full independence: shared-account mode separates users only by the console's own rules. They share one account, one Claude login, one file system identity and one set of logs. OS-level mode separates the files, the processes and the Claude login of one user from another, and does not separate the sessions store, direct messages, shared environment variables or the daemon account. Neither mode separates users from the host admin or the daemon account.
+
+**Git in OS-level mode.** Git runs as the person who asks, with git's own check of who owns a folder on. In a shared project, everybody but the folder's owner trusts it once, with the command the console shows (`git config --global --add safe.directory <path>`). Trusting the folder means trusting everybody who can write in it, because git then runs what its config names as you: the members of a shared project trust each other with their accounts as far as git is used in it. A loop runs as the person who last started or saved it, and its files lie in the project's folder and are read at each run, so everybody who can write in the folder can change what a loop there does. Details: [architecture](./architecture.md).
 
 ## 4. Trust boundaries
 
