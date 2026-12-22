@@ -234,6 +234,18 @@ Read from the app-server schema of codex 0.167.2 (`codex app-server generate-jso
 
 In os-users mode each mapped Linux account gets its own app-server, started through `os-users.asUser` with that account's uid, gid, supplementary groups, HOME and minimal environment, and keyed by the account so it is never shared. A caller that names no account is refused (`CODEX_OS_USER_REQUIRED`); never start an app-server as the daemon's account in that mode.
 
+### 17. Web search, usage limits and warnings
+
+Read from the app-server schema of codex 0.167.2 (`codex app-server generate-json-schema`). The mapping is in `lib/yoke/adapters/codex-events.js`.
+
+**Web search.** A `webSearch` item is a tool card that completes. Its input follows `action.type`: the query (`search`), the page URL (`openPage`), or the pattern and URL (`findInPage`). The query may be named only on `item/completed`, so the input is sent again when it changes. Of `results` only the count is shown.
+
+**Usage limits.** `account/rateLimits/read` (`excludeResetCreditDetails: true`) runs once per app-server, after it is ready, and no session waits for it. The first session to start a turn shows the result; a refusal (an API-key account) shows nothing. `account/rateLimits/updated` then follows the same `rate_limit` path. A used window of 100% is `rejected`, which schedules an auto-continue, only when it arrives while the session has a turn running; from the first read, or while idle, it is `allowed_warning`.
+
+**Warnings and errors.** `warning`, `guardianWarning`, `configWarning`, `deprecationNotice` and `error` with `willRetry: true` go to the Diagnostics panel (`source: codex`). A `configWarning` shows `summary` and `details`, never the file path. `error` with `willRetry: false` is not shown on its own: the failed turn that follows shows it once, as the chat error that ends the turn. Warnings sent before any session is listening are kept and shown at each session's first turn.
+
+**Routing.** `account/rateLimits/updated`, `configWarning`, `deprecationNotice` and `warning` without a `threadId` go to every session of the app-server. A notification with a `threadId`, and every server request, goes only to its own thread.
+
 ---
 
 ## Common Gotchas
