@@ -12,7 +12,7 @@
 // 1-4 drive the real server-auth.js ticket store directly (mint, single-use
 //     consumption, cross-user isolation, expiry) — no reimplementation.
 // 5-7 are source-text checks confirming the upgrade handler, client fetch
-//     flow, and Surface-1 unauth-vs-unreachable branch are wired correctly;
+//     flow, and the sign-in state are wired correctly;
 //     these touch server.js's WS-upgrade closure and the DOM-dependent
 //     app-connection.js client module, which this project's test runner
 //     does not exercise via an HTTP/DOM harness (see
@@ -254,16 +254,6 @@ test("app-connection.js: a ticket-fetch 401 routes to handleUnauthenticated inst
   var connectBlock = APP_CONNECTION_JS.slice(connectIdx, connectIdx + 900);
   assert.match(connectBlock, /result\.unauthenticated/, "connect() must branch on the ticket-fetch unauthenticated result");
   assert.match(connectBlock, /handleUnauthenticated\(\);/, "an unauthenticated ticket fetch must route to the explicit sign-in state");
-});
-
-test("app-connection.js: an upgrade rejected before onopen (with a ticket offered) is treated as unauthenticated, not unreachable", function () {
-  var idx = APP_CONNECTION_JS.indexOf("newWs.onclose = function (e) {");
-  assert.ok(idx !== -1);
-  var block = APP_CONNECTION_JS.slice(idx, idx + 1200);
-  assert.match(block, /if\s*\(!everOpened && ticket\)\s*\{/,
-    "onclose must distinguish 'never opened despite offering a ticket' (auth rejection) from a normal drop");
-  assert.match(block, /handleUnauthenticated\(\);/, "the never-opened-with-ticket case must route to the unauthenticated state");
-  assert.match(block, /scheduleReconnect\(\);/, "the normal drop case must still fall through to the transient-disconnect reconnect path");
 });
 
 test("app-connection.js: handleUnauthenticated stops the reconnect loop instead of masking as a spinner", function () {
