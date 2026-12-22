@@ -175,6 +175,25 @@ test("a directory a provider hands back is checked the way a consumer checks it"
   refused(make({ cia: 2, origin: "robot" }), /unknown grade or origin/);
   refused(make(Object.assign({}, driven, { grade: "harness" })), /driven assertion/);
   refused(make(Object.assign({}, driven, { sub: "human:example-user" })), /driven assertion/);
+
+  var chain = { sub: "agent:builder-agent", act: { sub: "runtime:claude-code" } };
+  assert.equal(delivery.inspect(make(Object.assign({ act: chain }, driven)), uid).origin, "driven");
+  var badChains = {
+    "driven, human actor": Object.assign({ act: { sub: "human:example-user" } }, driven),
+    "driven, human actor one level down": Object.assign({ act: { sub: "agent:builder-agent", act: { sub: "human:example-user" } } }, driven),
+    "driven, act not an object": Object.assign({ act: "agent:builder-agent" }, driven),
+    "cia 1, human actor": { act: { sub: "human:example-user" } },
+  };
+  var accepted = Object.keys(badChains).filter(function (label) {
+    try {
+      delivery.inspect(make(badChains[label]), uid);
+      return true;
+    } catch (e) {
+      assert.match(e.message, /actor chain/, label);
+      return false;
+    }
+  });
+  assert.deepEqual(accepted, []);
   refused(make({ exp: now - 5 }), /expired/);
   refused(path.join(root, "absent"), /does not exist/);
   refused("relative", /absolute/);
