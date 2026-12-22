@@ -530,6 +530,20 @@ test("in os-users mode git runs as the account handed over, with no safe.directo
   });
 });
 
+test("a diff that git takes for one outside a repository gives the refusal git gives elsewhere", function () {
+  function failed(stderr) { return Object.assign(new Error("Command failed"), { status: 129, stderr: stderr }); }
+  assert.throws(function () {
+    projectGit.runGit(["diff", "abcd"], {
+      cwd: REPO, osUsers: true, account: ownAccount(),
+      exec: function (bin, argv) {
+        if (argv.indexOf("rev-parse") !== -1) throw failed("fatal: detected dubious ownership in repository at '/srv/shared'\n");
+        if (argv.indexOf("diff") !== -1) throw failed("warning: Not a git repository. Use --no-index to compare two paths outside a working tree\nusage: git diff --no-index\n");
+        return "";
+      },
+    });
+  }, /git config --global --add safe\.directory \/srv\/shared\n/);
+});
+
 test("a filter that cannot be switched off refuses the read", function () {
   var reads = 0;
   assert.throws(function () {
@@ -1221,6 +1235,10 @@ var REQUESTS = [
   { id: "file history", place: signatureProgram, ask: function (r, a, u) { return askFiles(r, a, u, { type: "fs_file_history", path: "f.txt" }); } },
   { id: "diff of a commit", place: signatureProgram, ask: function (r, a, u) { return askFiles(r, a, u, { type: "fs_git_diff", path: "f.txt", hash: r.hash }); } },
   { id: "file at a commit", place: missingObjectProgram, fails: true, ask: function (r, a, u) { return askFiles(r, a, u, { type: "fs_file_at", path: "f.txt", hash: r.first }); } },
+  { id: "diff between two commits", place: signatureProgram, ask: function (r, a, u) { return askFiles(r, a, u, { type: "fs_git_diff", path: "f.txt", hash: r.first, hash2: r.hash }); } },
+  { id: "the diff against a commit", place: filterProgram, ask: function (r, a) {
+    try { return { result: projectGit.runGit(["diff", r.first], { cwd: r.dir, osUsers: true, account: a }) }; } catch (e) { return { error: e.message }; }
+  } },
   { id: "the check before a loop", place: filterProgram, ask: function (r, a) { return askRoute(r, a, "/api/git-dirty"); } },
   { id: "a loop's diff", place: filterProgram, ask: askLoop },
   { id: "adding a worktree", place: hookProgram, write: true, ask: function (r, a) {

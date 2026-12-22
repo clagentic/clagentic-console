@@ -1113,7 +1113,10 @@ function loopHarness(repo, osUsersOn) {
     sm: {
       sessions: h.sessions, setResolveLoopInfo: noop, saveSessionFile: noop, appendToSessionFile: noop, broadcastSessionList: noop,
       createSession: function (opts) {
-        var s = { localId: h.next++, history: [], loop: {}, isProcessing: false, ownerId: (opts && opts.ownerId) || null };
+        var s = {
+          localId: h.next++, history: [], loop: {}, isProcessing: false,
+          ownerId: (opts && opts.ownerId) || null, sessionVisibility: (opts && opts.sessionVisibility) || "shared",
+        };
         h.made.push(s);
         h.sessions.set(s.localId, s);
         return s;
@@ -1559,6 +1562,96 @@ LOOP_PERSON_ROWS.push(
     gitCalls().forEach(function (call) { assert.equal(call.command, "git"); assert.equal(call.options.uid, undefined); });
   } }
 );
+
+// Who sees a session in the list, by the rule the console applies.
+function seenBy(session, userId) {
+  var permissions = require("../lib/users-permissions").attachPermissions({
+    loadUsers: function () { return { users: [] }; }, saveUsers: function () {},
+    findUserById: function (id) { return { id: id, role: "admin" }; },
+  });
+  return permissions.canAccessSession(userId, session, { visibility: "public" });
+}
+
+function assertPrivateTo(h, acct) {
+  assert.ok(h.made.length > 0);
+  h.made.forEach(function (session) {
+    assert.equal(seenBy(session, "u-" + acct.name), true);
+    assert.equal(seenBy(session, "u-somebody-else"), false);
+  });
+}
+
+function refusedByTick(h) {
+  h.engine.loopRegistry.getById("loop_rec").nextRunAt = Date.now() - 1000;
+  h.engine.loopRegistry.startTimer();
+  h.engine.loopRegistry.stopTimer();
+}
+
+LOOP_PERSON_ROWS.push(
+  { id: "the sessions of a running loop are its person's alone", drive: function () {
+    var h = loopCase(null);
+    personSocket(h, PLAIN)({ type: "loop_start", maxIterations: 2 });
+    withSetpriv(function () { withoutWatchdogs(function () {
+      var coder = h.made[0];
+      coder.history.push({ type: "done", code: 0 });
+      coder.onQueryComplete(coder);
+    }); });
+    assert.equal(h.made.length, 2, "coder and judge");
+    assertPrivateTo(h, PLAIN);
+  } },
+  { id: "the session that writes a loop's files is its person's alone", drive: function () {
+    var h = loopCase(null);
+    personSocket(h, PLAIN)({ type: "ralph_wizard_complete", data: { name: "n", task: "t" } });
+    h.engine.stopClaudeDirWatch();
+    assertPrivateTo(h, PLAIN);
+  } }
+);
+
+[["of a number of runs", { recurrenceEnd: { type: "after", count: 1 } }], ["of the runs of a day", { intervalEnd: { type: "after", count: 1 } }]].forEach(function (end) {
+  LOOP_PERSON_ROWS.push({ id: "a refused run is not counted against the end after " + end[0], drive: function () {
+    var h = loopCase(null);
+    h.engine.loopRegistry.updateRecord("loop_rec", end[1]);
+    refusedByTick(h);
+    assert.equal(h.record().runs.length, 1, "the refusal is in the runs");
+    h.engine.loopRegistry.updateRecord("loop_rec", { personId: "u-" + PLAIN.name });
+    var next = loopHarness(h.repo, true);
+    withSetpriv(function () { withoutWatchdogs(function () { refusedByTick(next); }); });
+    assert.equal(next.made.length, 1, "the schedule still runs");
+  } });
+});
+
+// A schedule moved by somebody through the console's own handler and server:
+// it becomes the mover's, who is told in os-users mode only.
+[
+  { id: "one schedule", msg: function (from, to) { return { type: "schedule_move", recordId: "loop_moved", fromSlug: from, toSlug: to }; } },
+  { id: "all schedules of a removed project", msg: function (from, to) { return { type: "remove_project", slug: from, moveTasksTo: to }; } },
+].forEach(function (move) {
+  [true, false].forEach(function (on) {
+    LOOP_PERSON_ROWS.push({ id: "moving " + move.id + " makes the mover its person" + (on ? "" : ", without a sentence outside os-users mode"), drive: function () {
+      var relay = require("../lib/server").createServer({
+        osUsers: on,
+        onGetProjectAccess: function (slug) { return { slug: slug, visibility: "public" }; },
+        onRemoveProject: function () { return { ok: true }; },
+      });
+      var slugs = ["from", "to"].map(function (name) {
+        var slug = "move-" + name + "-" + (++wtSlugCount);
+        relay.addProject(gitRepo(slug), slug);
+        return slug;
+      });
+      try {
+        relay.getProject(slugs[0]).importSchedule({ id: "loop_moved", name: "m", cron: "0 0 1 1 *", source: "schedule", personId: "u-" + GROUPED.name });
+        var ws = fakeWs(userOf(PLAIN));
+        ws._clagenticAuthenticated = true;
+        relay.getProject(slugs[0]).handleMessage(ws, move.msg(slugs[0], slugs[1]));
+        var moved = relay.getProject(slugs[1]).getSchedules();
+        assert.equal(moved.length, 1);
+        assert.equal(moved[0].personId, "u-" + PLAIN.name);
+        assert.deepEqual(ws.inbox.filter(function (m) { return m.type === "toast"; }).map(function (m) { return m.message; }), on ? [NOW_YOURS] : []);
+      } finally {
+        relay.destroyAll();
+      }
+    } });
+  });
+});
 
 LOOP_PERSON_ROWS.forEach(function (row) {
   test("loop person: " + row.id, function () { loopWorld(row.drive); });
