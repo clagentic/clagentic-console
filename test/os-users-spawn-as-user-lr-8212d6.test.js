@@ -1750,8 +1750,21 @@ function sleepPastLimit(args, options) {
   real.execFileSync(process.execPath, ["-e", "setTimeout(function () {}, 30000)"], { timeout: options.timeout, killSignal: options.killSignal });
 }
 
+// The account's real script under the options given, as the runner, with a
+// folder listing that fails.
+function refusedListing(args, options) {
+  var script = "require('fs').readdirSync = function () { throw new Error('refused here'); };" + args[1];
+  real.execFileSync(process.execPath, ["-e", script].concat(args.slice(2)), Object.assign({}, options, { uid: undefined, gid: undefined }));
+}
+
+// An account that has no entry in the account database.
+var UNLISTED = { name: "52009", uid: 52009, gid: 52009, groups: [], home: "/" };
+
 var REMOVAL_ROWS = [
   { id: "another account's folder: its process empties it and the empty rest is taken away", owner: PLAIN, euid: 0, asAccount: emptyFolder, starts: 1, gone: true },
+  { id: "a folder whose group is not the account's: its process has the account's primary group", owner: PLAIN, folderGid: 53001, euid: 0, asAccount: emptyFolder, starts: 1, gone: true },
+  { id: "a uid without an account entry: the group of the same number", owner: UNLISTED, folderGid: 53001, euid: 0, asAccount: emptyFolder, starts: 1, gone: true },
+  { id: "the account's process reports an error: the console logs the text", owner: PLAIN, euid: 0, asAccount: refusedListing, starts: 1, gone: false, logs: /^\[os-users\] Folder removal as uid 52002 reported: \[os-users\] Removing .*folder: refused here\n\[os-users\] Left the folder .*folder: / },
   { id: "the account's process does not end: ended at the caller's limit, logged, left, nothing thrown", owner: PLAIN, euid: 0, limit: 200, asAccount: sleepPastLimit, starts: 1, gone: false, logs: /folder removal as uid 52002 failed: .*ETIMEDOUT[^]*Left the folder .*folder: / },
   { id: "the console does not run as root: left and named in one line", owner: PLAIN, euid: 1000, starts: 0, gone: false, logs: /^\[os-users\] Left the folder .*folder: it belongs to uid 52002 and the console does not run as root$/ },
   { id: "the console's own folder: removed by the console itself", starts: 0, gone: true, recursive: 1 },
@@ -1772,7 +1785,7 @@ test("removing a folder: who removes it, and what stays", function () {
     var base = fs.mkdtempSync(path.join(SANDBOX, "removal-"));
     var dir = (row.make || treeAt)(base);
     var owners = {};
-    if (row.owner) owners[dir] = { uid: row.owner.uid, gid: row.owner.gid };
+    if (row.owner) owners[dir] = { uid: row.owner.uid, gid: row.folderGid || row.owner.gid };
     var logged = [];
     var recursive = [];
     var realError = console.error;
@@ -1800,6 +1813,9 @@ test("removing a folder: who removes it, and what stays", function () {
       assert.deepEqual(problems(call, row.owner), [], row.id);
       assert.equal(call.options.timeout, row.limit || 5000, row.id);
       assert.equal(call.options.killSignal, "SIGKILL", row.id);
+      // None of the console's own output handles, and a bounded read.
+      assert.deepEqual(call.options.stdio, ["ignore", "ignore", "pipe"], row.id);
+      assert.equal(call.options.maxBuffer, 64 * 1024, row.id);
     });
     assert.equal(recursive.length, row.recursive || 0, row.id);
     if (row.logs) assert.match(logged.join("\n"), row.logs, row.id);
@@ -1915,16 +1931,36 @@ test("a folder of a real second account, in a parent only root may change, is go
   try {
     fs.chmodSync(parent, 0o755);
     var dir = treeAt(parent);
-    [dir, path.join(dir, "sub"), path.join(dir, "sub", "file")].forEach(function (p) { fs.chownSync(p, OTHER, OTHER); });
+    // The folder's group is not the account's.
+    [dir, path.join(dir, "sub"), path.join(dir, "sub", "file")].forEach(function (p) { fs.chownSync(p, OTHER, 1); });
     try {
       real.execFileSync(process.execPath, ["-e", "require('fs').readdirSync(process.argv[1])", dir], { uid: OTHER, gid: OTHER, cwd: "/", stdio: "pipe" });
     } catch (e) {
       t.skip("the host cannot run this node binary as another uid here: " + String(e.message).split("\n")[0]);
       return;
     }
+    // The process reports who it is, on the error output the console reads.
+    var realRun = real.execFileSync;
+    var realError = console.error;
+    var logged = [];
+    real.execFileSync = function (command, args, options) {
+      if (command === process.execPath) {
+        var report = "process.exitCode = 1; console.error(JSON.stringify([process.getuid(), process.getgid(), process.getgroups()]));";
+        args = ["-e", report + args[1]].concat(args.slice(2));
+      }
+      return realRun.call(childProcess, command, args, options);
+    };
+    console.error = function () { logged.push(Array.prototype.join.call(arguments, " ")); };
     var started = Date.now();
-    assert.deepEqual(osUsers.removeFolders([dir], 5000), [dir]);
-    t.diagnostic("removed in " + (Date.now() - started) + " ms");
+    try {
+      assert.deepEqual(osUsers.removeFolders([dir], 5000), [dir]);
+    } finally {
+      real.execFileSync = realRun;
+      console.error = realError;
+    }
+    t.diagnostic("removed in " + (Date.now() - started) + " ms; " + logged.join(" "));
+    var identity = JSON.stringify([OTHER, OTHER, [OTHER]]);
+    assert.deepEqual(logged, ["[os-users] Folder removal as uid " + OTHER + " reported: " + identity]);
     assert.equal(fs.existsSync(dir), false);
   } finally {
     fs.rmSync(parent, { recursive: true, force: true });
