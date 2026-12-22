@@ -2090,6 +2090,58 @@ LOOP_PERSON_ROWS.push(
   } }
 );
 
+// Handoffs between iterations belong to one run.
+var HANDOFF_SETTINGS = JSON.stringify({ loopMode: "simple", settings: { compactHandoff: true } });
+
+function handoffsOfAnEarlierRun() {
+  var dir = require("../lib/loop-handoff").getHandoffDir("loop_rec");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "handoff-1.json"), JSON.stringify({ iteration: 1, decisions: ["- decided before"], written_at: "2000-01-01T00:00:00.000Z" }));
+  return dir;
+}
+
+[
+  { id: "a new run whose first iteration fails gets no handoff of the run before", removes: true },
+  { id: "a new run does not use earlier handoffs that could not be removed", removes: false },
+].forEach(function (row) {
+  LOOP_PERSON_ROWS.push({ id: row.id, drive: function () {
+    return unwatched(async function () {
+      var h = loopCase(null, false, put("LOOP.json", HANDOFF_SETTINGS));
+      var dir = handoffsOfAnEarlierRun();
+      var rm = fs.rmSync;
+      if (!row.removes) fs.rmSync = function (target) { if (target === dir) throw new Error("refused"); return rm.apply(fs, arguments); };
+      try {
+        personSocket(h, PLAIN)({ type: "loop_registry_rerun", id: "loop_rec" });
+      } finally {
+        fs.rmSync = rm;
+      }
+      assert.equal(fs.existsSync(path.join(dir, "handoff-1.json")), !row.removes);
+      var first = h.made[0];
+      first.history.push({ type: "done", code: 1 });
+      first.onQueryComplete(first);
+      await until(function () { return h.started.length === 2; }, "the second iteration", 8000);
+      assert.equal(h.started[1].text, "Do the task.");
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+  } });
+});
+
+LOOP_PERSON_ROWS.push({ id: "a resumed run still gets its own handoff", drive: function () {
+  return unwatched(async function () {
+    var h = loopCase(null, false, put("LOOP.json", HANDOFF_SETTINGS));
+    personSocket(h, PLAIN)({ type: "loop_registry_rerun", id: "loop_rec" });
+    h.made[0].history.push({ type: "delta", text: "- decided in this run" });
+    endTurn(h);
+    await until(function () { return h.started.length === 2; }, "the second iteration");
+    assert.match(h.started[1].text, /decided in this run/, "the iteration after reads the one before");
+    await savedWhen(h.repo, function (s) { return s.iteration === 2; });
+    var next = loopHarness(h.repo, false, true);
+    next.engine.resumeLoop();
+    assert.match(next.started[0].text, /decided in this run/);
+    fs.rmSync(require("../lib/loop-handoff").getHandoffDir("loop_rec"), { recursive: true, force: true });
+  });
+} });
+
 LOOP_PERSON_ROWS.forEach(function (row) {
   test("loop person: " + row.id, function () { return loopWorld(row.drive); });
 });
