@@ -301,6 +301,43 @@ REMOVAL_ROWS.forEach(function (row) {
   });
 });
 
+// Once the context is closing nothing starts, so nothing is saved over what a
+// restart resumes from, or over a removed project's end.
+var CLOSING_ROWS = [
+  {
+    name: "a daemon shutdown between two iterations", slug: "close-between", phase: "executing",
+    close: async function (run) {
+      run.turn.onQueryComplete(run.turn);
+      run.browser.ws.terminate();
+      await run.context.ctx.destroy(RESTART);
+    },
+  },
+  {
+    name: "a loop_start handled after the project was removed", slug: "close-start", phase: "done",
+    close: async function (run) {
+      H.relay.removeProject("close-start");
+      run.browser.send({ type: "loop_start", maxIterations: 3 });
+    },
+  },
+];
+
+CLOSING_ROWS.forEach(function (row) {
+  test("a closing project starts no loop run or turn: " + row.name, async function () {
+    var loop = makeLoop(row.slug, "simple", 3);
+    var run = await runUpTo(loop, row.slug, "simple", 1, "coder");
+    var turnsBefore = run.context.turns.length;
+    await row.close(run);
+    await harness.settle(1300);
+
+    assert.equal(run.context.turns.length, turnsBefore, "no turn starts");
+    var saved = savedState(loop.dir);
+    assert.equal(saved.phase, row.phase);
+    assert.equal(saved.active, row.phase === "executing");
+    assert.equal(saved.iteration, 1);
+    run.browser.ws.terminate();
+  });
+});
+
 test("a scheduled loop that fails to start leaves no schedule behind", async function () {
   var loop = makeLoop("no-start", "simple", 1);
   fs.rmSync(path.join(loop.dir, ".git"), { recursive: true, force: true });
