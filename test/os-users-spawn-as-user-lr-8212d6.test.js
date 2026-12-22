@@ -1606,8 +1606,8 @@ LOOP_PERSON_ROWS.push(
   } }
 );
 
-[["of a number of runs", { recurrenceEnd: { type: "after", count: 1 } }], ["of the runs of a day", { intervalEnd: { type: "after", count: 1 } }]].forEach(function (end) {
-  LOOP_PERSON_ROWS.push({ id: "a refused run is not counted against the end after " + end[0], drive: function () {
+[["a number of runs", { recurrenceEnd: { type: "after", count: 1 } }], ["the runs of a day", { intervalEnd: { type: "after", count: 1 } }]].forEach(function (end) {
+  LOOP_PERSON_ROWS.push({ id: "a refused run is not counted towards " + end[0], drive: function () {
     var h = loopCase(null);
     h.engine.loopRegistry.updateRecord("loop_rec", end[1]);
     refusedByTick(h);
