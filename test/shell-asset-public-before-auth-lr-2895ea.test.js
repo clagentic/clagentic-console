@@ -46,7 +46,6 @@ var test = require("node:test");
 var assert = require("node:assert/strict");
 var fs = require("fs");
 var path = require("path");
-var os = require("os");
 var net = require("net");
 var http = require("http");
 var { spawn } = require("child_process");
@@ -57,6 +56,7 @@ var {
   killAndWait,
   startOnFreePort,
 } = require("./helpers/daemon-readiness");
+var { makeMigratedHome } = require("./helpers/migrated-home");
 
 // ── constants ────────────────────────────────────────────────────────────────
 
@@ -128,6 +128,7 @@ function wsUpgradeRaw(port, urlPath) {
 // ── test ─────────────────────────────────────────────────────────────────────
 
 test("lr-2895ea: unauth GET of the app-shell static assets returns the real asset; document/api/ws stay gated", { timeout: TEST_TIMEOUT_MS }, function (t, done) {
+  var home = null;
   var tmpHome = null;
   var daemonProc = null;
 
@@ -147,11 +148,12 @@ test("lr-2895ea: unauth GET of the app-shell static assets returns the real asse
   // between probe and bind restarts this setup on a fresh port (bounded), so the
   // assertions below never run against a foreign server.
   function startDaemonOn(port) {
-    if (!tmpHome) tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-test-lr-2895ea-"));
+    if (!home) home = makeMigratedHome("clagentic-test-lr-2895ea-");
+    tmpHome = home.home;
     var projectDir = path.join(tmpHome, "shell-asset-project");
     fs.mkdirSync(projectDir, { recursive: true });
 
-    var configFile = path.join(tmpHome, "daemon.json");
+    var configFile = home.configFile;
     fs.writeFileSync(configFile, JSON.stringify({
       port: port,
       host: "127.0.0.1",
@@ -162,8 +164,7 @@ test("lr-2895ea: unauth GET of the app-shell static assets returns the real asse
 
     // Multi-user mode with no admin set up yet — every project route is
     // unauthenticated for the duration of this test.
-    var usersFile = path.join(tmpHome, "console", "users.json");
-    fs.mkdirSync(path.dirname(usersFile), { recursive: true });
+    var usersFile = path.join(home.consoleDir, "users.json");
     fs.writeFileSync(usersFile, JSON.stringify({
       multiUser: true,
       setupCode: "LR2895EA",
@@ -173,10 +174,7 @@ test("lr-2895ea: unauth GET of the app-shell static assets returns the real asse
     }, null, 2), { mode: 0o600 });
 
     daemonProc = spawn(process.execPath, [DAEMON_SCRIPT], {
-      env: Object.assign({}, process.env, {
-        CLAGENTIC_CONSOLE_HOME: tmpHome,
-        CLAGENTIC_CONSOLE_CONFIG: configFile,
-      }),
+      env: home.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
     // This attempt's own log: a killed collided attempt's late output cannot
@@ -191,7 +189,11 @@ test("lr-2895ea: unauth GET of the app-shell static assets returns the real asse
 
     return waitForDaemonListening(daemonProc, attempt.getLog, DAEMON_READY_MS)
       .then(function () { return waitForServer(port, HTTP_READY_MS); })
-      .then(function () { return port; });
+      .then(function () {
+        assert.doesNotMatch(attempt.getLog(), /\[config\] Migrated/);
+        home.assertNoRealHomePath(attempt.getLog());
+        return port;
+      });
   }
 
   startOnFreePort(startDaemonOn, function () { return daemonProc; }, PORT_ATTEMPTS).then(function (port) {

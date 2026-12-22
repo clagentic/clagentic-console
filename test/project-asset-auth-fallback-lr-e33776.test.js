@@ -45,7 +45,6 @@ var test = require("node:test");
 var assert = require("node:assert/strict");
 var fs = require("fs");
 var path = require("path");
-var os = require("os");
 var http = require("http");
 var { spawn } = require("child_process");
 var {
@@ -55,6 +54,7 @@ var {
   killAndWait,
   startOnFreePort,
 } = require("./helpers/daemon-readiness");
+var { makeMigratedHome } = require("./helpers/migrated-home");
 
 // ── constants ────────────────────────────────────────────────────────────────
 
@@ -109,16 +109,16 @@ test("lr-e33776: unauthed project asset/module/API requests never get 200 text/h
     });
   });
 
-  tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-test-lr-e33776-"));
+  var home = makeMigratedHome("clagentic-test-lr-e33776-");
+  tmpHome = home.home;
   var projectDir = path.join(tmpHome, "asset-auth-project");
   fs.mkdirSync(projectDir, { recursive: true });
-  var configFile = path.join(tmpHome, "daemon.json");
+  var configFile = home.configFile;
 
   // Multi-user mode with no admin set up yet — every project route is
   // unauthenticated for the duration of this test (matches the bug's
   // "not authenticated" precondition).
-  var usersFile = path.join(tmpHome, "console", "users.json");
-  fs.mkdirSync(path.dirname(usersFile), { recursive: true });
+  var usersFile = path.join(home.consoleDir, "users.json");
   fs.writeFileSync(usersFile, JSON.stringify({
     multiUser: true,
     setupCode: "LRE33776",
@@ -137,10 +137,7 @@ test("lr-e33776: unauthed project asset/module/API requests never get 200 text/h
     }, null, 2), { mode: 0o600 });
 
     var proc = spawn(process.execPath, [DAEMON_SCRIPT], {
-      env: Object.assign({}, process.env, {
-        CLAGENTIC_CONSOLE_HOME: tmpHome,
-        CLAGENTIC_CONSOLE_CONFIG: configFile,
-      }),
+      env: home.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
     daemonProc = proc;
@@ -155,7 +152,11 @@ test("lr-e33776: unauthed project asset/module/API requests never get 200 text/h
     });
     return waitForDaemonListening(proc, attempt.getLog, DAEMON_READY_MS)
       .then(function () { return waitForServer(port, HTTP_READY_MS); })
-      .then(function () { return port; });
+      .then(function () {
+        assert.doesNotMatch(attempt.getLog(), /\[config\] Migrated/);
+        home.assertNoRealHomePath(attempt.getLog());
+        return port;
+      });
   }
 
   startOnFreePort(startDaemonOn, function () { return daemonProc; }, PORT_ATTEMPTS).then(function (port) {
@@ -259,7 +260,8 @@ test("lr-e33776: unauthed project asset/module/API requests never get 200 text/h
 // Regression for the readiness defect: a foreign HTTP server already on the
 // daemon's port must NOT count as the daemon being ready.
 test("lr-e33776: a foreign server on the daemon port is reported as a port collision, not as readiness", { timeout: TEST_TIMEOUT_MS }, function (t, done) {
-  var tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-test-lr-e33776-collide-"));
+  var home = makeMigratedHome("clagentic-test-lr-e33776-collide-");
+  var tmpHome = home.home;
   var foreign = http.createServer(function (req, res) { res.writeHead(404); res.end("foreign"); });
   var daemonProc = null;
   var log = [];
@@ -276,12 +278,12 @@ test("lr-e33776: a foreign server on the daemon port is reported as a port colli
 
   foreign.listen(0, "127.0.0.1", function () {
     var port = foreign.address().port;
-    var configFile = path.join(tmpHome, "daemon.json");
+    var configFile = home.configFile;
     fs.writeFileSync(configFile, JSON.stringify({
       port: port, host: "127.0.0.1", tls: false, debug: false, projects: [],
     }), { mode: 0o600 });
     daemonProc = spawn(process.execPath, [DAEMON_SCRIPT], {
-      env: Object.assign({}, process.env, { CLAGENTIC_CONSOLE_HOME: tmpHome, CLAGENTIC_CONSOLE_CONFIG: configFile }),
+      env: home.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
     daemonProc.stdout.on("data", function (d) { log.push(d.toString()); });
@@ -293,7 +295,11 @@ test("lr-e33776: a foreign server on the daemon port is reported as a port colli
       },
       function (err) {
         cleanup().then(function () {
-          try { assert.strictEqual(err.portInUse, true, "expected a portInUse rejection; got: " + err.message); done(); }
+          try {
+            assert.strictEqual(err.portInUse, true, "expected a portInUse rejection; got: " + err.message);
+            home.assertNoRealHomePath(log.join(""));
+            done();
+          }
           catch (e) { done(e); }
         });
       }

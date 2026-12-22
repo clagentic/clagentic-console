@@ -50,7 +50,6 @@ var test = require("node:test");
 var assert = require("node:assert/strict");
 var fs = require("fs");
 var path = require("path");
-var os = require("os");
 var net = require("net");
 var crypto = require("crypto");
 var { spawn } = require("child_process");
@@ -62,6 +61,7 @@ var {
   killAndWait,
   startOnFreePort,
 } = require("./helpers/daemon-readiness");
+var { makeMigratedHome } = require("./helpers/migrated-home");
 
 // ── constants ────────────────────────────────────────────────────────────────
 
@@ -129,6 +129,7 @@ function wsUpgradeRaw(port, urlPath, opts) {
 // ── test ─────────────────────────────────────────────────────────────────────
 
 test("lr-4c58ae: a cookie-authed upgrade that also offers a ticket subprotocol echoes it in the 101 (RFC 6455 requires this or the browser fails the connection)", { timeout: TEST_TIMEOUT_MS }, function (t, done) {
+  var home = null;
   var tmpHome = null;
   var daemonProc = null;
   var sessionToken = null;
@@ -149,11 +150,12 @@ test("lr-4c58ae: a cookie-authed upgrade that also offers a ticket subprotocol e
   // between probe and bind restarts this setup on a fresh port (bounded), so the
   // assertions below never run against a foreign server.
   function startDaemonOn(port) {
-    if (!tmpHome) tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-test-lr-4c58ae-"));
+    if (!home) home = makeMigratedHome("clagentic-test-lr-4c58ae-");
+    tmpHome = home.home;
     var projectDir = path.join(tmpHome, PROJECT_SLUG);
     fs.mkdirSync(projectDir, { recursive: true });
 
-    var configFile = path.join(tmpHome, "daemon.json");
+    var configFile = home.configFile;
     fs.writeFileSync(configFile, JSON.stringify({
       port: port,
       host: "127.0.0.1",
@@ -162,8 +164,7 @@ test("lr-4c58ae: a cookie-authed upgrade that also offers a ticket subprotocol e
       projects: [{ path: projectDir, slug: PROJECT_SLUG, addedAt: Date.now(), visibility: "public" }],
     }, null, 2), { mode: 0o600 });
 
-    var consoleDir = path.join(tmpHome, "console");
-    fs.mkdirSync(consoleDir, { recursive: true });
+    var consoleDir = home.consoleDir;
 
     // Pre-create a real user record (shape matches users.js createUser()).
     var userId = crypto.randomUUID();
@@ -200,10 +201,7 @@ test("lr-4c58ae: a cookie-authed upgrade that also offers a ticket subprotocol e
     fs.writeFileSync(authTokensFile, JSON.stringify(tokens, null, 2), { mode: 0o600 });
 
     daemonProc = spawn(process.execPath, [DAEMON_SCRIPT], {
-      env: Object.assign({}, process.env, {
-        CLAGENTIC_CONSOLE_HOME: tmpHome,
-        CLAGENTIC_CONSOLE_CONFIG: configFile,
-      }),
+      env: home.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
     // This attempt's own log: a killed collided attempt's late output cannot
@@ -218,7 +216,11 @@ test("lr-4c58ae: a cookie-authed upgrade that also offers a ticket subprotocol e
 
     return waitForDaemonListening(daemonProc, attempt.getLog, DAEMON_READY_MS)
       .then(function () { return waitForServer(port, HTTP_READY_MS); })
-      .then(function () { return port; });
+      .then(function () {
+        assert.doesNotMatch(attempt.getLog(), /\[config\] Migrated/);
+        home.assertNoRealHomePath(attempt.getLog());
+        return port;
+      });
   }
 
   startOnFreePort(startDaemonOn, function () { return daemonProc; }, PORT_ATTEMPTS).then(function (port) {
