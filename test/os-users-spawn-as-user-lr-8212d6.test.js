@@ -110,6 +110,7 @@ function fakeExecFileSync(cmd, args, options) {
   record(cmd, args, options);
   var failure = W.failOn ? W.failOn(args || []) : null;
   if (failure) throw failure;
+  if (W.onRun) W.onRun(args || [], options || {});
   var asAccount = cmd === process.execPath || isSetpriv(cmd) || (options && options.uid !== undefined);
   return asAccount ? W.output : "";
 }
@@ -144,6 +145,17 @@ function fakeExecFile(cmd, args, options, cb) {
 childProcess.execFileSync = fakeExecFileSync;
 childProcess.spawn = fakeSpawn;
 childProcess.execFile = fakeExecFile;
+
+// Who a path belongs to and who the console is, when a world says so.
+var realLstat = fs.lstatSync;
+fs.lstatSync = function (p) {
+  var st = realLstat.apply(fs, arguments);
+  return W && W.owners && W.owners[p] ? Object.assign(st, W.owners[p]) : st;
+};
+var realGeteuid = process.geteuid;
+process.geteuid = function () {
+  return W && W.euid !== undefined ? W.euid : realGeteuid.apply(process);
+};
 
 var fakePty = {
   spawn: function (file, args, options) {
@@ -1712,4 +1724,245 @@ test("worker access: the shipped worker launches with a grant limited to its clo
   [".env", "test", "bin", "docs", ".git"].forEach(function (outside) {
     assert.equal(workerAccess.accessPlan(script).has(path.join(root, outside)), false, outside + " is not granted");
   });
+});
+
+// --- Removing folders (os-users.js removeFolders) ---------------------------------
+//
+// One table. `owner` is the account the folder reads as belonging to (none: the
+// console's own); `asAccount` is what the recorded account process does, since
+// nothing is started for real here. No row lets the console remove another
+// account's folder recursively.
+
+function treeAt(base) {
+  var dir = path.join(base, "folder");
+  fs.mkdirSync(path.join(dir, "sub"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "sub", "file"), "x");
+  return dir;
+}
+
+function emptyFolder(args) {
+  var dir = args[args.length - 1];
+  fs.readdirSync(dir).forEach(function (n) { fs.rmSync(path.join(dir, n), { recursive: true }); });
+}
+
+// An account process that sleeps, started for real under the options given.
+function sleepPastLimit(args, options) {
+  real.execFileSync(process.execPath, ["-e", "setTimeout(function () {}, 30000)"], { timeout: options.timeout, killSignal: options.killSignal });
+}
+
+// The account's real script under the options given, as the runner, with a
+// folder listing that fails.
+function refusedListing(args, options) {
+  var script = "require('fs').readdirSync = function () { throw new Error('refused here'); };" + args[1];
+  real.execFileSync(process.execPath, ["-e", script].concat(args.slice(2)), Object.assign({}, options, { uid: undefined, gid: undefined }));
+}
+
+// An account that has no entry in the account database.
+var UNLISTED = { name: "52009", uid: 52009, gid: 52009, groups: [], home: "/" };
+
+var REMOVAL_ROWS = [
+  { id: "another account's folder: its process empties it and the empty rest is taken away", owner: PLAIN, euid: 0, asAccount: emptyFolder, starts: 1, gone: true },
+  { id: "a folder whose group is not the account's: its process has the account's primary group", owner: PLAIN, folderGid: 53001, euid: 0, asAccount: emptyFolder, starts: 1, gone: true },
+  { id: "a uid without an account entry: the group of the same number", owner: UNLISTED, folderGid: 53001, euid: 0, asAccount: emptyFolder, starts: 1, gone: true },
+  { id: "the account's process reports an error: the console logs the text", owner: PLAIN, euid: 0, asAccount: refusedListing, starts: 1, gone: false, logs: /^\[os-users\] Folder removal as uid 52002 reported: \[os-users\] Removing .*folder: refused here\n\[os-users\] Left the folder .*folder: / },
+  { id: "the account's process does not end: ended at the caller's limit, logged, left, nothing thrown", owner: PLAIN, euid: 0, limit: 200, asAccount: sleepPastLimit, starts: 1, gone: false, logs: /folder removal as uid 52002 failed: .*ETIMEDOUT[^]*Left the folder .*folder: / },
+  { id: "the console does not run as root: left and named in one line", owner: PLAIN, euid: 1000, starts: 0, gone: false, logs: /^\[os-users\] Left the folder .*folder: it belongs to uid 52002 and the console does not run as root$/ },
+  { id: "the console's own folder: removed by the console itself", starts: 0, gone: true, recursive: 1 },
+  { id: "a missing folder", make: function (base) { return path.join(base, "never-made"); }, starts: 0, gone: true },
+  {
+    id: "a link of that name: only the link goes", owner: PLAIN, euid: 0, starts: 0, gone: true,
+    make: function (base) {
+      var link = path.join(base, "link");
+      fs.symlinkSync(treeAt(base), link);
+      return link;
+    },
+    after: function (base) { assert.equal(fs.readFileSync(path.join(base, "folder", "sub", "file"), "utf8"), "x"); },
+  },
+];
+
+test("removing a folder: who removes it, and what stays", function () {
+  REMOVAL_ROWS.forEach(function (row) {
+    var base = fs.mkdtempSync(path.join(SANDBOX, "removal-"));
+    var dir = (row.make || treeAt)(base);
+    var owners = {};
+    if (row.owner) owners[dir] = { uid: row.owner.uid, gid: row.folderGid || row.owner.gid };
+    var logged = [];
+    var recursive = [];
+    var realError = console.error;
+    var realRm = fs.rmSync;
+    console.error = function () { logged.push(Array.prototype.join.call(arguments, " ")); };
+    fs.rmSync = function (p, options) {
+      // The account's stand-in removes what is inside; the folder is the console's part.
+      if (p === dir && options && options.recursive) recursive.push(p);
+      return realRm.apply(fs, arguments);
+    };
+    W = newWorld({ accounts: [PLAIN], owners: owners, euid: row.euid, onRun: row.asAccount });
+    var gone, calls;
+    try {
+      gone = osUsers.removeFolders([dir], row.limit || 5000);
+      calls = W.calls.slice();
+    } finally {
+      W = null;
+      console.error = realError;
+      fs.rmSync = realRm;
+    }
+    assert.deepEqual(gone, row.gone ? [dir] : [], row.id);
+    assert.equal(fs.existsSync(dir), !row.gone, row.id);
+    assert.equal(calls.length, row.starts, row.id);
+    calls.forEach(function (call) {
+      assert.deepEqual(problems(call, row.owner), [], row.id);
+      assert.equal(call.options.timeout, row.limit || 5000, row.id);
+      assert.equal(call.options.killSignal, "SIGKILL", row.id);
+      // None of the console's own output handles, and a bounded read.
+      assert.deepEqual(call.options.stdio, ["ignore", "ignore", "pipe"], row.id);
+      assert.equal(call.options.maxBuffer, 64 * 1024, row.id);
+    });
+    assert.equal(recursive.length, row.recursive || 0, row.id);
+    if (row.logs) assert.match(logged.join("\n"), row.logs, row.id);
+    else assert.deepEqual(logged, [], row.id);
+    if (row.after) row.after(base);
+  });
+});
+
+// Making the folder of a new project (project-bootstrap.js makeProjectDir), one
+// table. `there` is what already holds the name; `by` is who creates, in
+// os-users mode; a row with `url` clones.
+var TAKEN = /^The folder .*folder already exists\. To use it, add it as a project under 'Existing directory'\.$/;
+var FOLDER_ROWS = [
+  { id: "creating over a folder, os-users off", there: "folder", error: TAKEN },
+  { id: "creating over a folder, as an admin", there: "folder", by: { role: "admin" }, error: TAKEN },
+  { id: "creating over a folder inside the person's own home", there: "folder", by: { role: "user" }, ownHome: true, error: TAKEN },
+  { id: "creating over a folder the person may not add", there: "folder", by: { role: "user" }, error: /^The folder .*folder already exists\. An administrator can add it as a project\.$/ },
+  { id: "creating over a link of that name", there: "link", error: /already exists/ },
+  { id: "cloning over a folder", there: "folder", url: "https://example.invalid/r.git", error: /^Target directory already in use: .*folder$/ },
+  { id: "cloning from a refused address", url: "file:///nowhere", error: /./ },
+  { id: "a new name", error: null },
+  { id: "a new name when cloning", url: "https://example.invalid/r.git", error: null },
+  { id: "a missing parent is not made", parent: "missing", error: /^Failed to create project: ENOENT/ },
+];
+
+test("a new project's folder is made by this call, or the folder that is there is left alone", function () {
+  var bootstrap = require("../lib/project-bootstrap");
+  FOLDER_ROWS.forEach(function (row) {
+    var base = fs.mkdtempSync(path.join(SANDBOX, "make-"));
+    var parent = row.parent ? path.join(base, row.parent) : base;
+    var dir = path.join(parent, "folder");
+    var kept = null;
+    if (row.there === "folder") kept = treeAt(base);
+    if (row.there === "link") {
+      kept = path.join(base, "elsewhere");
+      fs.renameSync(treeAt(base), kept);
+      fs.symlinkSync(kept, dir);
+    }
+    if (kept) fs.chmodSync(kept, 0o755);
+    var before = kept && fs.statSync(kept);
+    var account = Object.assign({}, PLAIN, row.ownHome ? { home: base } : {});
+    W = newWorld({ accounts: [account] });
+    var error, calls;
+    try {
+      error = bootstrap.makeProjectDir({
+        targetDir: dir, cloneUrl: row.url, osUsers: !!row.by,
+        wsUser: row.by ? { role: row.by.role, linuxUser: account.name } : null,
+      });
+      calls = W.calls.slice();
+    } finally {
+      W = null;
+    }
+    if (row.error) assert.match(String(error), row.error, row.id);
+    else assert.equal(error, null, row.id);
+    assert.deepEqual(calls, [], row.id);
+    assert.equal(fs.existsSync(dir), !!kept || !row.error, row.id);
+    if (!kept) return;
+    var after = fs.statSync(kept);
+    assert.deepEqual([after.mode, after.uid, after.gid], [before.mode, before.uid, before.gid], row.id);
+    assert.equal(fs.readFileSync(path.join(kept, "sub", "file"), "utf8"), "x", row.id);
+  });
+});
+
+// The five ways creating or cloning a project fails after its folder was made,
+// with the error each gives (lib/daemon.js).
+var FAILED_PROJECTS = [
+  { id: "git init failed", error: "Failed to create project: init" },
+  { id: "the folder could not be handed over", error: "Failed to prepare project directory: chown" },
+  { id: "the clone was refused before it started", error: "setpriv is not installed" },
+  { id: "the clone failed", error: "fatal: repository not found" },
+  { id: "the clone could not start", error: "Failed to start git clone: spawn" },
+];
+
+test("a failed project's folder is removed, and the error names it only when it stays", function () {
+  var bootstrap = require("../lib/project-bootstrap");
+  FAILED_PROJECTS.forEach(function (row) {
+    var dir = treeAt(fs.mkdtempSync(path.join(SANDBOX, "failed-")));
+    assert.equal(bootstrap.abandonProject(dir, row.error), row.error, row.id);
+    assert.equal(fs.existsSync(dir), false, row.id);
+
+    var kept = treeAt(fs.mkdtempSync(path.join(SANDBOX, "failed-")));
+    var owners = {};
+    owners[kept] = { uid: PLAIN.uid, gid: PLAIN.gid };
+    var realError = console.error;
+    console.error = function () {};
+    W = newWorld({ owners: owners, euid: 1000 });
+    try {
+      assert.equal(bootstrap.abandonProject(kept, row.error), row.error + " The folder " + kept + " could not be removed and is still there.", row.id);
+    } finally {
+      W = null;
+      console.error = realError;
+    }
+    assert.equal(fs.existsSync(kept), true, row.id);
+  });
+
+  // A project's folder gets the longer limit.
+  var dir = treeAt(fs.mkdtempSync(path.join(SANDBOX, "failed-")));
+  var owners = {};
+  owners[dir] = { uid: PLAIN.uid, gid: PLAIN.gid };
+  W = newWorld({ accounts: [PLAIN], owners: owners, euid: 0, onRun: emptyFolder });
+  try {
+    assert.equal(bootstrap.abandonProject(dir, "failed"), "failed");
+    assert.deepEqual(W.calls.map(function (c) { return c.options.timeout; }), [60000]);
+  } finally {
+    W = null;
+  }
+});
+
+test("a folder of a real second account, in a parent only root may change, is gone afterwards", function (t) {
+  if (!rootGate(t)) return;
+  var OTHER = 65534;
+  var parent = fs.mkdtempSync(path.join(os.tmpdir(), "removal-real-"));
+  try {
+    fs.chmodSync(parent, 0o755);
+    var dir = treeAt(parent);
+    // The folder's group is not the account's.
+    [dir, path.join(dir, "sub"), path.join(dir, "sub", "file")].forEach(function (p) { fs.chownSync(p, OTHER, 1); });
+    try {
+      real.execFileSync(process.execPath, ["-e", "require('fs').readdirSync(process.argv[1])", dir], { uid: OTHER, gid: OTHER, cwd: "/", stdio: "pipe" });
+    } catch (e) {
+      t.skip("the host cannot run this node binary as another uid here: " + String(e.message).split("\n")[0]);
+      return;
+    }
+    // The process reports who it is, on the error output the console reads.
+    var realRun = real.execFileSync;
+    var realError = console.error;
+    var logged = [];
+    real.execFileSync = function (command, args, options) {
+      if (command === process.execPath) {
+        var report = "process.exitCode = 1; console.error(JSON.stringify([process.getuid(), process.getgid(), process.getgroups()]));";
+        args = ["-e", report + args[1]].concat(args.slice(2));
+      }
+      return realRun.call(childProcess, command, args, options);
+    };
+    console.error = function () { logged.push(Array.prototype.join.call(arguments, " ")); };
+    var started = Date.now();
+    try {
+      assert.deepEqual(osUsers.removeFolders([dir], 5000), [dir]);
+    } finally {
+      real.execFileSync = realRun;
+      console.error = realError;
+    }
+    t.diagnostic("removed in " + (Date.now() - started) + " ms; " + logged.join(" "));
+    var identity = JSON.stringify([OTHER, OTHER, [OTHER]]);
+    assert.deepEqual(logged, ["[os-users] Folder removal as uid " + OTHER + " reported: " + identity]);
+    assert.equal(fs.existsSync(dir), false);
+  } finally {
+    fs.rmSync(parent, { recursive: true, force: true });
+  }
 });
