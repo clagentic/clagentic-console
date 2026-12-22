@@ -26,7 +26,9 @@ function makeTempHome() {
 // the running process.
 // ---------------------------------------------------------------------------
 
-var { createIPCServer, probeSocket } = require("../lib/ipc");
+var { createIPCServer, probeSocket, sendIPCCommand } = require("../lib/ipc");
+var childProcess = require("child_process");
+var { startBlockedListener } = require("./helpers/blocked-listener");
 
 function startLiveIPCServer(sockPath) {
   return new Promise(function (resolve, reject) {
@@ -178,6 +180,121 @@ test("A: createIPCServer treats a non-answering, non-refused socket as live: ref
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+// A process that is busy while createIPCServer asks about the path. Node runs
+// expired timers before it reads socket results, so the rows move the busy time
+// around the probe: what is at the path, where the busy time comes, what must
+// come of it.
+var BUSY_MS = 2000;
+var ROW_TIMEOUT_MS = 30000;
+
+function holdProcess(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+// Another daemon on the path, started and waited for without one loop turn of
+// this process. It marks a file once it listens, since the socket file alone
+// appears before the listen.
+var OTHER_DAEMON = [
+  "var net = require('net');",
+  "net.createServer(function (c) {",
+  "  c.on('error', function () {});",
+  "  c.on('data', function () { c.write(JSON.stringify({ owner: 'other' }) + '\\n'); });",
+  "}).listen(process.argv[1], function () { require('fs').writeFileSync(process.argv[2], ''); });",
+  "setTimeout(function () { process.exit(0); }, " + 2 * ROW_TIMEOUT_MS + ");",
+].join("\n");
+
+function startOtherDaemonWhileHeld(sockPath) {
+  var listening = sockPath + ".listening";
+  var child = childProcess.spawn(process.execPath, ["-e", OTHER_DAEMON, sockPath, listening], { stdio: "ignore" });
+  var end = Date.now() + ROW_TIMEOUT_MS / 2;
+  while (!fs.existsSync(listening)) {
+    if (Date.now() > end) { child.kill("SIGKILL"); throw new Error("the other daemon did not listen"); }
+    holdProcess(10);
+  }
+  return child;
+}
+
+function fileAt(sockPath) {
+  try {
+    var st = fs.lstatSync(sockPath);
+    return { ino: st.ino, socket: st.isSocket() };
+  } catch (e) {
+    if (e.code !== "ENOENT") throw e;
+    return null;
+  }
+}
+
+var BUSY_ROWS = [
+  { name: "no socket, busy before the loop runs: bound", at: "nothing", busy: "before", outcome: "absent", owner: "own" },
+  { name: "no socket, busy right after the connect: bound", at: "nothing", busy: "after-connect", outcome: "absent", owner: "own" },
+  { name: "socket file nothing listens on: refused, taken over", at: "dead", busy: "before", outcome: "refused", owner: "own" },
+  { name: "daemon that does not answer: start refused, socket left", at: "silent", busy: "before", outcome: "live", owner: null },
+  { name: "answering daemon: start refused, socket left", at: "answering", busy: "before", outcome: "live", owner: "other" },
+  { name: "daemon that binds during the busy time: start refused, socket left", at: "nothing", busy: "other-daemon", outcome: "live", owner: "other" },
+];
+
+BUSY_ROWS.forEach(function (row) {
+  test("A: createIPCServer in a busy process, " + row.name, { timeout: ROW_TIMEOUT_MS }, async function () {
+    if (process.platform === "win32") return;
+    var tmp = makeTempHome();
+    var sockPath = path.join(tmp, "daemon.sock");
+    var ipc = null;
+    var server = null;
+    var silent = null;
+    var other = null;
+    var connect = net.connect;
+    try {
+      if (row.at === "dead") fs.writeFileSync(sockPath, "");
+      if (row.at === "silent") silent = await startBlockedListener(sockPath, 2 * ROW_TIMEOUT_MS);
+      if (row.at === "answering") {
+        server = await startLiveIPCServer(sockPath);
+        server.on("connection", function (c) {
+          c.on("data", function () { c.write(JSON.stringify({ owner: "other" }) + "\n"); });
+        });
+      }
+      var before = fileAt(sockPath);
+
+      var outcome = await new Promise(function (resolve) {
+        function start() {
+          ipc = createIPCServer(sockPath, function () { return { owner: "own" }; },
+            function () { resolve("live"); }, resolve);
+        }
+        if (row.busy === "after-connect") {
+          // From a poll-phase callback the loop reads the answer next, so only
+          // a busy time queued at the connect itself can come in between.
+          net.connect = function () {
+            net.connect = connect;
+            var client = connect.apply(net, arguments);
+            process.nextTick(holdProcess, BUSY_MS);
+            return client;
+          };
+          fs.stat(tmp, start);
+          return;
+        }
+        setImmediate(function () {
+          start();
+          if (row.busy === "before") return holdProcess(BUSY_MS);
+          other = startOtherDaemonWhileHeld(sockPath);
+          before = fileAt(sockPath);
+        });
+      });
+
+      assert.equal(outcome, row.outcome);
+      var after = fileAt(sockPath);
+      if (row.owner === "own") assert.equal(after.socket, true, "this daemon's socket is at the path");
+      else assert.deepEqual(after, before, "the socket file must be the same one");
+      if (row.owner) assert.deepEqual(await sendIPCCommand(sockPath, { cmd: "who" }), { owner: row.owner });
+    } finally {
+      net.connect = connect;
+      if (ipc) ipc.close();
+      if (server) server.close();
+      if (silent) await silent.close();
+      if (other) other.kill("SIGKILL");
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
