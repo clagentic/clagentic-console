@@ -281,6 +281,41 @@ test("stopOwned reports a pid that stays alive past the bound without ever SIGKI
   assert.deepEqual(fake.signals, ["SIGTERM:4242"]);
 });
 
+// The clock and the sleep are faked, so a loaded host is modelled exactly: the
+// first sleep ends `stall` ms later, past the whole limit, with no real wait.
+[
+  { name: "a stalled sleep, still owned", stall: 1000, owned: true, signals: ["SIGTERM:4242", "SIGKILL:4242"], survivors: [4242] },
+  { name: "a stalled sleep, gone one poll after SIGKILL", stall: 1000, owned: true, goesAfterKill: true, signals: ["SIGTERM:4242", "SIGKILL:4242"], survivors: [] },
+  { name: "a stalled sleep, identity check fails", stall: 1000, owned: false, signals: ["SIGTERM:4242"], survivors: [4242] },
+  { name: "no stall", stall: 0, owned: true, signals: ["SIGTERM:4242", "SIGKILL:4242"], survivors: [4242] },
+].forEach(function (row) {
+  test("stopOwned escalation and bound: " + row.name, async function (t) {
+    var limit = 110; // not a multiple of the poll, so an overshoot shows
+    var clock = 0;
+    var stall = row.stall;
+    var killedAt = null;
+    var fake = fakeStop(
+      function () { return row.owned; },
+      function () { return !(row.goesAfterKill && killedAt !== null && clock > killedAt); }
+    );
+    var record = fake.io.signal;
+    fake.io.signal = function (pids, sig) {
+      if (sig === "SIGKILL") killedAt = clock;
+      record(pids, sig);
+    };
+    t.mock.method(Date, "now", function () { return clock; });
+    t.mock.method(global, "setTimeout", function (fn, ms) {
+      clock += stall || ms;
+      stall = 0;
+      setImmediate(fn);
+    });
+    var survivors = await stopOwned("tok", limit, function () {}, fake.io);
+    assert.deepEqual(fake.signals, row.signals);
+    assert.deepEqual(survivors, row.survivors);
+    assert.ok(clock <= row.stall + limit + 25, "bounded: " + clock);
+  });
+});
+
 // --- no /proc ---
 
 test("without /proc the helper still waits for listed children, skips the token scan and says so once", async function () {
