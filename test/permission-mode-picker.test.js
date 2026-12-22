@@ -6,6 +6,7 @@
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
+var fs = require("fs");
 var path = require("path");
 var { pathToFileURL } = require("url");
 var world = require("./prompt-harness-world");
@@ -115,6 +116,24 @@ test("a session's recorded refusal does not disable a mode in the default picker
     delete global.document;
     delete global.lucide;
   }
+});
+
+// The two lists mark a mode disabled in markup only; the look is the stylesheets'.
+test("a disabled mode is styled as disabled and takes no hover rule", function () {
+  [
+    { file: "menus.css", item: ".config-radio-item", off: ":disabled", name: ".config-mode-label" },
+    { file: "server-settings.css", item: ".settings-model-item", off: '[aria-disabled="true"]', name: ".settings-model-name" },
+  ].forEach(function (row) {
+    var css = fs.readFileSync(path.join(__dirname, "..", "lib", "public", "css", row.file), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    var rules = {};
+    css.replace(/([^{}]+)\{([^{}]*)\}/g, function (all, selector, body) { rules[selector.trim()] = body; });
+    var off = row.item + row.off;
+    assert.match(rules[off] || "", /cursor:\s*not-allowed/, row.file + ": cursor");
+    assert.match(rules[off + " " + row.name] || "", /opacity:/, row.file + ": dimmed name");
+    Object.keys(rules).filter(function (s) { return s.indexOf(row.item) === 0 && /:hover/.test(s); }).forEach(function (s) {
+      assert.equal(s, row.item + ":where(:not(" + row.off + ")):hover", row.file + ": hover skips a disabled entry");
+    });
+  });
 });
 
 test("each mode value has one pinned label and hint", async function () {
