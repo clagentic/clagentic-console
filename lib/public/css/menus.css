@@ -563,8 +563,13 @@
   text-align: left;
 }
 
-.config-radio-item:hover { background: rgba(var(--overlay-rgb),0.05); color: var(--text); }
+/* :where() adds no specificity, so .active still wins over hover. */
+.config-radio-item:where(:not(:disabled)):hover { background: rgba(var(--overlay-rgb),0.05); color: var(--text); }
 .config-radio-item.active { color: var(--accent); font-weight: 600; }
+/* A mode that cannot be picked: only its name dims, so the reason stays readable
+   and a current entry keeps its accent. */
+.config-radio-item:disabled { cursor: not-allowed; }
+.config-radio-item:disabled .config-mode-label { opacity: 0.5; }
 
 /* Mode entries carry a one-line hint under the label. The hint wraps and the
    item is capped so the popover never grows past a phone viewport. */

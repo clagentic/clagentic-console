@@ -395,7 +395,7 @@
   transition: background 0.15s, border-color 0.15s;
 }
 
-.settings-model-item:hover {
+.settings-model-item:where(:not([aria-disabled="true"])):hover {
   background: rgba(var(--overlay-rgb), 0.06);
   border-color: var(--border);
 }
@@ -460,6 +460,16 @@
 
 .settings-model-item.active .settings-model-desc {
   color: var(--text-muted);
+}
+
+/* A mode that cannot be picked: only its name dims, so the reason stays readable
+   and a current entry keeps its border and check. */
+.settings-model-item[aria-disabled="true"] {
+  cursor: not-allowed;
+}
+
+.settings-model-item[aria-disabled="true"] .settings-model-name {
+  opacity: 0.5;
 }
 
 /* --- Older models disclosure (lr-e03635) ---
