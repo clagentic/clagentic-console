@@ -118,20 +118,26 @@ function endJudge(session, verdict) {
   session.onQueryComplete(session);
 }
 
+// Adds a schedule for the loop's files, due at once, and returns its record id.
+// The next call of the context's polls fires it.
+async function addSchedule(browser, loop, name, skipIfRunning) {
+  browser.send({
+    type: "schedule_create",
+    data: { name: name, taskId: loop.id, date: "2000-01-01", time: "00:00", maxIterations: loop.maxIterations, skipIfRunning: skipIfRunning },
+  });
+  // The list spans every project, so wait for this record.
+  var listed = await browser.waitFor(function (m) {
+    return m.type === "loop_registry_updated" && m.records.some(function (r) { return r.name === name; });
+  });
+  return listed.records.filter(function (r) { return r.name === name; })[0].id;
+}
+
 // Starts the loop by its schedule and runs it up to the named turn of `stopAt`.
 async function runUpTo(loop, slug, mode, stopAt, turnRole) {
   var first = load(loop.dir, slug);
   var browser = await H.connect(slug);
   assert.equal(browser.ok, true);
-  browser.send({
-    type: "schedule_create",
-    data: { name: loop.name, taskId: loop.id, date: "2000-01-01", time: "00:00", maxIterations: loop.maxIterations },
-  });
-  // The list spans every project, so wait for this loop's own record.
-  var listed = await browser.waitFor(function (m) {
-    return m.type === "loop_registry_updated" && m.records.some(function (r) { return r.name === loop.name; });
-  });
-  var recordId = listed.records.filter(function (r) { return r.name === loop.name; })[0].id;
+  var recordId = await addSchedule(browser, loop, loop.name);
   first.polls.forEach(function (poll) { poll(); });
 
   var seen = 0;
@@ -256,6 +262,63 @@ test("a finished scheduled loop leaves no schedule behind for a later loop to re
   await harness.settle(200);
   assert.deepEqual(next.browser.inbox.filter(function (m) { return m.type === "schedule_run_finished"; }), []);
   next.browser.ws.terminate();
+});
+
+// Removing a project is not a restart: the loop ends, and adding the directory
+// again resumes nothing. `between` removes it after a turn has completed and
+// before the next iteration's delayed start.
+var REMOVAL_ROWS = [
+  { name: "during a coder turn, with a schedule queued", slug: "rm-coder", mode: "judge", turnRole: "coder", queued: true },
+  { name: "during a judge turn", slug: "rm-judge", mode: "judge", turnRole: "judge" },
+  { name: "between two iterations", slug: "rm-between", mode: "simple", turnRole: "coder", between: true },
+];
+
+REMOVAL_ROWS.forEach(function (row) {
+  test("a loop whose project is removed ends as stopped: " + row.name, async function () {
+    var loop = makeLoop(row.slug, row.mode, 3);
+    var run = await runUpTo(loop, row.slug, row.mode, 1, row.turnRole);
+    if (row.queued) {
+      await addSchedule(run.browser, loop, "Queued " + row.slug, false);
+      run.context.polls.forEach(function (poll) { poll(); });
+    }
+    if (row.between) run.turn.onQueryComplete(run.turn);
+    var turnsBefore = run.context.turns.length;
+
+    run.browser.ws.terminate();
+    H.relay.removeProject(row.slug);
+    if (!row.between) run.turn.onQueryComplete(run.turn);
+    await harness.settle(1300);
+
+    assert.equal(run.context.turns.length, turnsBefore, "no turn starts in the removed project");
+    var saved = savedState(loop.dir);
+    assert.equal(saved.phase, "done");
+    assert.equal(saved.active, false);
+
+    var next = await reload(loop, row.slug + "-again");
+    await harness.settle(800);
+    assert.equal(next.context.turns.length, 0, "nothing resumes");
+    next.browser.ws.terminate();
+  });
+});
+
+test("a scheduled loop that fails to start leaves no schedule behind", async function () {
+  var loop = makeLoop("no-start", "simple", 1);
+  fs.rmSync(path.join(loop.dir, ".git"), { recursive: true, force: true });
+  var context = load(loop.dir, "no-start");
+  var browser = await H.connect("no-start");
+  await addSchedule(browser, loop, loop.name);
+  context.polls.forEach(function (poll) { poll(); });
+  await browser.waitFor(function (m) { return m.type === "loop_error"; });
+
+  git(loop.dir, ["init", "-q"]);
+  git(loop.dir, ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "base"]);
+  browser.send({ type: "loop_start", maxIterations: 1 });
+  var turn = await until(function () { return context.turns[0]; }, "the loop started by hand");
+  turn.onQueryComplete(turn);
+  await browser.waitFor(function (m) { return m.type === "loop_finished"; });
+  await harness.settle(200);
+  assert.deepEqual(browser.inbox.filter(function (m) { return m.type === "schedule_run_finished"; }), []);
+  browser.ws.terminate();
 });
 
 var STOPPING_ROWS = [
