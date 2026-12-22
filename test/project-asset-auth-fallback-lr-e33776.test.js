@@ -45,7 +45,6 @@ var test = require("node:test");
 var assert = require("node:assert/strict");
 var fs = require("fs");
 var path = require("path");
-var os = require("os");
 var http = require("http");
 var { spawn } = require("child_process");
 var {
@@ -55,6 +54,7 @@ var {
   killAndWait,
   startOnFreePort,
 } = require("./helpers/daemon-readiness");
+var { makeMigratedHome } = require("./helpers/migrated-home");
 
 // ── constants ────────────────────────────────────────────────────────────────
 
@@ -109,16 +109,16 @@ test("lr-e33776: unauthed project asset/module/API requests never get 200 text/h
     });
   });
 
-  tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-test-lr-e33776-"));
+  var home = makeMigratedHome("clagentic-test-lr-e33776-");
+  tmpHome = home.home;
   var projectDir = path.join(tmpHome, "asset-auth-project");
   fs.mkdirSync(projectDir, { recursive: true });
-  var configFile = path.join(tmpHome, "daemon.json");
+  var configFile = home.configFile;
 
   // Multi-user mode with no admin set up yet — every project route is
   // unauthenticated for the duration of this test (matches the bug's
   // "not authenticated" precondition).
-  var usersFile = path.join(tmpHome, "console", "users.json");
-  fs.mkdirSync(path.dirname(usersFile), { recursive: true });
+  var usersFile = path.join(home.consoleDir, "users.json");
   fs.writeFileSync(usersFile, JSON.stringify({
     multiUser: true,
     setupCode: "LRE33776",
@@ -262,7 +262,8 @@ test("lr-e33776: unauthed project asset/module/API requests never get 200 text/h
 // Regression for the readiness defect: a foreign HTTP server already on the
 // daemon's port must NOT count as the daemon being ready.
 test("lr-e33776: a foreign server on the daemon port is reported as a port collision, not as readiness", { timeout: TEST_TIMEOUT_MS }, function (t, done) {
-  var tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-test-lr-e33776-collide-"));
+  var home = makeMigratedHome("clagentic-test-lr-e33776-collide-");
+  var tmpHome = home.home;
   var foreign = http.createServer(function (req, res) { res.writeHead(404); res.end("foreign"); });
   var daemonProc = null;
   var log = [];
@@ -279,7 +280,7 @@ test("lr-e33776: a foreign server on the daemon port is reported as a port colli
 
   foreign.listen(0, "127.0.0.1", function () {
     var port = foreign.address().port;
-    var configFile = path.join(tmpHome, "daemon.json");
+    var configFile = home.configFile;
     fs.writeFileSync(configFile, JSON.stringify({
       port: port, host: "127.0.0.1", tls: false, debug: false, projects: [],
     }), { mode: 0o600 });

@@ -25,7 +25,6 @@ var test = require("node:test");
 var assert = require("node:assert/strict");
 var fs = require("fs");
 var path = require("path");
-var os = require("os");
 var http = require("http");
 var { spawn } = require("child_process");
 var WebSocket = require("ws");
@@ -37,6 +36,7 @@ var {
   killAndWait,
   startOnFreePort,
 } = require("./helpers/daemon-readiness");
+var { makeMigratedHome } = require("./helpers/migrated-home");
 
 // ── constants ────────────────────────────────────────────────────────────────
 
@@ -101,16 +101,16 @@ test("boot smoke: daemon starts, HTTP 200, WS connects (lr-1a5f)", { timeout: TE
   var SMOKE_USERNAME = "smokeadmin";
 
   // ── 1. Isolated home + minimal config ──────────────────────────────────────
-  tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-smoke-"));
+  var home = makeMigratedHome("clagentic-smoke-");
+  tmpHome = home.home;
   var projectDir = path.join(tmpHome, "smoke-project");
   fs.mkdirSync(projectDir, { recursive: true });
 
-  var configFile = path.join(tmpHome, "daemon.json");
+  var configFile = home.configFile;
 
   // Pre-seed users.json with a known setup code so the smoke test can authenticate.
   // lr-ec2d: single-user mode removed; system always runs in multi-user mode.
-  var usersFile = path.join(tmpHome, "console", "users.json");
-  fs.mkdirSync(path.dirname(usersFile), { recursive: true });
+  var usersFile = path.join(home.consoleDir, "users.json");
   fs.writeFileSync(usersFile, JSON.stringify({
     multiUser: true,
     setupCode: SMOKE_SETUP_CODE,
@@ -283,7 +283,8 @@ test("boot smoke: daemon starts, HTTP 200, WS connects (lr-1a5f)", { timeout: TE
 // Regression for the readiness defect: a foreign HTTP server already on the
 // daemon's port must be reported as a collision, never as the daemon being ready.
 test("boot smoke: a foreign server on the daemon port is a port collision, not readiness", { timeout: TEST_TIMEOUT_MS }, function (t, done) {
-  var tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-smoke-collide-"));
+  var home = makeMigratedHome("clagentic-smoke-collide-");
+  var tmpHome = home.home;
   var foreign = http.createServer(function (req, res) { res.writeHead(404); res.end("foreign"); });
   var daemonProc = null;
   var log = [];
@@ -300,7 +301,7 @@ test("boot smoke: a foreign server on the daemon port is a port collision, not r
 
   foreign.listen(0, "127.0.0.1", function () {
     var port = foreign.address().port;
-    var configFile = path.join(tmpHome, "daemon.json");
+    var configFile = home.configFile;
     fs.writeFileSync(configFile, JSON.stringify({
       port: port, host: "127.0.0.1", tls: false, debug: false, projects: [],
     }), { mode: 0o600 });
