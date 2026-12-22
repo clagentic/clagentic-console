@@ -29,7 +29,7 @@ function fakeBoundary() {
   childProcess.execFileSync = function (cmd, args, options) {
     // Recorded, then run for real as the runner, which made these folders.
     if (cmd === process.execPath && options && options.uid !== undefined) {
-      asAccount.push({ uid: options.uid, gid: options.gid });
+      asAccount.push({ uid: options.uid, gid: options.gid, limit: options.timeout });
       return realExec.call(childProcess, cmd, args, Object.assign({}, options, { uid: undefined, gid: undefined }));
     }
     var name = cmd === "getent" && args[0] === "passwd" ? args[1] : (cmd === "id" ? args[1] : null);
@@ -141,7 +141,8 @@ test("removing a project removes each account's upload folders in one process of
     fs.rmSync = realRm;
     process.geteuid = realEuid;
   }
-  assert.deepEqual(asAccount.sort(function (a, b) { return a.uid - b.uid; }), [ACCOUNTS["acct-owner"], ACCOUNTS["acct-writer"]]);
+  var expected = [ACCOUNTS["acct-owner"], ACCOUNTS["acct-writer"]].map(function (a) { return Object.assign({ limit: 5000 }, a); });
+  assert.deepEqual(asAccount.sort(function (a, b) { return a.uid - b.uid; }), expected);
   assert.deepEqual(recursive, [], "the console removes none of them recursively itself");
   assert.deepEqual(folders.filter(function (p) { return fs.existsSync(p); }), []);
 });
