@@ -191,7 +191,10 @@ test("lr-2895ea: unauth GET of the app-shell static assets returns the real asse
 
     return waitForDaemonListening(daemonProc, attempt.getLog, DAEMON_READY_MS)
       .then(function () { return waitForServer(port, HTTP_READY_MS); })
-      .then(function () { return port; });
+      .then(function () {
+        assert.doesNotMatch(attempt.getLog(), /\[config\] Migrated/);
+        return port;
+      });
   }
 
   startOnFreePort(startDaemonOn, function () { return daemonProc; }, PORT_ATTEMPTS).then(function (port) {

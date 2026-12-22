@@ -154,7 +154,10 @@ test("boot smoke: daemon starts, HTTP 200, WS connects (lr-1a5f)", { timeout: TE
     // ── 3. Check 1 — daemon booted (listen line) and answers HTTP ─────────────
     return waitForDaemonListening(proc, attempt.getLog, DAEMON_READY_MS)
       .then(function () { return waitForServer(port, HTTP_READY_MS); })
-      .then(function () { return port; });
+      .then(function () {
+        assert.doesNotMatch(attempt.getLog(), /\[config\] Migrated/);
+        return port;
+      });
   }
 
   startOnFreePort(startDaemonOn, function () { return daemonProc; }, PORT_ATTEMPTS).then(function (port) {
