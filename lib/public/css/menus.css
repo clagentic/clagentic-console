@@ -852,6 +852,10 @@
 }
 .list-panel:focus { outline: none; }
 
+/* The Home view (--z-nav) covers the column's own layer: while a list panel is
+   open the column sits just above it, still under full screens and dialogs. */
+#info-panels:has(> .list-panel:not(.hidden)) { z-index: calc(var(--z-nav) + 1); }
+
 .list-panel-body {
   flex: 1;
   overflow-y: auto;

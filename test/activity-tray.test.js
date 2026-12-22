@@ -497,6 +497,52 @@ ROWS.push({ name: "the store's selectors: sections and count read the same list"
     assert.equal(p.feed.needsCount(list), 1);
   } });
 
+// The Home view as the page wires it, over the DOM of the current page.
+async function homeView() {
+  var hub = global.document.createElement("div");
+  hub.id = "home-hub";
+  hub.className = "hidden";
+  global.document.body.appendChild(hub);
+  global.history = { pushState: function () {}, replaceState: function () {} };
+  global.document.querySelector = function () { return null; };
+  var home = await import(dom.moduleUrl("app-home-hub.js"));
+  home.initHomeHub();
+  return home;
+}
+
+ROWS.push({ name: "AC15: with the Home view open, a panel is seen over it, the view stays open, and closing the panel leaves it",
+  run: async function (p, t) {
+    await p.initPhoneNav();
+    var home = await homeView();
+    home.showHomeHub();
+    var lifted = "#info-panels:has(> .list-panel:not(.hidden))";
+    // What the selector of the lifting rule matches.
+    var holdsOpenPanel = function () {
+      return p.host._children.some(function (c) { return c.classList.contains("list-panel") && !c.classList.contains("hidden"); });
+    };
+    assert.equal(cssRules.valueAt(STYLES, "#home-hub", "z-index", 1280), "var(--z-nav)");
+    for (var width of [1280, 390]) {
+      global.window.innerWidth = width;
+      for (var row of [["Activity", p.activityBtn, p.trayPanel], ["Diagnostics", p.diagBtn, p.diagPanel]]) {
+        if (width === 390) {
+          p.moreBtn.click();
+          p.moreRow(row[0]).click();
+          t.mock.timers.tick(300);
+        } else {
+          row[1].click();
+        }
+        var at = row[0] + " at " + width;
+        assert.equal(p.isOpen(row[2]), true, at);
+        assert.equal(holdsOpenPanel(), true, at);
+        assert.equal(cssRules.valueAt(STYLES, lifted, "z-index", width), "calc(var(--z-nav) + 1)", at + ": the column is above the Home view");
+        assert.equal(home.isHomeHubVisible(), true, at + ": the Home view stays open");
+        p.escape();
+        assert.equal(holdsOpenPanel(), false, at + ": the column is back in its layer");
+        assert.equal(home.isHomeHubVisible(), true, at + ": and the Home view is as it was");
+      }
+    }
+  } });
+
 // The three buttons with a count: how each gets one, and the name it then says.
 var COUNTED = [
   { button: "activityBtn", tone: "error", plain: "Activity",
@@ -571,24 +617,11 @@ ROWS.push({ name: "AC11: a More row closes More and opens its panel as the sheet
   run: async function (p, t) {
     global.window.innerWidth = 390;
     await p.initPhoneNav();
-    // The Home view covers the chat page, where the panels are.
-    var hub = global.document.createElement("div");
-    hub.id = "home-hub";
-    hub.className = "hidden";
-    global.document.body.appendChild(hub);
-    global.history = { pushState: function () {}, replaceState: function () {} };
-    global.document.querySelector = function () { return null; };
-    var home = await import(dom.moduleUrl("app-home-hub.js"));
-    home.initHomeHub();
+    var home = await homeView();
+    home.showHomeHub();
     var rows = [["Activity", p.trayPanel], ["Diagnostics", p.diagPanel]];
     for (var i = 0; i < rows.length; i++) {
       var panel = rows[i][1];
-      home.showHomeHub();
-      p.moreBtn.click();
-      p.moreRow(rows[i][0]).click();
-      t.mock.timers.tick(300);
-      assert.equal(home.isHomeHubVisible(), false, "the Home view went before " + rows[i][0] + " opened");
-      p.escape();
       for (var close of ["control", "escape"]) {
         p.moreBtn.click();
         assert.ok(p.moreRow(rows[i][0]), "More has a row for " + rows[i][0]);
@@ -597,6 +630,7 @@ ROWS.push({ name: "AC11: a More row closes More and opens its panel as the sheet
         assert.equal(p.sheet.classList.contains("hidden"), true, "More closed");
         assert.equal(p.isOpen(panel), true, rows[i][0] + " is open");
         assert.equal(panel.getAttribute("data-presentation"), "sheet");
+        assert.equal(home.isHomeHubVisible(), true, "the Home view stays open under the sheet");
         p.focused.length = 0;
         if (close === "escape") p.escape(); else panel.querySelector(".overlay-close").click();
         assert.equal(p.isOpen(panel), false);
