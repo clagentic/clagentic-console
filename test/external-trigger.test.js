@@ -338,30 +338,60 @@ ID_ROWS.forEach(function (row) {
 });
 
 // A field whose value cannot be turned into a string must not end the scan:
-// the file behind it is still handled.
+// the file behind it is still handled. Nor may a value from a file break or
+// flood a log line. `raw` replaces the field with JSON text too deep to build
+// with JSON.stringify; `says` is what exactly one log line reads.
 var UNPRINTABLE = { toString: 1, valueOf: 1 };
+var LONG_PAST = "2000-01-01T00:00:00Z";
+var BREAKS = "\r\n\u001b\u0085\u2028\u2029";
+function nested(depth) { return "[".repeat(depth) + "]".repeat(depth); }
 var UNPRINTABLE_ROWS = [
-  { name: "id, past its time limit", fields: { id: UNPRINTABLE, createdAt: "2000-01-01T00:00:00Z" }, expired: true },
-  { name: "version", fields: { version: UNPRINTABLE }, expired: false },
+  { name: "unprintable id, past its time limit", fields: { id: UNPRINTABLE, createdAt: LONG_PAST }, expired: true, says: "a-bad.json" },
+  { name: "unprintable version", fields: { version: UNPRINTABLE }, says: "a-bad.json: unsupported version: [object]" },
+  { name: "version nested 5,000 deep", fields: {}, raw: { version: nested(5000) }, says: "a-bad.json: unsupported version: [array]" },
+  { name: "version nested 50,000 deep, past its time limit", fields: { createdAt: LONG_PAST }, raw: { version: nested(50000) }, expired: true, says: "a-bad.json" },
+  { name: "project lookup that throws", fields: { projectSlug: "throws" }, says: "Failed to handle a-bad.json: lookup failed" },
+  { name: "number for a version", fields: { version: 99 }, says: "Invalid trigger a-bad.json: unsupported version: 99" },
+  { name: "string for a version", fields: { version: "1" }, says: "Invalid trigger a-bad.json: unsupported version: \"1\"" },
+  { name: "unknown project", fields: { id: "plain-id", projectSlug: "nope" }, says: "[external-trigger] Unknown projectSlug 'nope' in trigger plain-id \u2014 held until the project exists or the trigger expires" },
+  { name: "long version with line breaks", fields: { version: BREAKS + "v".repeat(5000) }, says: "unsupported version:" },
+  { name: "id and projectSlug with line breaks", fields: { id: "forged" + BREAKS + "i".repeat(200), projectSlug: BREAKS + "s".repeat(5000) }, says: "Unknown projectSlug '\\u000d\\u000a\\u001b\\u0085\\u2028\\u2029sss" },
+  { name: "file name with a line break", file: "a\nbad.json", fields: { version: 99 }, says: "Invalid trigger a\\u000abad.json" },
 ];
 
 UNPRINTABLE_ROWS.forEach(function (row) {
-  test("a trigger with an unprintable " + row.name + " does not stop the scan", function () {
+  test("a trigger with: " + row.name + " does not stop the scan or break a log line", function (t) {
     var tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-trigger-test-"));
-    fs.writeFileSync(path.join(tmpDir, "a-bad.json"), JSON.stringify(makeTrigger(row.fields)));
+    var file = row.file || "a-bad.json";
+    var raw = row.raw || {};
+    var text = JSON.stringify(makeTrigger(Object.assign({}, row.fields, raw)));
+    Object.keys(raw).forEach(function (key) { text = text.replace(JSON.stringify(raw[key]), raw[key]); });
+    fs.writeFileSync(path.join(tmpDir, file), text);
     fs.writeFileSync(path.join(tmpDir, "b-good.json"), JSON.stringify(makeTrigger({ id: "behind-it" })));
 
+    var lines = [];
+    ["log", "warn", "error"].forEach(function (method) {
+      t.mock.method(console, method, function () { lines.push(Array.prototype.join.call(arguments, " ")); });
+    });
     var spawnLog = [];
     var et = attachExternalTrigger({
       triggersDir: tmpDir,
-      getProject: function () { return makeFakeProject(spawnLog); },
+      getProject: function (slug) {
+        if (slug === "throws") throw new Error("lookup failed");
+        return slug === "test-project" ? makeFakeProject(spawnLog) : null;
+      },
     });
     et.startWatcher();
     et.stopWatcher();
 
     assert.strictEqual(spawnLog.length, 1);
-    assert.strictEqual(fs.existsSync(path.join(tmpDir, "expired", "a-bad.json")), row.expired);
-    assert.strictEqual(fs.existsSync(path.join(tmpDir, "a-bad.json")), !row.expired);
+    assert.strictEqual(fs.existsSync(path.join(tmpDir, "expired", file)), !!row.expired);
+    assert.strictEqual(fs.existsSync(path.join(tmpDir, file)), !row.expired);
+    assert.strictEqual(lines.filter(function (l) { return l.indexOf(row.says) !== -1; }).length, 1);
+    lines.forEach(function (l) {
+      assert.ok(!/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(l), JSON.stringify(l.slice(0, 200)));
+      assert.ok(l.length <= 1200, "line of " + l.length + " characters");
+    });
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 });
