@@ -296,6 +296,44 @@ LATE_PROJECT_ROWS.forEach(function (row) {
   });
 });
 
+// The id comes from the file: it keys the watcher's bookkeeping and names the
+// archived file.
+var ID_ROWS = [
+  { id: "constructor", accepted: true },
+  { id: "__proto__", accepted: true },
+  { id: "2026-01-01T00:00:00Z my trigger.v2..final", accepted: true },
+  { id: "../escaped", accepted: false },
+  { id: "a/b", accepted: false },
+  { id: ".", accepted: false },
+  { id: "..", accepted: false },
+  { id: "nul\u0000byte", accepted: false },
+];
+
+ID_ROWS.forEach(function (row) {
+  test("trigger id " + JSON.stringify(row.id) + (row.accepted ? " is delivered" : " is refused"), function () {
+    var root = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-trigger-test-"));
+    var tmpDir = path.join(root, "triggers");
+    fs.mkdirSync(tmpDir);
+    var filePath = path.join(tmpDir, "t.json");
+    fs.writeFileSync(filePath, JSON.stringify(makeTrigger({ id: row.id })));
+
+    var spawnLog = [];
+    var et = attachExternalTrigger({
+      triggersDir: tmpDir,
+      getProject: function () { return makeFakeProject(spawnLog); },
+    });
+    et.startWatcher();
+    et.stopWatcher();
+
+    assert.strictEqual(spawnLog.length, row.accepted ? 1 : 0);
+    assert.strictEqual(fs.existsSync(filePath), !row.accepted);
+    // Nothing is written beside processed/ or above the triggers dir.
+    assert.deepStrictEqual(fs.readdirSync(root), ["triggers"]);
+    assert.deepStrictEqual(fs.readdirSync(tmpDir).sort(), row.accepted ? ["expired", "processed"] : ["expired", "processed", "t.json"]);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+});
+
 // ============================================================
 // 3. De-duplication
 // ============================================================
