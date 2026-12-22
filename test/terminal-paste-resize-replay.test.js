@@ -4,15 +4,17 @@
 // duplicates output nor sends xterm's query replies into the shell, and the
 // touch toolbar keeps copy and paste.
 //
-// The browser side runs terminal.js over a fake xterm that reproduces the
-// xterm behaviours the fix relies on: paste() turns CRLF/LF into CR and wraps
-// the text in bracketed-paste markers when the program asked for them, and a
-// query in the written output (OSC 11) is answered through onData while the
-// chunk is parsed, before the write callback runs.
+// The browser side runs terminal.js over a fake xterm. Its paste() is the real
+// @xterm/xterm's, so line endings and the bracketed-paste markers are xterm's
+// own: it needs no DOM but the one textarea paste() clears. The rest of the
+// fake reproduces what the fix relies on: a query in the written output
+// (OSC 11) is answered through onData while the chunk is parsed, before the
+// write callback runs.
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
 var crypto = require("crypto");
+var RealXterm = require("@xterm/xterm").Terminal;
 var fakeDom = require("./fake-dom-prompt-cards");
 
 function mod(name, query) { return import(fakeDom.moduleUrl(name) + (query || "")); }
@@ -55,7 +57,11 @@ async function harness(opts) {
     this.onData = function (h) { dataHandler = h; };
     this.attachCustomKeyEventHandler = function (h) { keyHandlerRegistrations += 1; self.keyHandler = h; };
     this.emit = function (data) { if (dataHandler) dataHandler(data); };
-    this.paste = function (text) { self.emit(text.replace(/\r?\n/g, "\r")); };
+    this.realXterm = new RealXterm({ allowProposedApi: true });
+    this.realXterm.onData(function (data) { self.emit(data); });
+    // paste() ends by clearing the textarea xterm creates in open(); nothing else it touches needs a DOM.
+    this.realXterm._core.textarea = { value: "" };
+    this.paste = function (text) { self.realXterm.paste(text); };
     this.reset = function () { self.resets += 1; self.text = ""; };
     this.write = function (data, cb) {
       self.text += data;
@@ -127,6 +133,31 @@ PASTE_PATHS.forEach(function (row) {
       assert.equal(wire[0], "#");
       assert.equal(sha(wire), sha(WIRE_PAYLOAD));
       h.inputs().forEach(function (m) { assert.ok(m.data.indexOf("\r\n") === -1, "term_input carried CRLF"); });
+    });
+  });
+});
+
+function writeAndWait(term, data) {
+  return new Promise(function (resolve) { term.write(data, resolve); });
+}
+
+// A program turns bracketed paste mode on with CSI ?2004h and off with CSI ?2004l;
+// xterm wraps a paste in ESC[200~ ... ESC[201~ only while it is on.
+var BRACKETED_MODES = [
+  ["mode never set", [], false],
+  ["mode on (CSI ?2004h)", ["\x1b[?2004h"], true],
+  ["mode on then off (CSI ?2004l)", ["\x1b[?2004h", "\x1b[?2004l"], false],
+];
+
+PASTE_PATHS.forEach(function (row) {
+  BRACKETED_MODES.forEach(function (mode) {
+    test("paste via " + row[0] + ", " + mode[0] + ": markers " + (mode[2] ? "wrap" : "do not wrap") + " the one-CR-per-line payload", async function () {
+      var h = await harness();
+      // The program's own output reaches the page's xterm, which reports the mode it holds.
+      for (var i = 0; i < mode[1].length; i++) await writeAndWait(h.xterm.realXterm, mode[1][i]);
+      assert.equal(h.xterm.realXterm.modes.bracketedPasteMode, mode[2]);
+      await row[1](h, CRLF_PAYLOAD);
+      assert.equal(h.wire(), mode[2] ? "\x1b[200~" + WIRE_PAYLOAD + "\x1b[201~" : WIRE_PAYLOAD);
     });
   });
 });
