@@ -74,42 +74,44 @@ test("CONFIG_DIR is the console subdir, not the brand root", function () {
   );
 });
 
-test("console migration sentinel is a marker file, not sessions/ directory", function () {
-  // The sentinel must be console/.migrated — not console/sessions/.
-  // sessions/ can be created by partial earlier migrations, which caused it to
-  // fire too early and orphan sessions written after the partial migration ran.
+test("loading config copies an unmarked home's root into console/ once, even when console/sessions/ exists", function () {
   var fs = require("fs");
-  var os = require("os");
+  var spawnSync = require("child_process").spawnSync;
+  var home = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-sentinel-test-"));
+  function at() { return path.join.apply(path, [home].concat(Array.from(arguments))); }
+  function read() { return fs.readFileSync(at.apply(null, arguments), "utf8"); }
 
-  // Set up a fake CLAGENTIC_HOME with a sessions/ dir already present
-  // (simulating a partially-migrated install from lr-5dca/lr-eb5a).
-  var fakeHome = fs.mkdtempSync(require("path").join(os.tmpdir(), "clagentic-sentinel-test-"));
-  var fakeConsole = require("path").join(fakeHome, "console");
-  var fakeSessions = require("path").join(fakeConsole, "sessions");
-  fs.mkdirSync(fakeSessions, { recursive: true });
+  // The migration runs at require time, so each load needs a process of its own.
+  var env = Object.assign({}, process.env, { CLAGENTIC_CONSOLE_HOME: home, HOME: home, USERPROFILE: home });
+  delete env.SUDO_USER;
+  function load() {
+    var res = spawnSync(process.execPath, ["-e", "require(process.argv[1])", require.resolve("../lib/config")], { encoding: "utf8", env: env });
+    assert.equal(res.status, 0, res.stderr);
+  }
 
-  // Write a session file that would be "orphaned" in the old root
-  var oldSessions = require("path").join(fakeHome, "sessions", "-workspace-foo");
-  fs.mkdirSync(oldSessions, { recursive: true });
-  fs.writeFileSync(require("path").join(oldSessions, "abc123.jsonl"), "{}");
+  try {
+    fs.mkdirSync(at("console", "sessions"), { recursive: true });
+    fs.mkdirSync(at("folder"));
+    fs.writeFileSync(at("folder", "inner.txt"), "inner");
+    fs.writeFileSync(at("root.json"), "root");
+    fs.writeFileSync(at("both.json"), "from the root");
+    fs.writeFileSync(at("console", "both.json"), "from console");
 
-  // The marker file must NOT exist yet (simulating pre-1.5.x install)
-  var marker = require("path").join(fakeConsole, ".migrated");
-  assert.ok(!fs.existsSync(marker), "marker should not exist before migration runs");
+    load();
+    assert.equal(read("console", "root.json"), "root");
+    assert.equal(read("console", "folder", "inner.txt"), "inner");
+    assert.equal(read("console", "both.json"), "from console");
+    assert.equal(read("root.json"), "root");
+    assert.equal(read("folder", "inner.txt"), "inner");
+    assert.equal(read("both.json"), "from the root");
+    assert.ok(fs.existsSync(at("console", ".migrated")), "the marker should exist");
 
-  // Re-run only the migration block logic inline (config.js runs at require time
-  // with a fixed CLAGENTIC_HOME, so we test the logic directly here).
-  // Key assertion: sessions/ presence alone must NOT be the gate.
-  var sentinelIsMarker = !fs.existsSync(marker); // would re-run because marker absent
-  assert.ok(sentinelIsMarker, "migration should re-run when .migrated absent even if console/sessions/ exists");
-
-  // Simulate migration completion writing the marker
-  fs.writeFileSync(marker, "");
-  var sentinelAfter = fs.existsSync(marker);
-  assert.ok(sentinelAfter, "marker should exist after migration completes");
-
-  // Cleanup
-  fs.rmSync(fakeHome, { recursive: true, force: true });
+    fs.writeFileSync(at("later.json"), "later");
+    load();
+    assert.ok(!fs.existsSync(at("console", "later.json")), "a marked home must not be copied again");
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 });
 
 // --- daemon liveness: the socket answering is the proof, not a visible pid ---
