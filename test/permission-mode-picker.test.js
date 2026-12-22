@@ -65,10 +65,12 @@ test("a mode is disabled with the vendor's reason when the model reports it unav
 
 // A recorded refusal belongs to one session. The Settings default pickers go
 // through renderModeList: whatever a caller hands it about a session's refusals,
-// every mode stays selectable as a saved default.
+// every mode stays selectable as a saved default. Only the default model's own
+// signal disables one there.
 test("a session's recorded refusal does not disable a mode in the default picker", async function () {
   function el() {
     var e = { children: [], className: "", textContent: "", attrs: {}, listeners: {}, classList: { add: function () {}, remove: function () {} } };
+    Object.defineProperty(e, "innerHTML", { set: function () { e.children = []; } });
     e.appendChild = function (c) { e.children.push(c); return c; };
     e.setAttribute = function (k, v) { e.attrs[k] = v; };
     e.addEventListener = function (evt, fn) { e.listeners[evt] = fn; };
@@ -80,20 +82,35 @@ test("a session's recorded refusal does not disable a mode in the default picker
   global.lucide = { createIcons: function () {} };
   try {
     var defaults = await import(pathToFileURL(path.join(__dirname, "..", "lib", "public", "modules", "settings-defaults.js")).href);
-    var sent = [];
-    defaults.renderModeList("ss", {
-      capabilities: claudeCapabilities(),
-      currentMode: "default",
-      unavailableModes: { auto: REFUSAL },
-      sendMsg: function (type, data) { sent.push(data.mode); },
-      modeMsgType: "set_server_default_mode",
+    var ALL = ["default", "plan", "acceptEdits", "dontAsk", "auto"];
+    var models = [{ value: "no-auto", supportsAutoMode: false }, { value: "has-auto", supportsAutoMode: true }];
+    // Rows draw into the same list in turn, as a picker does after a model is picked.
+    [
+      { name: "no model list" },
+      { name: "a default model without Auto", models: models, model: "no-auto", autoOff: true },
+      { name: "then one with it", models: models, model: "has-auto" },
+      { name: "no model chosen", models: models, model: "" },
+      { name: "a model the list does not have", models: models, model: "other-agent-model" },
+    ].forEach(function (row) {
+      var sent = [];
+      defaults.renderModeList("ss", {
+        capabilities: claudeCapabilities(),
+        models: row.models,
+        currentModel: row.model,
+        currentMode: "default",
+        unavailableModes: { auto: REFUSAL },
+        sendMsg: function (type, data) { sent.push(data.mode); },
+        modeMsgType: "set_server_default_mode",
+      });
+      assert.equal(list.children.length, 5, row.name);
+      list.children.forEach(function (item, i) {
+        var off = !!row.autoOff && ALL[i] === "auto";
+        assert.equal(item.attrs["aria-disabled"], off ? "true" : undefined, row.name + ": " + ALL[i]);
+        assert.equal(item.title, off ? "The selected model does not support Auto mode." : undefined, row.name + ": " + ALL[i]);
+        item.listeners.click();
+      });
+      assert.deepEqual(sent, row.autoOff ? ALL.slice(0, 4) : ALL, row.name);
     });
-    assert.equal(list.children.length, 5);
-    list.children.forEach(function (item) {
-      assert.equal(item.attrs["aria-disabled"], undefined);
-      item.listeners.click();
-    });
-    assert.deepEqual(sent, ["default", "plan", "acceptEdits", "dontAsk", "auto"]);
   } finally {
     delete global.document;
     delete global.lucide;
