@@ -14,16 +14,6 @@ var { sendIPCCommand } = require("../lib/ipc");
 
 function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
-async function waitUntil(predicate, ms, what) {
-  var end = Date.now() + ms;
-  while (Date.now() < end) {
-    var v = await predicate();
-    if (v) return v;
-    await sleep(100);
-  }
-  throw new Error("timed out waiting for " + what);
-}
-
 async function livePid(d) {
   try {
     var r = await sendIPCCommand(d.sock, { cmd: "get_status" });
@@ -90,7 +80,7 @@ test("an unsupervised web-UI restart still brings the daemon back by itself", { 
     await d.waitForJournal(/Spawned new daemon/);
     var successor = d.successorPid();
     assert.ok(successor, "the replacement's pid is recorded");
-    var answering = await waitUntil(function () { return livePid(d); }, 30000, "the self-spawned daemon");
+    var answering = await d.waitForSuccessor();
     assert.equal(answering, successor);
   } finally {
     await d.cleanup();

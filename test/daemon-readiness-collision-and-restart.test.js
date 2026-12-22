@@ -26,7 +26,10 @@ var {
   captureLog,
   startOnFreePort,
 } = require("./helpers/daemon-readiness");
-var { bootDaemon, pidAlive } = require("./fixtures/daemon-harness");
+var { describeProcess } = require("./helpers/describe-process");
+var { bootDaemon, pidAlive, waitForExit } = require("./fixtures/daemon-harness");
+var { makeInstall } = require("./fixtures/install-fixture");
+var { sendIPCCommand } = require("../lib/ipc");
 
 function listenForeign() {
   return new Promise(function (resolve) {
@@ -114,7 +117,18 @@ test("a timeout says the daemon never bound; an exit says it exited; both carry 
       waitForDaemonListening(silent.proc, silent.getLog, 500),
       function (err) {
         assert.match(err.message, /never bound/);
+        assert.match(err.message, /within 500 ms/);
         assert.match(err.message, /booting/);
+        assert.match(err.message, new RegExp("pid " + silent.proc.pid + ": alive"));
+        if (fs.existsSync("/proc/self/stat")) {
+          assert.match(err.message, /state: \S/);
+          assert.match(err.message, /processor time: user \d+, system \d+ clock ticks/);
+          assert.match(err.message, /loadavg: [\d.]+ [\d.]+ [\d.]+/);
+        }
+        ["cpu", "io", "memory"].forEach(function (kind) {
+          assert.match(err.message, new RegExp("pressure/" + kind + ": (some |not available)"));
+        });
+        assert.match(err.message, /longest gap between two polls: \d+ ms/);
         return true;
       }
     );
@@ -131,6 +145,51 @@ test("a timeout says the daemon never bound; an exit says it exited; both carry 
       return true;
     }
   );
+});
+
+test("a listen line still in the pipe when the time is up is shown, and the wait still fails", async function () {
+  var tmp = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-late-line-"));
+  var written = path.join(tmp, "written");
+  var proc = spawn(process.execPath, ["-e",
+    "process.stdin.once('data', function () { var fs = require('fs'); fs.writeSync(1, '[daemon] Listening on late\\n'); fs.writeFileSync(" +
+    JSON.stringify(written) + ", ''); }); setInterval(function () {}, 1000);"], { stdio: ["pipe", "pipe", "pipe"] });
+  var cap = captureLog(proc);
+  try {
+    var waiting = waitForDaemonListening(proc, cap.getLog, 100);
+    proc.stdin.write("go\n");
+    // Hold this process past the limit, until the line is in the pipe unread.
+    var pause = new Int32Array(new SharedArrayBuffer(4));
+    var called = Date.now();
+    while ((!fs.existsSync(written) || Date.now() - called < 300) && Date.now() - called < 20000) {
+      Atomics.wait(pause, 0, 0, 20);
+    }
+    await assert.rejects(waiting, function (err) {
+      assert.match(err.message, /never bound/);
+      assert.match(err.message, /Listening on late/);
+      assert.ok(Number(/longest gap between two polls: (\d+) ms/.exec(err.message)[1]) >= 200, err.message);
+      return true;
+    });
+  } finally {
+    await killAndWait(proc);
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("a host without /proc, or without /proc/pressure, is described by naming what is not available", function () {
+  var procRoot = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-proc-"));
+  try {
+    var none = describeProcess(process.pid, { procRoot: procRoot });
+    assert.match(none, new RegExp("pid " + process.pid + ": alive"));
+    ["state", "processor time", "wait point \\(wchan\\)", "read/write counts", "loadavg", "pressure/cpu", "pressure/io", "pressure/memory"].forEach(function (name) {
+      assert.match(none, new RegExp(name + ": not available \\(ENOENT\\)"));
+    });
+    fs.writeFileSync(path.join(procRoot, "loadavg"), "1.00 2.00 3.00 1/2 3\n");
+    var noPressure = describeProcess(process.pid, { procRoot: procRoot });
+    assert.match(noPressure, /loadavg: 1\.00 2\.00 3\.00/);
+    assert.match(noPressure, /pressure\/io: not available/);
+  } finally {
+    fs.rmSync(procRoot, { recursive: true, force: true });
+  }
 });
 
 test("startWhen starts the bound at the condition, not at the call", async function () {
@@ -294,4 +353,50 @@ test("fixture: a respawn that rejects leaves no child it spawned", { timeout: 60
     await d.cleanup();
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+// The replacement an unsupervised daemon starts itself, replaced on disk after
+// the old daemon loaded its own code: one that never answers, one that ends.
+[
+  { behavior: "stays silent", after: "setInterval(function () {}, 1000);\n", ended: false },
+  { behavior: "has ended", after: "", ended: true },
+].forEach(function (row) {
+  test("fixture: the wait for a self-spawned replacement that " + row.behavior + " says how far it got", { timeout: 90000 }, async function () {
+    var inst = makeInstall("a".repeat(40));
+    var d = null;
+    var successor = null;
+    try {
+      d = await bootDaemon({ script: inst.daemonScript });
+      fs.writeFileSync(inst.daemonScript, "console.log('replacement got this far');\n" + row.after);
+      d.expectSelfSpawn();
+      assert.equal((await sendIPCCommand(d.sock, { cmd: "restart" })).ok, true);
+      await waitForExit(d.proc, 20000);
+      successor = d.successorPid();
+      var logFile = path.join(d.consoleDir, "daemon.log");
+      // The short limit below must not expire before the replacement has got where the row needs it.
+      var deadline = Date.now() + 30000;
+      while (Date.now() < deadline && !(fs.existsSync(logFile) && /got this far/.test(fs.readFileSync(logFile, "utf8")) &&
+        (!row.ended || !pidAlive(successor)))) {
+        await new Promise(function (r) { setTimeout(r, 50); });
+      }
+      await assert.rejects(d.waitForSuccessor(1000), function (err) {
+        assert.match(err.message, /self-spawned daemon/);
+        assert.match(err.message, /last answer from the socket: \{"ok":false,"error":"[^"]+/);
+        assert.match(err.message, new RegExp("recorded pid: " + successor + "\n"));
+        assert.match(err.message, new RegExp("pid " + successor + ": " + (row.ended ? "not alive" : "alive")));
+        assert.match(err.message, /loadavg: /);
+        assert.match(err.message, /replacement got this far/);
+        if (!row.ended && fs.existsSync("/proc/self/stat")) assert.match(err.message, /state: [RSD]\n/);
+        return true;
+      });
+      var home = d.home;
+      await d.cleanup();
+      d = null;
+      assert.equal(pidAlive(successor), false, "cleanup stopped the replacement");
+      assert.equal(fs.existsSync(home), false, "cleanup removed the home");
+    } finally {
+      if (d) await d.cleanup();
+      inst.cleanup();
+    }
+  });
 });
