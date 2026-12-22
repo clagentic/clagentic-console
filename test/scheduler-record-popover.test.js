@@ -109,7 +109,8 @@ async function scheduler(t, view, records) {
   if (view === "week") fire(panel.querySelector('.scheduler-view-btn[data-view="week"]'));
   sent.length = 0;
   var config = await import(dom.moduleUrl("scheduler-config.js"));
-  return { config: config, mod: mod, sent: sent, byId: byId, panel: panel, popover: byId["schedule-popover"] };
+  var store = (await import(dom.moduleUrl("store.js"))).store;
+  return { store: store, config: config, mod: mod, sent: sent, byId: byId, panel: panel, popover: byId["schedule-popover"] };
 }
 
 var SCHEDULE = { id: "s1", name: "Nightly", source: "schedule", cron: "0 9 * * *", enabled: true, projectSlug: "proj-a" };
@@ -156,6 +157,26 @@ var ACTIONS = [
       s.config.handleScheduleFormResult({ request: "loop_registry_update", ok: true });
       assert.equal(form.classList.contains("hidden"), true, "closed once taken");
       return [s.sent[0]];
+    } },
+  { name: "an error answer or a lost connection keeps the form, says why and lets it be sent again",
+    run: function (s) {
+      fire(popoverButton(s, "edit"));
+      var form = s.byId["schedule-create-popover"];
+      var submit = s.byId["sched-create-submit"];
+      ["sched-create-date", "sched-create-date-picker"].forEach(function (id) { s.byId[id].value = "2999-01-01"; });
+      s.byId["sched-create-task"].value = "loop_a";
+      fire(submit);
+      s.config.handleScheduleFormResult({ request: "loop_registry_update", ok: false, text: "Record not found" });
+      assert.equal(s.byId["sched-create-error"].textContent, "Record not found");
+      assert.equal(form.classList.contains("hidden"), false);
+      fire(submit);
+      s.store.set({ connected: false });
+      assert.match(s.byId["sched-create-error"].textContent, /connection was lost/);
+      s.store.set({ connected: true });
+      fire(submit);
+      assert.equal(s.sent.length, 3);
+      assert.equal(s.byId["sched-create-title"].value, "Nightly");
+      return s.sent.slice();
     } },
   { name: "Pause sends loop_registry_toggle",
     run: function (s) { fire(popoverButton(s, "toggle")); return [{ type: "loop_registry_toggle", id: "s1" }]; } },

@@ -1692,6 +1692,19 @@ LOOP_PERSON_ROWS.push(
         if (on) assert.match(moved[0].notRunning, /its text has to be taken on once/);
         else assert.equal(moved[0].notRunning, undefined);
         assert.deepEqual(ws.inbox.filter(function (m) { return m.type === "toast"; }).map(function (m) { return m.message; }), on ? [NOW_YOURS] : []);
+        if (!on) return;
+        var repo = relay.getProject(slugs[1]).getStatus().path;
+        function due() {
+          var there = loopHarness(repo, true, true);
+          there.engine.loopRegistry.getById("loop_moved").nextRunAt = Date.now() - 1000;
+          withSetpriv(function () { withoutWatchdogs(function () { there.engine.loopRegistry.startTimer(); there.engine.loopRegistry.stopTimer(); }); });
+          return there;
+        }
+        var there = due();
+        assert.equal(there.made.length, 0, "due, and not taken on");
+        assert.match(there.engine.loopRegistry.getById("loop_moved").lastRunResult, /its text has to be taken on once/);
+        answering(there, PLAIN)({ type: "loop_registry_update", id: "loop_moved", data: { cron: "0 0 1 1 *" } });
+        assert.equal(due().made[0].ownerId, "u-" + PLAIN.name);
       } finally {
         relay.destroyAll();
       }
@@ -1841,6 +1854,13 @@ LOOP_PERSON_ROWS.push(
   } });
 });
 
+// For rows whose turns start from timers: no watchdog is armed until the row ends.
+function unwatched(fn) {
+  var armed = global.setTimeout;
+  global.setTimeout = function (f, delay) { return delay >= 60000 ? { unref: function () {} } : armed.apply(this, arguments); };
+  return Promise.resolve(fn()).finally(function () { global.setTimeout = armed; });
+}
+
 // A run in progress: what happens to its record and files does not reach it.
 function stateFile(repo) {
   var dir = path.join(require("../lib/config").CONFIG_DIR, "loops");
@@ -1881,18 +1901,27 @@ function savedWhen(repo, check) {
 
 [
   { id: "passing", end: function (h) { endTurn(h); endTurn(h, "PASS: ok"); } },
-  { id: "its limit", iterations: 1, end: function (h) { endTurn(h); } },
+  { id: "its limit", iterations: 2, result: "max_iterations", end: async function (h) {
+    for (var i = 1; i <= 2; i++) {
+      await until(function () { return h.made.length === 2 * i - 1; }, "iteration " + i);
+      endTurn(h);
+      endTurn(h, "FAIL: not yet");
+    }
+  } },
   { id: "a stop", end: function (h) { personSocket(h, PLAIN)({ type: "loop_stop" }); endTurn(h); } },
   { id: "an error", end: function (h) { W.failOn = function (args) { return args.indexOf("diff") !== -1 ? new Error("diff failed") : null; }; endTurn(h); } },
 ].forEach(function (row) {
-  LOOP_PERSON_ROWS.push({ id: "the text of a run is no longer saved once it ends by " + row.id, drive: async function () {
-    var h = loopCase(U_GROUPED);
-    answering(h, PLAIN)({ type: "loop_start", maxIterations: row.iterations || 3 });
-    await savedWhen(h.repo, function (s) { return s.promptText === "Do the task."; });
-    row.end(h);
-    var saved = await savedWhen(h.repo, function (s) { return s.active === false; });
-    assert.equal(saved.promptText, undefined);
-    assert.equal(saved.judgeText, undefined);
+  LOOP_PERSON_ROWS.push({ id: "the text of a run is no longer saved once it ends by " + row.id, drive: function () {
+    return unwatched(async function () {
+      var h = loopCase(U_GROUPED);
+      answering(h, PLAIN)({ type: "loop_start", maxIterations: row.iterations || 3 });
+      await savedWhen(h.repo, function (s) { return s.promptText === "Do the task."; });
+      await row.end(h);
+      var saved = await savedWhen(h.repo, function (s) { return s.active === false; });
+      assert.equal(saved.promptText, undefined);
+      assert.equal(saved.judgeText, undefined);
+      if (row.result) assert.equal(h.record().lastRunResult, row.result);
+    });
   } });
 });
 
@@ -1916,9 +1945,7 @@ LOOP_PERSON_ROWS.push({ id: "a saved run without its text is not resumed and say
   { id: "does not run once it was removed, without os-users mode", on: false, change: function (h) { h.engine.loopRegistry.remove("loop_rec"); } },
 ].forEach(function (row) {
   LOOP_PERSON_ROWS.push({ id: "a queued schedule " + row.id, drive: function () {
-    var armed = global.setTimeout;
-    global.setTimeout = function (f, delay) { return delay >= 60000 ? { unref: function () {} } : armed.apply(this, arguments); };
-    return withPath(true, async function () {
+    return unwatched(function () { return withPath(true, async function () {
       var h = loopCase(U_GROUPED, row.on);
       withoutWatchdogs(function () { h.engine.startLoop({ maxIterations: 1, personId: "u-" + PLAIN.name }); });
       h.engine.loopRegistry.updateRecord("loop_rec", { skipIfRunning: false });
@@ -1930,7 +1957,7 @@ LOOP_PERSON_ROWS.push({ id: "a saved run without its text is not resumed and say
       assert.equal(h.made.length, row.runs !== undefined ? 2 : 1);
       if (row.runs !== undefined) assert.equal(h.made[1].ownerId, row.runs);
       if (row.refused) assert.match(h.record().lastRunResult, FILES_CHANGED);
-    }).finally(function () { global.setTimeout = armed; });
+    }); });
   } });
 });
 
@@ -2042,6 +2069,26 @@ LOOP_PERSON_ROWS.push({ id: "without os-users mode nothing is asked and nothing 
     }).finally(function () { global.setTimeout = armed; });
   } });
 });
+
+LOOP_PERSON_ROWS.push(
+  { id: "a run without a JUDGE.md goes on after a restart", drive: async function () {
+    var h = loopCase(U_GROUPED, true, drop("JUDGE.md"));
+    answering(h, PLAIN)({ type: "loop_start", maxIterations: 3 });
+    await savedWhen(h.repo, function (s) { return s.promptText === "Do the task."; });
+    var next = loopHarness(h.repo, true, true);
+    withSetpriv(function () { withoutWatchdogs(function () { next.engine.resumeLoop(); }); });
+    assert.equal(next.started[0].text, "Do the task.");
+    endTurn(next);
+    assert.equal(next.made.length, 1, "no judge");
+    assert.equal(next.engine.loopState.phase, "done");
+  } },
+  { id: "a form is told when the schedule it saves is not found", drive: function () {
+    var h = loopCase(null);
+    personSocket(h, PLAIN)({ type: "loop_registry_update", id: "loop_gone", data: { name: "n" } });
+    var answer = h.sent.filter(function (m) { return m.type === "loop_form_result"; })[0];
+    assert.deepEqual([answer.ok, answer.text], [false, "Record not found"]);
+  } }
+);
 
 LOOP_PERSON_ROWS.forEach(function (row) {
   test("loop person: " + row.id, function () { return loopWorld(row.drive); });
