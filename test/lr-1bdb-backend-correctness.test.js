@@ -216,6 +216,15 @@ function startOtherDaemonWhileHeld(sockPath) {
   return child;
 }
 
+// A live server that says it is the other daemon when asked.
+async function startOtherServer(sockPath) {
+  var server = await startLiveIPCServer(sockPath);
+  server.on("connection", function (c) {
+    c.on("data", function () { c.write(JSON.stringify({ owner: "other" }) + "\n"); });
+  });
+  return server;
+}
+
 function fileAt(sockPath) {
   try {
     var st = fs.lstatSync(sockPath);
@@ -248,12 +257,7 @@ BUSY_ROWS.forEach(function (row) {
     try {
       if (row.at === "dead") fs.writeFileSync(sockPath, "");
       if (row.at === "silent") silent = await startBlockedListener(sockPath, 2 * ROW_TIMEOUT_MS);
-      if (row.at === "answering") {
-        server = await startLiveIPCServer(sockPath);
-        server.on("connection", function (c) {
-          c.on("data", function () { c.write(JSON.stringify({ owner: "other" }) + "\n"); });
-        });
-      }
+      if (row.at === "answering") server = await startOtherServer(sockPath);
       var before = fileAt(sockPath);
 
       var outcome = await new Promise(function (resolve) {
@@ -297,8 +301,55 @@ BUSY_ROWS.forEach(function (row) {
   });
 });
 
+// close() on the handle, which a stop signal can reach before the socket check
+// has answered. It may only remove what this process bound, and only once.
+var CLOSE_ROWS = [
+  { name: "before the answer, a daemon running: its socket is left", other: "running", closeAt: "pending" },
+  { name: "before the answer, no socket: nothing is bound", other: "none", closeAt: "pending" },
+  { name: "a second time: a socket bound there since is left", other: "after-close", closeAt: "bound" },
+];
+
+CLOSE_ROWS.forEach(function (row) {
+  test("A: createIPCServer close() " + row.name, { timeout: ROW_TIMEOUT_MS }, async function () {
+    if (process.platform === "win32") return;
+    var tmp = makeTempHome();
+    var sockPath = path.join(tmp, "daemon.sock");
+    var server = null;
+    var ipc = null;
+    try {
+      if (row.other === "running") server = await startOtherServer(sockPath);
+      var calls = [];
+      var bound = new Promise(function (resolve) {
+        ipc = createIPCServer(sockPath, function () { return { owner: "own" }; },
+          function () { calls.push("live"); },
+          function (state) { calls.push(state); resolve(); });
+      });
+      if (row.closeAt === "bound") {
+        await bound;
+        ipc.close();
+        assert.equal(fileAt(sockPath), null, "the bound socket is removed");
+        calls.length = 0;
+      }
+      if (row.other === "after-close") server = await startOtherServer(sockPath);
+      var before = fileAt(sockPath);
+
+      ipc.close();
+      // A later probe answers after the handle's own, so that one is done.
+      await probeSocket(path.join(tmp, "elsewhere.sock"));
+
+      assert.deepEqual(calls, []);
+      assert.deepEqual(fileAt(sockPath), before);
+      if (server) assert.deepEqual(await sendIPCCommand(sockPath, { cmd: "who" }), { owner: "other" });
+    } finally {
+      if (ipc) ipc.close();
+      if (server) server.close();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
 // ---------------------------------------------------------------------------
-// B — lib/sdk-message-processor.js: a changed cliSessionId must be persisted
+// B— lib/sdk-message-processor.js: a changed cliSessionId must be persisted
 // via saveSessionFile every time it changes, not only on the first
 // (null → id) transition.
 // ---------------------------------------------------------------------------
