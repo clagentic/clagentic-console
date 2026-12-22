@@ -491,6 +491,22 @@
   color: var(--error);
 }
 
+/* The question before a loop's files are taken on */
+.loop-text-dialog {
+  max-width: 620px;
+  width: 94%;
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
+}
+.loop-text-files {
+  overflow-y: auto;
+  min-height: 0;
+  margin-bottom: var(--space-9);
+}
+.loop-text-files .paste-modal-body { overflow: visible; }
+.loop-text-name { font-weight: 600; font-size: var(--font-size-md); color: var(--text); }
+
 /* Ralph Buttons */
 .ralph-btn {
   padding: var(--space-4) var(--space-8);

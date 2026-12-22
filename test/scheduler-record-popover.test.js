@@ -100,6 +100,7 @@ async function scheduler(t, view, records) {
   mod.initScheduler({
     currentSlug: "proj-a",
     ws: { readyState: 1, send: function (body) { sent.push(JSON.parse(body)); } },
+    requireClayRalph: function (fn) { fn(); },
     getProjects: function () { return [{ slug: "proj-a", title: "A" }, { slug: "proj-b", title: "B" }]; },
   });
   mod.openSchedulerToTab("calendar");
@@ -107,7 +108,8 @@ async function scheduler(t, view, records) {
   var panel = byId["app"].children[0];
   if (view === "week") fire(panel.querySelector('.scheduler-view-btn[data-view="week"]'));
   sent.length = 0;
-  return { mod: mod, sent: sent, byId: byId, panel: panel, popover: byId["schedule-popover"] };
+  var config = await import(dom.moduleUrl("scheduler-config.js"));
+  return { config: config, mod: mod, sent: sent, byId: byId, panel: panel, popover: byId["schedule-popover"] };
 }
 
 var SCHEDULE = { id: "s1", name: "Nightly", source: "schedule", cron: "0 9 * * *", enabled: true, projectSlug: "proj-a" };
@@ -136,6 +138,24 @@ var ACTIONS = [
       assert.equal(s.byId["schedule-create-popover"].classList.contains("hidden"), false, "the edit modal is shown");
       assert.equal(popoverOpen(s), false, "the record popover closed");
       return [];
+    } },
+  { name: "an edit saved keeps the form open until the server has taken it",
+    run: function (s) {
+      fire(popoverButton(s, "edit"));
+      var form = s.byId["schedule-create-popover"];
+      var submit = s.byId["sched-create-submit"];
+      s.byId["sched-create-task"].value = "loop_a";
+      s.byId["sched-create-date"].value = "2999-01-01";
+      s.byId["sched-create-date-picker"].value = "2999-01-01";
+      fire(submit);
+      assert.equal(form.classList.contains("hidden"), false, "open while the answer is to come");
+      fire(submit);
+      assert.equal(s.sent.length, 1, "not sent twice meanwhile");
+      s.config.handleScheduleFormAsked();
+      assert.equal(form.classList.contains("hidden"), false, "open through a question");
+      s.config.handleScheduleFormResult({ request: "loop_registry_update", ok: true });
+      assert.equal(form.classList.contains("hidden"), true, "closed once taken");
+      return [s.sent[0]];
     } },
   { name: "Pause sends loop_registry_toggle",
     run: function (s) { fire(popoverButton(s, "toggle")); return [{ type: "loop_registry_toggle", id: "s1" }]; } },
