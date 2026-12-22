@@ -24,7 +24,7 @@ var seq = 0;
 var USERS = [
   {
     name: "activity", panel: "trayPanel", button: "activityBtn", other: "diagBtn", otherPanel: "diagPanel",
-    emptyText: "Nothing needs you, and nothing has happened yet.", title: "Activity", clearAll: false,
+    emptyText: "Nothing needs you.", title: "Activity",
     // A re-init draws a new panel and takes the old one out of the page.
     reinit: function (p) {
       p.tray.initActivityTray();
@@ -42,7 +42,7 @@ var USERS = [
   },
   {
     name: "diagnostics", panel: "diagPanel", button: "diagBtn", other: "activityBtn", otherPanel: "trayPanel",
-    emptyText: "No diagnostics this session.", title: "Diagnostics", clearAll: true,
+    emptyText: "No diagnostics this session.", title: "Diagnostics",
     reinit: function (p) { p.diagnostics.initDiagnostics(); },
     arrive: function (p) { var n = ++seq; p.diagnostics.addDiagnostic({ type: "diagnostic", severity: "warning", source: "s" + n, message: "message " + n }); },
     // A diagnostic raises no card at any severity.
@@ -64,7 +64,8 @@ var SHARED = [
       assert.equal(el.classList.contains("hidden"), false);
       assert.equal(el.parentNode, p.host, "same column");
       assert.equal(el.querySelector(".usage-panel-header span").textContent, u.title);
-      assert.equal(!!el.querySelector(".usage-panel-header .list-panel-clear-all"), u.clearAll, "a panel-wide clear-all only where the list has one");
+      var clearAll = el.querySelector(".usage-panel-header .list-panel-clear-all");
+      assert.equal(clearAll && clearAll.textContent, "Clear all", "the header's clear-all, in both");
       assert.equal(el.querySelectorAll(".overlay-close").length, 1, "one close control");
       assert.equal(el._children[el._children.length - 1].className.indexOf("overlay-close") !== -1, true, "close control last, in its corner");
     } },
@@ -184,6 +185,17 @@ var SHARED = [
       assert.equal(el.classList.contains("hidden"), true);
       assert.equal(cssRules.valueAt(MENUS_CSS, ".list-panel.hidden", "display", 1280), "none");
     } },
+  // AC5: the control keeps its place and says why it cannot be used.
+  { name: "AC5: with nothing to clear, Clear all stays in place, disabled and saying so; a clearable row makes it available",
+    run: function (p, u) {
+      p[u.button].click();
+      var clearAll = p[u.panel].querySelector(".list-panel-clear-all");
+      assert.equal(clearAll.disabled, true, "nothing to clear");
+      assert.equal(clearAll.getAttribute("title"), "Nothing to clear");
+      u.arrive(p);
+      assert.equal(clearAll.disabled, false, "a clearable row arrived");
+      assert.notEqual(clearAll.getAttribute("title"), "Nothing to clear");
+    } },
   { name: "the row dismiss control is styled by the shared stylesheet",
     run: function (p, u) {
       u.arrive(p);
@@ -208,17 +220,40 @@ USERS.forEach(function (u) {
   });
 });
 
-test("both panels are built the same: the same classes, in the same order, whatever the list", async function (t) {
-  var p = await page(t);
-  function shape(node) {
-    return [node.className.split(/\s+/).filter(function (c) { return c === "list-panel" || c.indexOf("list-panel-") === 0 || c === "usage-panel-header" || c === "usage-panel-body"; }).join(".")]
-      .concat(node._children.map(shape));
+test("AC1: both panels are built the same: the same header, list and close control, at desktop and at phone width", async function (t) {
+  for (var width of [1280, 390]) {
+    var p = await page(t);
+    global.window.innerWidth = width;
+    var shape = function (node) {
+      return [node.tagName, node.className.split(/\s+/).filter(function (c) { return c === "list-panel" || c.indexOf("list-panel-") === 0 || c.indexOf("usage-panel-") === 0 || c === "overlay-close"; }).join(".")]
+        .concat(node._children.map(shape));
+    };
+    var header = function (panel) { return JSON.stringify(shape(panel.querySelector(".usage-panel-header"))); };
+    p.activityBtn.click();
+    var tray = header(p.trayPanel);
+    var trayClose = p.trayPanel._children.map(function (c) { return shape(c)[1]; });
+    p.diagBtn.click();
+    assert.equal(tray, header(p.diagPanel), "the same header at " + width);
+    assert.match(tray, /list-panel-clear-all/);
+    assert.deepEqual(trayClose, p.diagPanel._children.map(function (c) { return shape(c)[1]; }), "header, body, close at " + width);
   }
-  // The tray has no panel-wide clear-all (its sections clear themselves), so the
-  // shells are the same and the headers differ by that one control.
-  assert.equal(p.trayPanel.parentNode, p.diagPanel.parentNode);
-  assert.equal(shape(p.trayPanel)[0], shape(p.diagPanel)[0], "the same shell classes");
-  assert.equal(JSON.stringify(shape(p.trayPanel)[2]), JSON.stringify(shape(p.diagPanel)[2]), "the same body");
+});
+
+// A sheet or a panel is how the shared component presents any list.
+test("AC11: both panels are a bottom sheet at phone width, ending above the bottom bar", async function (t) {
+  var p = await page(t);
+  [[390, "sheet"], [1280, "panel"]].forEach(function (row) {
+    global.window.innerWidth = row[0];
+    [p.activityBtn, p.diagBtn].forEach(function (btn) { btn.click(); });
+    assert.equal(p.diagPanel.getAttribute("data-presentation"), row[1]);
+    p.activityBtn.click();
+    assert.equal(p.trayPanel.getAttribute("data-presentation"), row[1]);
+    p.activityBtn.click();
+  });
+  var sheet = '.list-panel[data-presentation="sheet"]';
+  assert.equal(cssRules.valueAt(MENUS_CSS, sheet, "position", 390), "fixed");
+  assert.equal(cssRules.valueAt(MENUS_CSS, sheet, "bottom", 390), "var(--mobile-nav-height)", "the bottom bar lies over what is under it");
+  assert.equal(cssRules.valueAt(MENUS_CSS, sheet, "position", 1280), null);
 });
 
 // ---------------------------------------------------------------------------
@@ -228,7 +263,6 @@ test("both panels are built the same: the same classes, in the same order, whate
 async function groupedPanel(t) {
   var p = await page(t);
   var listPanel = await import(dom.moduleUrl("list-panel.js"));
-  var cleared = [];
   var panel = listPanel.createListPanel({
     id: "grouped-panel", title: "Grouped", emptyText: "Nothing.", closeLabel: "Close grouped",
     rowKey: function (item) { return item.id; },
@@ -239,15 +273,15 @@ async function groupedPanel(t) {
       return row;
     },
     groups: [
-      { id: "a", title: "First", action: null },
-      { id: "b", title: "Second", action: { label: "Clear second", ariaLabel: "Clear the second section", onClick: function () { cleared.push("b"); } } },
+      { id: "a", title: "First" },
+      { id: "b", title: "Second" },
     ],
     groupOf: function (item) { return item.group; },
   });
-  return { p: p, panel: panel, cleared: cleared };
+  return { p: p, panel: panel };
 }
 
-test("groups: a group draws its title, its count and its own action before its rows; an empty group draws nothing", async function (t) {
+test("groups: a group draws its title and its count before its rows; an empty group draws nothing", async function (t) {
   var g = await groupedPanel(t);
   g.panel.sync([{ id: "1", group: "b" }, { id: "2", group: "b" }, { id: "3", group: "a" }]);
   var order = g.panel.listEl._children.map(function (n) {
@@ -257,11 +291,6 @@ test("groups: a group draws its title, its count and its own action before its r
   var headB = g.panel.listEl._children[2];
   assert.equal(headB.querySelector(".list-panel-group-title").textContent, "Second");
   assert.equal(headB.querySelector(".list-panel-group-count").textContent, "2");
-  assert.equal(g.panel.listEl._children[0].querySelector(".list-panel-group-action"), null, "no action, none drawn");
-  var action = headB.querySelector(".list-panel-group-action");
-  assert.equal(action.getAttribute("aria-label"), "Clear the second section");
-  action.click();
-  assert.deepEqual(g.cleared, ["b"]);
 
   g.panel.sync([{ id: "3", group: "a" }]);
   assert.deepEqual(g.panel.listEl._children.map(function (n) { return n.getAttribute("data-group") || n.getAttribute("data-id"); }), ["a", "3"], "a group with no row goes");

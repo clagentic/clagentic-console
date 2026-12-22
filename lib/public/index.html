@@ -72,8 +72,8 @@
       <!-- Pill badges -->
       <div id="client-count" class="top-bar-pill pill-accent hidden"><i data-lucide="users"></i> <span id="client-count-text"></span></div>
       <button id="share-pill" title="Share"><i data-lucide="share-2"></i></button>
-      <button id="diagnostics-panel-btn" title="Diagnostics" aria-label="Diagnostics" aria-expanded="false"><i data-lucide="activity"></i><span id="diagnostics-panel-badge" class="diagnostics-panel-badge hidden" aria-hidden="true">0</span></button>
-      <button id="activity-btn" title="Activity" aria-label="Activity" aria-expanded="false"><i data-lucide="inbox"></i><span id="activity-count" class="activity-count hidden">0</span><span id="activity-dot" class="activity-dot hidden" aria-hidden="true"></span></button>
+      <button id="diagnostics-panel-btn" title="Diagnostics" aria-label="Diagnostics" aria-expanded="false"><i data-lucide="activity"></i><span id="diagnostics-panel-badge" class="count-badge hidden" aria-hidden="true">0</span></button>
+      <button id="activity-btn" title="Activity" aria-label="Activity" aria-expanded="false"><i data-lucide="inbox"></i><span id="activity-count" class="count-badge hidden" aria-hidden="true">0</span></button>
       <button id="server-settings-btn" title="Server settings"><i data-lucide="settings"></i></button>
     </div>
   </div>
@@ -263,7 +263,7 @@
         <div id="ralph-sticky" class="hidden"></div>
         <div class="status">
           <button id="find-in-session-btn" title="Search in session (Ctrl+F)"><i data-lucide="search"></i></button>
-          <button id="terminal-toggle-btn" title="Terminal"><i data-lucide="square-terminal"></i><span id="terminal-count" class="hidden"></span></button>
+          <button id="terminal-toggle-btn" title="Terminal" aria-label="Terminal"><i data-lucide="square-terminal"></i><span id="terminal-count" class="count-badge hidden" aria-hidden="true"></span></button>
         </div>
       </div>
       <div id="main-panels">
@@ -342,7 +342,7 @@
           <div class="usage-row"><span class="usage-label">Terminals</span><span id="status-terminals" class="usage-value">-</span></div>
         </div>
       </div>
-      <!-- The Notifications and Diagnostics panels are drawn here by modules/list-panel.js -->
+      <!-- The Activity and Diagnostics panels are drawn here by modules/list-panel.js -->
       <div id="context-panel" class="hidden">
         <div class="usage-panel-header">
           <span>Context</span>
@@ -562,7 +562,7 @@
       </svg>
     </button>
     <button class="mobile-tab" data-tab="team" id="mob-tab-team"><i data-lucide="users"></i><span class="mobile-tab-label">Team</span></button>
-    <button class="mobile-tab" data-tab="more" id="mob-tab-more"><i data-lucide="ellipsis"></i><span class="mobile-tab-label">More</span></button>
+    <button class="mobile-tab" data-tab="more" id="mob-tab-more"><span class="count-badge-anchor"><i data-lucide="ellipsis"></i><span class="count-badge hidden" aria-hidden="true"></span></span><span class="mobile-tab-label">More</span></button>
   </div>
 
   <div id="file-viewer" class="hidden">

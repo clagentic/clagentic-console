@@ -202,7 +202,7 @@ test("AC2: an ack reaches the user's every device and no one else, and survives 
   assert.ok(!sent[0].items.some(function (i) { return i.id === mineId; }), "a live prompt is not kept: its session rebuilds it");
 });
 
-test("AC2: ack-all covers what is finished in Recent and never a prompt, and an ack is cut at 50 ids", async function () {
+test("AC3, AC13: the ids Clear all sends are recorded for that person alone, an ack is cut at 50 ids, and the removed message is dropped unanswered", async function () {
   var s = session("alice");
   openPrompt(s, "r-ack-all");
   notifier().notify("response_done", { slug: "team", sessionId: s.localId }, { push: { title: "T2", body: "done" } }, { ownerId: id("alice") });
@@ -215,13 +215,29 @@ test("AC2: ack-all covers what is finished in Recent and never a prompt, and an 
   await harness.settle(150);
   assert.deepEqual(changes(a), [], "an id past the 50th is not read");
 
+  // What a page from before the removal still sends: no answer, nothing cleared,
+  // the connection stays.
+  clear(a);
   a.send({ type: "activity_ack_all", section: "recent" });
+  await harness.settle(200);
+  assert.deepEqual(a.inbox.filter(function (m) { return /^(activity_|error)/.test(m.type); }), [], "no answer and no error");
+  var untouched = await connect("team", "alice");
+  assert.equal(heldBy(untouched, function (i) { return i.id === doneId; })[0].acked, false, "nothing was cleared");
+
+  a.send({ type: "activity_ack", ids: [doneId] });
   await a.waitFor(function (m) { return m.type === "activity_changed" && m.upserts.some(function (i) { return i.id === doneId && i.acked; }); });
-  var told = changes(a)[0].upserts.map(function (i) { return i.id; });
-  assert.ok(!told.includes(promptId), "a prompt is not part of ack-all");
   var later = await connect("team", "alice");
-  assert.equal(heldBy(later, byRequest("r-ack-all"))[0].acked, false);
-  assert.equal(heldBy(later, function (i) { return i.id === doneId; })[0].acked, true);
+  assert.equal(heldBy(later, byRequest("r-ack-all"))[0].acked, false, "what was not named stays");
+  assert.equal(heldBy(later, function (i) { return i.id === doneId; })[0].acked, true, "and what was is recorded");
+  // A finished item two people hold: what one clears, the other still has.
+  var shared = session(null);
+  notifier().notify("response_done", { slug: "team", sessionId: shared.localId }, { push: { title: "T3", body: "done" } }, { ownerId: null });
+  var carol = await connect("team", "carol");
+  var sharedId = heldBy(carol, function (i) { return i.kind === "response" && i.sessionId === String(shared.localId); })[0].id;
+  carol.send({ type: "activity_ack", ids: [sharedId] });
+  await carol.waitFor(function (m) { return m.type === "activity_changed" && m.upserts.some(function (i) { return i.id === sharedId && i.acked; }); });
+  var dave = await connect("team", "dave");
+  assert.equal(heldBy(dave, function (i) { return i.id === sharedId; })[0].acked, false, "another person's list is unchanged");
 });
 
 // --- AC3: each producer, one row each -----------------------------------------

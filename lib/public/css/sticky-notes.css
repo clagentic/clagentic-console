@@ -13,45 +13,6 @@
 
 #sticky-notes-container.hidden { display: none; }
 
-/* --- Toggle button (in title bar, matches terminal-toggle-btn) --- */
-#sticky-notes-toggle-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: none;
-  border: 1px solid transparent;
-  border-radius: var(--radius-4);
-  color: var(--text-dimmer);
-  cursor: pointer;
-  padding: var(--space-2);
-  transition: color 0.15s, background 0.15s, border-color 0.15s;
-  position: relative;
-}
-
-#sticky-notes-toggle-btn .lucide { width: 15px; height: 15px; }
-#sticky-notes-toggle-btn:hover { color: var(--text-secondary); background: rgba(var(--overlay-rgb),0.04); border-color: var(--border); }
-#sticky-notes-toggle-btn.active { color: var(--text); background: rgba(var(--overlay-rgb),0.06); border-color: var(--border); }
-
-.sticky-notes-count {
-  position: absolute;
-  top: -4px;
-  right: -4px;
-  background: var(--accent);
-  color: var(--on-accent);
-  font-size: var(--font-size-2xs);
-  font-weight: 700;
-  min-width: 14px;
-  height: 14px;
-  border-radius: var(--radius-4);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0 var(--space-2);
-  font-family: "Roboto Mono", monospace;
-}
-
-.sticky-notes-count.hidden { display: none; }
-
 /* --- Individual note --- */
 .sticky-note.hidden { display: none; }
 
@@ -740,20 +701,9 @@
   font-weight: 600;
 }
 
-/* ==========================================================================
-   Onboarding beacon (first-time discovery hint)
-   ========================================================================== */
-
-/* Pulsing glow on the title bar button */
-@keyframes snOnboardingPulse {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(var(--accent-rgb), 0.5); }
-  50% { box-shadow: 0 0 0 6px rgba(var(--accent-rgb), 0); }
-}
-
 /* --- Mobile: hide entirely --- */
 @media (max-width: 768px) {
-  #sticky-notes-container,
-  #sticky-notes-toggle-btn {
+  #sticky-notes-container {
     display: none !important;
   }
 
