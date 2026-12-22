@@ -21,9 +21,9 @@ above. Use the canonical path.
 2. The daemon picks it up within milliseconds (inotify watcher) or within 30
    seconds at most (polling backstop).
 3. On success the file is moved to `processed/` inside the same directory.
-4. On `not_found` (inject into a session that isn't live) the file is left in
-   place so it can be retried after a daemon restart. Clear `dispatched` state
-   resets automatically on retry.
+4. A file for a project the console does not have at that moment (the daemon
+   is still starting, or a worktree has not been picked up yet) is left in place
+   and tried again at later scans.
 
 ## Schema
 
@@ -67,7 +67,7 @@ above. Use the canonical path.
 | `cwd` | optional | Working directory for spawned sessions. Ignored on inject. |
 | `from` | optional | Name of the sender, shown in the chat and published in the per-message sender record. Self-reported. |
 | `fromSession` | optional | The sending session's id at its own vendor. Stored with the sender and published in the per-message sender record (see architecture.md, "Integrating other tools"). |
-| `createdAt` | optional | ISO timestamp. Informational only. |
+| `createdAt` | optional | ISO timestamp. The file's age for expiry; without it the file's modification time is used. |
 
 A spawned session starts in the server setting "Mode for sessions opened by the
 CLI or a trigger" (Accept edits unless an admin changed it). A trigger file
@@ -116,15 +116,17 @@ That value is what goes in the trigger's `sessionId` field.
 
 ## Retry and failure behaviour
 
-- **Spawn failures** (project not found, `startQuery` throws): trigger is
-  dropped (not archived). Fix the slug and drop a new file.
-- **Inject — session not found**: trigger is left in the drop dir and
-  `dispatched` state is cleared. The daemon retries on the next watcher event
-  or poll cycle. Useful for daemon-down recovery.
-- **Inject — session found, `pushMessage` throws**: trigger stays dispatched
-  (no rapid retry loop). Drop a new file to retry.
-- **Unknown `projectSlug`**: trigger is dropped with a log warning. Not
-  retried. Fix the slug.
+- **Spawn failure** (`startQuery` fails): the new session is removed and the
+  trigger is archived with an `error` result. Drop a new file to retry.
+- **Inject — session not found**: the trigger is archived with a `not-found`
+  result and not retried.
+- **Inject — session found, delivery fails**: the trigger stays in the drop dir
+  and is not retried until the daemon restarts (no rapid retry loop).
+- **Unknown `projectSlug`**: the trigger stays in the drop dir with one log
+  warning, and is delivered once a project with that slug exists. A mistyped
+  slug never matches: drop a corrected file.
+- **Expiry**: a file still in the drop dir 7 days after `createdAt` is moved to
+  `expired/`.
 
 ## Checking daemon logs
 
@@ -136,8 +138,8 @@ Key log lines:
 
 | Log | Meaning |
 |---|---|
-| `push_message delivered to session <id>` | Inject succeeded |
-| `push_message: session not found: <id>` | `sessionId` not in live session map — retry pending |
-| `Unknown projectSlug '<slug>'` | Wrong slug — fix and re-drop |
+| `Trigger <id> delivered` | Inject succeeded |
+| `Trigger <id> not-found: <reason>` | No session with that `sessionId` — archived, not retried |
+| `Unknown projectSlug '<slug>' ... held` | No such project yet — logged once; fix the slug if it is mistyped |
 | `Invalid trigger <file>: <reason>` | Schema validation failed |
-| `Session spawned: project=<slug> session=<id>` | Spawn succeeded |
+| `Trigger <id> opened` | Spawn succeeded |

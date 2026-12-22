@@ -245,6 +245,57 @@ test("handleFile: drops trigger for unregistered project", function () {
   });
 });
 
+// A project the console does not have yet. Each row drives the 30 s poll by
+// hand: `appearsAt` is the scan before which the project is added, and
+// `attempts` counts what reached the session.
+var LATE_PROJECT_ROWS = [
+  { name: "never added: one warning, the file stays", appearsAt: null, pushThrows: false, attempts: 0, fileStays: true },
+  { name: "added later: delivered once and archived", appearsAt: 2, pushThrows: false, attempts: 1, fileStays: false },
+  { name: "added later, delivery fails: held without a rapid retry", appearsAt: 2, pushThrows: true, attempts: 1, fileStays: true },
+];
+
+LATE_PROJECT_ROWS.forEach(function (row) {
+  test("trigger for a project that is not there, " + row.name, function (t) {
+    var tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-trigger-test-"));
+    var trigger = makeTrigger({ version: 2, id: "trigger-late-001", projectSlug: "late", sessionId: "cli-late" });
+    var filePath = path.join(tmpDir, trigger.id + ".json");
+    fs.writeFileSync(filePath, JSON.stringify(trigger));
+
+    var attempts = 0;
+    var late = makeFakeProjectWithSession([], "cli-late");
+    late.sdk.pushMessage = function () {
+      attempts++;
+      if (row.pushThrows) throw new Error("push failed");
+    };
+    var projects = {};
+
+    var warnings = [];
+    t.mock.method(console, "warn", function (line) { warnings.push(String(line)); });
+    var poll = null;
+    var realSetInterval = global.setInterval;
+    t.mock.method(global, "setInterval", function (fn, ms) {
+      if (ms === 30 * 1000) poll = fn;
+      return realSetInterval(fn, ms);
+    });
+
+    var et = attachExternalTrigger({
+      triggersDir: tmpDir,
+      getProject: function (slug) { return projects[slug] || null; },
+    });
+    et.startWatcher();
+    for (var scan = 1; scan <= 4; scan++) {
+      if (scan === row.appearsAt) projects.late = late;
+      poll();
+    }
+    et.stopWatcher();
+
+    assert.strictEqual(attempts, row.attempts);
+    assert.strictEqual(fs.existsSync(filePath), row.fileStays);
+    assert.strictEqual(warnings.filter(function (w) { return w.indexOf("Unknown projectSlug") !== -1; }).length, 1);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+});
+
 // ============================================================
 // 3. De-duplication
 // ============================================================
