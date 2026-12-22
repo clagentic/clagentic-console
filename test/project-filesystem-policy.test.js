@@ -573,6 +573,14 @@ function withOwners(owners, swap, fn) {
   }
 }
 
+// A project path with "locked" in its name.
+function lockedNameLink(base) {
+  var repo = repoAt(base);
+  var link = path.join(base, "locked-project");
+  fs.symlinkSync(repo, link);
+  return { cwd: link, entry: path.join(repo, ".git"), link: link };
+}
+
 // A repository at base/area/repo with a subdirectory.
 function repoAt(base) {
   var repo = path.join(base, "area", "repo");
@@ -581,8 +589,9 @@ function repoAt(base) {
   return repo;
 }
 
-// Each returns { cwd, entry, link }: the project folder, the real .git entry
-// and the link on the way to it, if there is one.
+// Each returns { cwd, entry, link, holder }: the project folder, the real .git
+// entry, the link on the way to it, if there is one, and the folder that holds
+// .git when that is not the entry's own folder.
 function projectPathLink(base) {
   var repo = repoAt(base);
   fs.symlinkSync(repo, path.join(base, "project"));
@@ -598,7 +607,7 @@ function gitEntryLink(base) {
   var moved = path.join(base, "gitdir");
   fs.renameSync(path.join(repo, ".git"), moved);
   fs.symlinkSync(moved, path.join(repo, ".git"));
-  return { cwd: repo, entry: moved, link: path.join(repo, ".git") };
+  return { cwd: repo, entry: moved, link: path.join(repo, ".git"), holder: repo };
 }
 function subdirectoryLink(base) {
   var repo = repoAt(base);
@@ -639,7 +648,8 @@ function replacedByLink(base, made) {
   fs.symlinkSync(made.entry + "-moved", made.entry);
 }
 
-// `link` is who the link belongs to. A row with `refused` starts nothing.
+// `link` is who the link belongs to, and `holder` who the folder that holds .git
+// belongs to when not the owner. A row with `refused` starts nothing.
 var OWNER_ROWS = [
   { id: "a project path that is a link of uid 0 is followed", make: projectPathLink, link: 0 },
   { id: "a project path that is a link of the console's account is followed", make: projectPathLink, link: CONSOLE_UID },
@@ -650,6 +660,9 @@ var OWNER_ROWS = [
   { id: "a project path that is a link of another account is refused", make: projectPathLink, link: OTHER_UID, refused: true },
   { id: "a folder above the project that is a link of another account is refused", make: folderAboveLink, link: OTHER_UID, refused: true },
   { id: ".git as a link of another account is refused", make: gitEntryLink, link: OTHER_UID, refused: true },
+  { id: "a .git folder and the folder that holds it of different accounts are refused", make: subdirectory, holder: OTHER_UID, refused: true },
+  { id: "a .git file and the folder that holds it of different accounts are refused", make: submoduleFile, holder: OTHER_UID, refused: true },
+  { id: "an error that names a path with locked in it is shown as it is", make: lockedNameLink, link: OTHER_UID, refused: true },
   { id: "an entry reached through another folder when it is opened is refused", make: subdirectory, swap: replacedByFolderLink, refused: true },
   { id: "an entry that is a link when it is opened is refused", make: subdirectory, swap: replacedByLink, refused: true },
   { id: "a project in a subdirectory runs as the owner", make: subdirectory },
@@ -677,6 +690,8 @@ OWNER_ROWS.forEach(function (row) {
       var made = row.make(base);
       var owners = {};
       owners[made.entry] = OWNER_UID;
+      var holder = made.holder || path.dirname(made.entry);
+      owners[holder] = row.holder === undefined ? OWNER_UID : row.holder;
       if (made.link) owners[made.link] = row.link;
       var swap = row.swap && { at: made.entry, run: function () { swap.at = null; row.swap(base, made); } };
       var exec = recordingExec();
@@ -688,13 +703,101 @@ OWNER_ROWS.forEach(function (row) {
           assert.deepEqual([exec.calls[0].opts.uid, exec.calls[0].opts.gid], [OWNER_UID, OWNER_UID]);
           return;
         }
-        var link = row.swap ? "$" : ": the link " + made.link + " belongs";
-        assert.throws(asked, new RegExp("^Error: Cannot determine the repository owner" + link));
+        var named = row.swap ? "$" : row.holder === undefined ? ": the link " + made.link + " belongs" : ": the folder " + holder + " and its .git " + made.entry + " belong to different accounts";
+        assert.throws(asked, new RegExp("^Error: Cannot determine the repository owner" + named));
         assert.equal(exec.calls.length, 0, "git was not started");
       });
       assert.equal(fs.readdirSync("/proc/self/fd").length, open, "no descriptor is left open");
     });
   });
+});
+
+test("a project for which git is not started has the reason in the log once, until it changes or git starts there", function () {
+  var daemonProjects = require("../lib/daemon-projects");
+  var base = fs.realpathSync(fs.mkdtempSync(path.join(SANDBOX, "logged-")));
+  var repo = repoAt(base);
+  var owners = {};
+  owners[path.join(repo, ".git")] = OWNER_UID;
+  owners[repo] = OTHER_UID;
+  var logged = [];
+  var realError = console.error;
+  console.error = function () { logged.push(Array.prototype.join.call(arguments, " ")); };
+  function ask() {
+    daemonProjects.rescanWorktrees({}, repo, "logged", null, null, { osUsers: true });
+    daemonProjects.rescanWorktrees({}, repo, "logged", null, null, { osUsers: true });
+    assert.throws(function () { projectGit.runGit(["log", "-1"], { cwd: repo, osUsers: true, exec: recordingExec() }); });
+    worktree.createWorktree(repo, "feat", "feat", "main", { osUsers: true });
+  }
+  var differ = "[project-git] Git was not started for " + repo + ": Cannot determine the repository owner: the folder " + repo + " and its .git " + path.join(repo, ".git") + " belong to different accounts";
+  try {
+    withOwners(owners, null, function () {
+      ask();
+      assert.deepEqual(logged, [differ]);
+      owners[repo] = OWNER_UID;
+      projectGit.runGit(["log", "-1"], { cwd: repo, osUsers: true, exec: recordingExec() });
+      owners[repo] = OTHER_UID;
+      ask();
+      assert.deepEqual(logged, [differ, differ], "logged again after git started there");
+      fs.rmdirSync(path.join(repo, ".git"));
+      ask();
+      assert.equal(logged.length, 3, "logged again when the reason changes");
+    });
+  } finally {
+    console.error = realError;
+  }
+});
+
+// The second uid of the rows that need root, and a group it is not otherwise in.
+var SECOND_UID = 65534;
+var SHARED_GID = 52777;
+
+test("as another user: a .git file that names a repository of another account reads nothing from it", function (t) {
+  if (typeof process.getuid !== "function" || process.getuid() !== 0) {
+    t.skip("needs root to give a file to another uid");
+    return;
+  }
+  var named = hostileRepo();
+  execFileSync("chmod", ["-R", "go+rX", named.dir]);
+  var folder = fs.mkdtempSync(path.join(SANDBOX, "git-file-"));
+  fs.writeFileSync(path.join(folder, ".git"), "gitdir: " + path.join(named.dir, ".git") + "\n");
+  execFileSync("chown", ["-R", SECOND_UID + ":" + SECOND_UID, folder]);
+  fs.chmodSync(SANDBOX, 0o755);
+  assert.equal(projectGit.repositoryOwner(folder).uid, SECOND_UID);
+  assert.throws(function () { projectGit.runGit(["log", "-1"], { cwd: folder, osUsers: true }); }, /dubious ownership/);
+});
+
+test("as another user: a repository shared through a group is read by an owner in that group only", function (t) {
+  if (typeof process.getuid !== "function" || process.getuid() !== 0) {
+    t.skip("needs root to run git as another uid");
+    return;
+  }
+  var realPath = process.env.PATH;
+  if (!realPath.split(path.delimiter).some(function (d) { return fs.existsSync(path.join(d, "setpriv")); })) {
+    t.skip("setpriv is not installed on this host");
+    return;
+  }
+  var repo = hostileRepo();
+  var objects = path.join(repo.dir, ".git", "objects");
+  execFileSync("chown", ["-R", SECOND_UID + ":" + SECOND_UID, repo.dir]);
+  execFileSync("chown", ["-R", "0:" + SHARED_GID, objects]);
+  execFileSync("chmod", ["-R", "g+rX,o-rwx", objects]);
+  fs.chmodSync(SANDBOX, 0o755);
+  // The account's groups come from a stand-in for id.
+  var bin = fs.mkdtempSync(path.join(SANDBOX, "bin-"));
+  var realId = execFileSync("sh", ["-c", "command -v id"], { encoding: "utf8" }).trim();
+  function groups(list) {
+    fs.writeFileSync(path.join(bin, "id"), "#!/bin/sh\nif [ \"$1\" = -G ]; then echo " + list + "; else exec " + realId + " \"$@\"; fi\n", { mode: 0o755 });
+  }
+  function read() { return projectGit.runGit(["log", "--format=%s", "-1"], { cwd: repo.dir, osUsers: true }); }
+  process.env.PATH = bin + path.delimiter + realPath;
+  try {
+    groups(SECOND_UID + " " + SHARED_GID);
+    assert.match(read(), /second/);
+    groups(String(SECOND_UID));
+    assert.throws(read);
+  } finally {
+    process.env.PATH = realPath;
+  }
 });
 
 test("as another user: a link is followed or refused by who it belongs to", function (t) {
