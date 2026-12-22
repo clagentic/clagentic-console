@@ -701,10 +701,6 @@
   font-weight: 600;
 }
 
-/* ==========================================================================
-   Onboarding beacon (first-time discovery hint)
-   ========================================================================== */
-
 /* --- Mobile: hide entirely --- */
 @media (max-width: 768px) {
   #sticky-notes-container {
