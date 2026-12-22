@@ -1,7 +1,7 @@
 "use strict";
 // A mermaid diagram rendered at load is drawn with the user's resolved theme,
 // not the dark default theme.js holds until initTheme runs, and with HTML labels
-// off, since the sanitiser drops HTML inside the SVG. Real markdown.js and
+// off and locked, since the sanitiser drops HTML inside the SVG. Real markdown.js and
 // theme.js over the shared fake page; only the vendored mermaid global is a stub.
 
 var test = require("node:test");
@@ -16,6 +16,9 @@ var ROWS = [
   ["theme changed to dark after load", "light", "dark"],
 ];
 
+// What mermaid itself keeps a diagram from setting.
+var MERMAID_SECURE = ["secure", "securityLevel", "startOnLoad", "maxTextSize", "suppressErrorRendering", "maxEdges"];
+
 ROWS.forEach(function (row) {
   var drawn = row[2] || row[1];
   test("mermaid: " + row[0] + " renders with the " + drawn + "-derived variables", async function (t) {
@@ -27,6 +30,7 @@ ROWS.forEach(function (row) {
 
     var calls = [];
     global.mermaid = {
+      mermaidAPI: { defaultConfig: { secure: MERMAID_SECURE.slice() } },
       initialize: function (cfg) { calls.push({ type: "init", cfg: cfg, vars: cfg.themeVariables }); },
       render: function () { calls.push({ type: "render" }); return Promise.resolve({ svg: "<svg></svg>" }); },
     };
@@ -59,6 +63,9 @@ ROWS.forEach(function (row) {
     calls.filter(function (c) { return c.type === "init"; }).forEach(function (c) {
       assert.equal(c.cfg.htmlLabels, false, "HTML labels are off");
       assert.equal(c.cfg.flowchart && c.cfg.flowchart.htmlLabels, false, "and off for flowcharts");
+      MERMAID_SECURE.concat("htmlLabels").forEach(function (key) {
+        assert.ok((c.cfg.secure || []).includes(key), "a diagram cannot set " + key);
+      });
     });
   });
 });
