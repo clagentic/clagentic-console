@@ -177,24 +177,36 @@
 #footer-status:hover,
 #terminal-toggle-btn:hover { color: var(--text-secondary); background: rgba(var(--overlay-rgb),0.04); border-color: var(--border); }
 #terminal-toggle-btn { position: relative; }
-#terminal-count {
+/* --- Count badge (modules/count-badge.js): the one count on a header or
+   bottom-bar button. It sits on the corner of the button, or of an
+   .count-badge-anchor around an icon; a use chooses the tone alone. --- */
+.count-badge-anchor {
+  position: relative;
+  display: inline-flex;
+}
+.count-badge {
   position: absolute;
-  top: -4px;
-  right: -4px;
-  background: var(--success);
-  color: var(--on-success);
-  font-size: var(--font-size-2xs);
-  font-weight: 700;
-  min-width: 14px;
-  height: 14px;
-  border-radius: var(--radius-4);
+  top: calc(-1 * var(--space-2));
+  right: calc(-1 * var(--space-2));
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  min-width: var(--space-8);
+  height: var(--space-8);
   padding: 0 var(--space-2);
-  font-family: "Roboto Mono", monospace;
+  border-radius: var(--radius-pill);
+  font-family: var(--font-mono, monospace);
+  font-size: var(--font-size-2xs);
+  font-weight: 700;
+  line-height: var(--line-height-xs);
+  pointer-events: none;
 }
-#terminal-count.hidden { display: none; }
+.count-badge-neutral { background: var(--text-muted); color: var(--bg); }
+.count-badge-warning { background: var(--accent2); color: var(--on-accent2); }
+.count-badge-error { background: var(--error); color: var(--on-error); }
+.count-badge-success { background: var(--success); color: var(--on-success); }
+.count-badge.hidden { display: none; }
 
 /* --- QR code button & overlay --- */
 #qr-btn {
@@ -830,7 +842,7 @@
   padding: var(--space-4) var(--space-7) var(--space-6);
 }
 
-/* --- Shared list panel (modules/list-panel.js): Notifications and Diagnostics.
+/* --- Shared list panel (modules/list-panel.js): Activity and Diagnostics.
    The header, the clear-all control, the row shell, the row dismiss control and
    the empty state are the panel's; a list styles only what its rows hold. --- */
 .list-panel {
@@ -878,6 +890,13 @@
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
+.usage-panel-header .list-panel-clear-all:disabled,
+.usage-panel-header .list-panel-clear-all:disabled:hover {
+  color: var(--text-muted);
+  border-color: var(--border);
+  opacity: 0.5;
+  cursor: default;
+}
 
 /* One row. Its dismiss control sits at the top right, the room reserved by the
    row's right padding. */
@@ -922,6 +941,24 @@
   font-size: var(--font-size-sm);
   color: var(--text-muted);
   text-align: center;
+}
+
+/* At phone width a list panel is a bottom sheet over the page, ending where the
+   bottom bar begins, as the phone's other sheets do. */
+@media (max-width: 768px) {
+  .list-panel[data-presentation="sheet"] {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: var(--mobile-nav-height);
+    width: auto;
+    max-height: 75vh;
+    border-radius: var(--radius-6) var(--radius-6) 0 0;
+    box-shadow: 0 -8px 24px rgba(var(--shadow-rgb), 0.3);
+  }
+  .list-panel[data-presentation="sheet"] .list-panel-body {
+    overscroll-behavior: contain;
+  }
 }
 
 /* --- Plan usage link --- */

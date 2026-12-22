@@ -14,29 +14,6 @@
   color: var(--accent);
 }
 
-/* Badge on the panel toggle button */
-.diagnostics-panel-badge {
-  position: absolute;
-  top: -3px;
-  right: -3px;
-  min-width: 15px;
-  height: 15px;
-  line-height: var(--line-height-xs);
-  border-radius: var(--radius-4);
-  font-size: var(--font-size-2xs);
-  font-weight: 700;
-  text-align: center;
-  padding: 0 var(--space-2);
-  pointer-events: none;
-  font-family: inherit;
-  color: var(--bg);
-  background: var(--text-muted);
-}
-.diagnostics-panel-badge.hidden { display: none; }
-.diagnostics-badge-info    { background: var(--text-muted); color: var(--bg); }
-.diagnostics-badge-warning { background: var(--accent2); color: var(--on-accent2); }
-.diagnostics-badge-error   { background: var(--error); color: var(--on-error); }
-
 /* --------------------------------------------------------
    Diagnostic rows
    The panel (header, clear-all, row shell, dismiss, empty state) is the shared

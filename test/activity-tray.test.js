@@ -2,17 +2,49 @@
 
 // The Activity indicator and tray, over the hand-built DOM with the real modules
 // (test/helpers/tray-page.js). Each row is one behaviour of the feed's one quiet
-// surface: the count and dot, the four sections, the per-person acks, the build
+// surface: the count badge, the four sections, the per-person acks, the build
 // offer, the prompts that stay the only interruption, and the shape the service
 // worker's reconcile reads.
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
+var fs = require("fs");
+var path = require("path");
+var cssRules = require("./fixtures/css-rules");
+var dom = require("./fake-dom-prompt-cards");
 var feedItems = require("./helpers/feed-items");
 var page = require("./helpers/tray-page").page;
 
 var item = feedItems.item;
 var prompt = feedItems.prompt;
+
+var PUBLIC = path.join(__dirname, "..", "lib", "public");
+
+// Every stylesheet the page imports, as one text.
+var STYLES = fs.readdirSync(path.join(PUBLIC, "css")).filter(function (n) { return /\.css$/.test(n); })
+  .map(function (n) { return fs.readFileSync(path.join(PUBLIC, "css", n), "utf8"); }).join("\n");
+
+function signIn(id, over) {
+  return item(Object.assign({ id: id, source: "system", kind: "auth_required", state: "waiting", needsAttention: true,
+    notifyType: "auth_required", category: "system", meta: { vendor: "unregistered-agent" }, title: "Not logged in" }, over));
+}
+
+function updateNotice() {
+  return item({ id: "system:update_available:1", source: "system", kind: "update_available", slug: null, sessionId: null, audience: "admins",
+    state: "waiting", needsAttention: false, actionable: [], title: "Update", notifyType: "update_available", category: "system", meta: { version: "9.9.9", current: "1.0.0" } });
+}
+
+// The same item as the server sends it once this person's ack is recorded.
+function acked(done) { return Object.assign({}, done, { acked: true }); }
+
+function clearAllOf(panel) { return panel.querySelector(".list-panel-clear-all"); }
+
+function badgeOf(button) { return button.querySelector(".count-badge"); }
+
+function shownBadge(button) {
+  var badge = badgeOf(button);
+  return badge && !badge.classList.contains("hidden") ? badge.textContent : null;
+}
 
 function offer(over) {
   return item(Object.assign({
@@ -41,18 +73,15 @@ function rowOf(p, id) {
 }
 
 var ROWS = [
-  { name: "AC1: the indicator counts what needs the person and shows the red dot while any does",
+  { name: "the indicator counts what needs the person in its badge",
     run: async function (p) {
-      assert.equal(p.countEl.classList.contains("hidden"), true);
-      assert.equal(p.dotEl.classList.contains("hidden"), true);
+      assert.equal(shownBadge(p.activityBtn), null);
       p.snapshot([prompt("a"), prompt("b"), running("r1"), item()]);
-      assert.equal(p.countEl.textContent, "2", "only the waiting items count");
-      assert.equal(p.countEl.classList.contains("hidden"), false);
-      assert.equal(p.dotEl.classList.contains("hidden"), false);
+      assert.equal(shownBadge(p.activityBtn), "2", "only the waiting items count");
       assert.match(p.activityBtn.getAttribute("aria-label"), /2 items need you/);
       p.leave("a");
       p.leave("b");
-      assert.equal(p.dotEl.classList.contains("hidden"), true, "no dot at zero");
+      assert.equal(shownBadge(p.activityBtn), null, "no badge at zero");
     } },
   { name: "AC1: the tray has four sections in order, each only while it has a row",
     run: async function (p) {
@@ -75,35 +104,74 @@ var ROWS = [
       p.arrive(item());
       assert.equal(p.trayPanel.getAttribute("data-presentation"), "panel");
     } },
-  { name: "AC2: a finished row's X sends activity_ack for that id, and an acked row stays, dimmed and without an X",
+  { name: "AC4: a row's X sends activity_ack; the row leaves once the server has recorded it, and is listed again when the item changes",
     run: async function (p) {
       var done = item({ id: "done-x" });
       p.snapshot([done]);
       p.activityBtn.click();
       rowOf(p, "done-x").querySelector(".list-panel-row-dismiss").click();
       assert.deepEqual(p.sent, [{ type: "activity_ack", ids: ["done-x"] }]);
-      p.arrive(Object.assign({}, done, { acked: true, updatedAt: done.updatedAt + 1 }));
-      var row = rowOf(p, "done-x");
-      assert.equal(row.getAttribute("data-acked"), "true");
-      assert.equal(row.querySelector(".list-panel-row-dismiss"), null);
+      p.arrive(acked(done));
+      assert.equal(rowOf(p, "done-x"), undefined, "a cleared item is not listed");
+      assert.deepEqual(headers(p), [], "nor is its section");
+      p.arrive(Object.assign({}, done, { updatedAt: done.updatedAt + 1 }));
+      assert.ok(rowOf(p, "done-x"), "it ended again: listed again");
     } },
-  { name: "AC2: Clear recent sends activity_ack_all for the recent section, and only while something is clearable",
+  { name: "AC2: Clear all sends exactly the finished items and the sign-in notice, and nothing about the others",
     run: async function (p) {
-      p.snapshot([item({ id: "d1", acked: true })]);
+      p.snapshot([item({ id: "done" }), item({ id: "failed", state: "failed" }), item({ id: "info", state: "info" }), signIn("auth"),
+        item({ id: "gone-already", acked: true }), prompt("waiting"), running("run"), scheduled("sched", 9e12), updateNotice(), offer()]);
       p.activityBtn.click();
-      p.trayPanel.querySelector(".list-panel-group-action").click();
-      assert.deepEqual(p.sent, [], "nothing to clear: nothing sent");
-      p.arrive(item({ id: "d2" }));
-      p.trayPanel.querySelector(".list-panel-group-action").click();
-      assert.deepEqual(p.sent, [{ type: "activity_ack_all", section: "recent" }]);
+      clearAllOf(p.trayPanel).click();
+      assert.equal(p.sent.length, 1);
+      assert.equal(p.sent[0].type, "activity_ack");
+      assert.deepEqual(p.sent[0].ids.slice().sort(), ["auth", "done", "failed", "info"]);
+      // Exactly the rows with an X are what goes.
+      var withX = p.rows(p.trayPanel).filter(function (r) { return r.querySelector(".list-panel-row-dismiss"); })
+        .map(function (r) { return r.getAttribute("data-activity-id"); });
+      assert.deepEqual(withX.sort(), p.sent[0].ids.slice().sort());
     } },
-  { name: "AC2: an item acked on another device is dimmed here when the feed says so",
+  { name: "AC5: Clear all is unavailable over rows none of which can be cleared, and available when one arrives",
+    run: async function (p) {
+      p.snapshot([prompt("a"), running("r"), scheduled("s", 9e12), updateNotice(), offer()]);
+      p.activityBtn.click();
+      assert.equal(p.rows(p.trayPanel).length, 5);
+      assert.equal(clearAllOf(p.trayPanel).disabled, true);
+      assert.equal(clearAllOf(p.trayPanel).getAttribute("title"), "Nothing to clear");
+      clearAllOf(p.trayPanel).click();
+      assert.deepEqual(p.sent, []);
+      p.arrive(item({ id: "late" }));
+      assert.equal(clearAllOf(p.trayPanel).disabled, false);
+    } },
+  { name: "AC6: more than 50 clearable items are all sent, at most 50 in one message",
+    run: async function (p) {
+      var many = [];
+      for (var i = 0; i < 120; i++) many.push(item({ id: "m" + i }));
+      p.snapshot(many);
+      p.activityBtn.click();
+      clearAllOf(p.trayPanel).click();
+      assert.deepEqual(p.sent.map(function (m) { return [m.type, m.ids.length]; }), [["activity_ack", 50], ["activity_ack", 50], ["activity_ack", 20]]);
+      assert.equal(new Set([].concat.apply([], p.sent.map(function (m) { return m.ids; }))).size, 120);
+    } },
+  { name: "an item acked on another device leaves this list when the feed says so",
     run: async function (p) {
       var done = item({ id: "other-dev" });
       p.snapshot([done]);
-      p.arrive(Object.assign({}, done, { acked: true, updatedAt: done.updatedAt + 1 }));
       p.activityBtn.click();
-      assert.equal(rowOf(p, "other-dev").getAttribute("data-acked"), "true");
+      p.arrive(acked(done));
+      assert.equal(rowOf(p, "other-dev"), undefined);
+    } },
+  { name: "a sign-in cleared from the tray leaves its banner where it was",
+    run: async function (p) {
+      var sign = signIn("auth-banner", { slug: "proj-b" });
+      p.snapshot([]);
+      p.arrive(sign);
+      var standing = function () {
+        return p.stack.querySelectorAll(".notif-banner").filter(function (b) { return !b.classList.contains("hide"); }).length;
+      };
+      assert.equal(standing(), 1);
+      p.arrive(acked(sign));
+      assert.equal(standing(), 1);
     } },
   { name: "AC3: nothing but a prompt draws a card in the overlay stack",
     run: async function (p) {
@@ -256,7 +324,7 @@ var ROWS = [
   { name: "AC4: the build offer is a Needs-you row with Restart and Decline; Decline sends the decline",
     run: async function (p) {
       p.snapshot([offer()]);
-      assert.equal(p.countEl.textContent, "1");
+      assert.equal(shownBadge(p.activityBtn), "1");
       p.activityBtn.click();
       var row = rowOf(p, "system:build_update_offer:1");
       var labels = row.querySelectorAll(".activity-row-action").map(function (b) { return b.textContent; });
@@ -362,7 +430,7 @@ var ROWS = [
       assert.equal(p.sent[0].type, "restart_for_build_update");
       p.leave("system:build_update_offer:1");
       assert.equal(rowOf(p, "system:build_update_offer:1"), undefined);
-      assert.equal(p.countEl.textContent, "0");
+      assert.equal(shownBadge(p.activityBtn), null);
     } },
   { name: "AC4: after a reload the offer is whatever the snapshot says: gone once declined",
     run: async function (p) {
@@ -378,7 +446,7 @@ var ROWS = [
         p.diagnostics.addDiagnostic({ type: "diagnostic", severity: severity, source: "sev" + i, message: "m" + i });
       });
       assert.equal(p.stack.querySelectorAll(".overlay").length, 0);
-      assert.equal(global.document.getElementById("diagnostics-panel-badge").textContent, "3", "the log still counts");
+      assert.equal(shownBadge(p.diagBtn), "3", "the log still counts");
     } },
   { name: "AC6: a reclaim notice the feed lists is a Recent row here, with its own X",
     run: async function (p) {
@@ -400,7 +468,7 @@ var ROWS = [
     run: async function (p) {
       p.snapshot([prompt("a")]);
       p.leave("a");
-      assert.equal(p.countEl.textContent, "0");
+      assert.equal(shownBadge(p.activityBtn), null);
       p.activityBtn.click();
       assert.equal(p.rows(p.trayPanel).length, 0);
     } },
@@ -409,36 +477,168 @@ var ROWS = [
       var sign = item({ id: "system:auth:1", source: "system", kind: "auth_required", state: "waiting", needsAttention: true,
         notifyType: "auth_required", category: "system", meta: { vendor: "claude" }, title: "Not logged in" });
       p.snapshot([sign]);
-      assert.equal(p.countEl.textContent, "1");
+      assert.equal(shownBadge(p.activityBtn), "1");
       p.activityBtn.click();
       rowOf(p, "system:auth:1").querySelector(".list-panel-row-dismiss").click();
       assert.deepEqual(p.sent, [{ type: "activity_ack", ids: ["system:auth:1"] }]);
       p.arrive(Object.assign({}, sign, { acked: true, updatedAt: sign.updatedAt + 1 }));
-      assert.equal(p.countEl.textContent, "0", "acked, it no longer needs this person");
+      assert.equal(shownBadge(p.activityBtn), null, "acked, it no longer needs this person");
+      assert.equal(rowOf(p, "system:auth:1"), undefined);
     } },
 ];
 
-ROWS.push({ name: "the store's selectors: sections, count and clearable ids read the same list",
+ROWS.push({ name: "the store's selectors: sections and count read the same list",
   run: async function (p) {
     var list = [prompt("a"), prompt("b", { acked: true }), running("r"), scheduled("s2", 200), scheduled("s1", 100), item({ id: "n1" }), item({ id: "c1", acked: true })];
     var s = p.feed.sectionsOf(list);
     assert.deepEqual(s.needs.map(function (i) { return i.id; }), ["a"], "an acked prompt is in no section");
     assert.deepEqual(s.scheduled.map(function (i) { return i.id; }), ["s1", "s2"], "soonest first");
-    assert.deepEqual(s.recent.map(function (i) { return i.id; }), ["n1", "c1"], "the uncleared first");
+    assert.deepEqual(s.recent.map(function (i) { return i.id; }), ["n1"], "a cleared item is in no section");
     assert.equal(p.feed.needsCount(list), 1);
-    assert.deepEqual(p.feed.clearableRecentIds(list), ["n1"]);
+  } });
+
+// The three buttons with a count: how each gets one, and the name it then says.
+var COUNTED = [
+  { button: "activityBtn", tone: "error", plain: "Activity",
+    set: async function (p, n) {
+      var list = [];
+      for (var i = 0; i < n; i++) list.push(prompt("c" + i));
+      p.snapshot(list);
+    },
+    name: function (n) { return "Activity, " + n + (n === 1 ? " item needs you" : " items need you"); } },
+  { button: "diagBtn", tone: "warning", plain: "Diagnostics",
+    set: async function (p, n) {
+      clearAllOf(p.diagPanel).click();
+      for (var i = 0; i < n; i++) p.diagnostics.addDiagnostic({ type: "diagnostic", severity: i ? "info" : "warning", source: "n" + n + "-" + i, message: "m" + i });
+    },
+    name: function (n) { return "Diagnostics, " + n + (n === 1 ? " entry" : " entries"); } },
+  { button: "terminalBtn", tone: "success", plain: "Terminal",
+    set: async function (p, n) {
+      var tabs = global.document.getElementById("terminal-tabs");
+      if (!tabs) {
+        tabs = global.document.createElement("div");
+        tabs.id = "terminal-tabs";
+        global.document.body.appendChild(tabs);
+      }
+      var terminal = await import(dom.moduleUrl("terminal.js"));
+      var list = [];
+      for (var i = 0; i < n; i++) list.push({ id: i + 1, title: "t" + i, exited: false });
+      terminal.handleTermList({ terminals: list });
+    },
+    name: function (n) { return "Terminal, " + n + (n === 1 ? " open terminal" : " open terminals"); } },
+];
+
+ROWS.push({ name: "AC7, AC8, AC9: the three counts are one badge: a tone each, hidden at zero, 99+ above 99, and the button says the number once",
+  run: async function (p) {
+    for (var row of COUNTED) {
+      var btn = p[row.button];
+      await row.set(p, 2);
+      assert.equal(shownBadge(btn), "2", row.plain);
+      var badge = badgeOf(btn);
+      assert.ok(badge.classList.contains("count-badge-" + row.tone), row.plain + " tone");
+      assert.equal(badge.getAttribute("aria-hidden"), "true", row.plain);
+      assert.equal(btn.getAttribute("aria-label"), row.name(2));
+      assert.equal(btn.querySelectorAll("span").length, 1, row.plain + ": the badge and no dot beside it");
+      await row.set(p, 1);
+      assert.equal(btn.getAttribute("aria-label"), row.name(1));
+      await row.set(p, 100);
+      assert.equal(shownBadge(btn), "99+", row.plain);
+      await row.set(p, 0);
+      assert.equal(shownBadge(btn), null, row.plain + ": hidden at zero");
+      assert.equal(btn.getAttribute("aria-label"), row.plain);
+    }
+  } });
+
+ROWS.push({ name: "AC7, AC10: place, size, font and shape are the shared block's alone, and nothing of the old badges is left",
+  run: async function () {
+    ["position", "top", "right", "min-width", "height", "border-radius", "font-size", "font-family", "font-weight"].forEach(function (prop) {
+      assert.notEqual(cssRules.valueAt(STYLES, ".count-badge", prop, 1280), null, ".count-badge " + prop);
+    });
+    ["neutral", "warning", "error", "success"].forEach(function (tone) {
+      var own = cssRules.rules(STYLES).filter(function (r) { return r.selector === ".count-badge-" + tone; });
+      assert.equal(own.length, 1, tone);
+      assert.deepEqual(own[0].body.split(";").map(function (d) { return d.split(":")[0].trim(); }).filter(Boolean).sort(), ["background", "color"], tone + " is colour only");
+    });
+    var selectors = cssRules.rules(STYLES).map(function (r) { return r.selector; }).join(",");
+    assert.doesNotMatch(selectors, /#terminal-count|#diagnostics-panel-badge|#activity-count|diagnostics-panel-badge|diagnostics-badge-|\.activity-count|\.activity-dot|sticky-notes-count|sticky-notes-toggle|list-panel-group-action|data-acked/);
+    var shipped = fs.readFileSync(path.join(PUBLIC, "index.html"), "utf8") + fs.readdirSync(path.join(PUBLIC, "modules"))
+      .map(function (n) { return /\.js$/.test(n) ? fs.readFileSync(path.join(PUBLIC, "modules", n), "utf8") : ""; }).join("\n");
+    assert.doesNotMatch(shipped, /activity-dot|sticky-notes-count|sticky-notes-toggle|activity_ack_all|clearableRecentIds|list-panel-group-action|data-acked|mobile-terminal-count/);
+  } });
+
+// AC11: each More row, by each way of closing the panel it opens.
+ROWS.push({ name: "AC11: a More row closes More and opens its panel as the sheet; closing it leaves focus on the More button",
+  run: async function (p, t) {
+    global.window.innerWidth = 390;
+    await p.initPhoneNav();
+    // The Home view covers the chat page, where the panels are.
+    var hub = global.document.createElement("div");
+    hub.id = "home-hub";
+    hub.className = "hidden";
+    global.document.body.appendChild(hub);
+    global.history = { pushState: function () {}, replaceState: function () {} };
+    global.document.querySelector = function () { return null; };
+    var home = await import(dom.moduleUrl("app-home-hub.js"));
+    home.initHomeHub();
+    var rows = [["Activity", p.trayPanel], ["Diagnostics", p.diagPanel]];
+    for (var i = 0; i < rows.length; i++) {
+      var panel = rows[i][1];
+      home.showHomeHub();
+      p.moreBtn.click();
+      p.moreRow(rows[i][0]).click();
+      t.mock.timers.tick(300);
+      assert.equal(home.isHomeHubVisible(), false, "the Home view went before " + rows[i][0] + " opened");
+      p.escape();
+      for (var close of ["control", "escape"]) {
+        p.moreBtn.click();
+        assert.ok(p.moreRow(rows[i][0]), "More has a row for " + rows[i][0]);
+        p.moreRow(rows[i][0]).click();
+        t.mock.timers.tick(300);
+        assert.equal(p.sheet.classList.contains("hidden"), true, "More closed");
+        assert.equal(p.isOpen(panel), true, rows[i][0] + " is open");
+        assert.equal(panel.getAttribute("data-presentation"), "sheet");
+        p.focused.length = 0;
+        if (close === "escape") p.escape(); else panel.querySelector(".overlay-close").click();
+        assert.equal(p.isOpen(panel), false);
+        assert.deepEqual(p.focused, [p.moreBtn], close + ": the header button is not on the page");
+      }
+      // The browser's Back closes an open menu through the registry.
+      p.moreBtn.click();
+      p.moreRow(rows[i][0]).click();
+      t.mock.timers.tick(300);
+      assert.equal(p.registry.closeTopBlockingOverlay(), true, "Back is taken by the panel");
+      assert.equal(p.isOpen(panel), false);
+    }
+  } });
+
+ROWS.push({ name: "AC12: the More button carries the count and says it while something needs the person, and More's Activity row too",
+  run: async function (p, t) {
+    global.window.innerWidth = 390;
+    await p.initPhoneNav();
+    assert.equal(shownBadge(p.moreBtn), null);
+    p.snapshot([prompt("a"), signIn("s"), item()]);
+    assert.equal(shownBadge(p.moreBtn), "2");
+    assert.equal(p.moreBtn.getAttribute("aria-label"), "More, 2 items need you");
+    p.moreBtn.click();
+    var row = p.moreRow("Activity");
+    assert.equal(shownBadge(row), "2");
+    assert.equal(row.getAttribute("aria-label"), "Activity, 2 items need you");
+    p.leave("a");
+    assert.equal(shownBadge(row), "1", "the open sheet's row follows");
+    p.leave("s");
+    assert.equal(shownBadge(p.moreBtn), null);
+    assert.equal(p.moreBtn.getAttribute("aria-label"), "More");
+    assert.equal(row.getAttribute("aria-label"), "Activity");
   } });
 
 ROWS.forEach(function (row) {
   test(row.name, async function (t) {
     var p = await page(t);
-    await row.run(p);
+    await row.run(p, t);
   });
 });
 
 test("the module is in the page's client files and under the size ceiling", function () {
-  var fs = require("fs");
-  var path = require("path");
   ["activity-tray.js", "activity-rows.js", "activity-indicator.js", "activity-item.js", "activity-feed-store.js", "build-offer.js", "login-command.js"].forEach(function (name) {
     var text = fs.readFileSync(path.join(__dirname, "..", "lib", "public", "modules", name), "utf8");
     assert.ok(text.split("\n").length < 500, name + " stays under 500 lines");

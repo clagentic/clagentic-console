@@ -47,6 +47,13 @@ function parseHtml(html) {
   return root._children;
 }
 
+// The one position the page's modules use.
+FakeElement.prototype.insertAdjacentHTML = function (position, html) {
+  if (position !== "beforeend") throw new Error("insertAdjacentHTML: only beforeend is faked, got " + position);
+  var self = this;
+  parseHtml(String(html)).forEach(function (c) { self.appendChild(c); });
+};
+
 FakeElement.prototype.closest = function (tag) {
   for (var n = this; n; n = n._parent) if (n.tagName === tag.toUpperCase()) return n;
   return null;

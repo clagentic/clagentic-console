@@ -38,13 +38,6 @@ test("diagnostics.js: clear-all does not send any websocket message (client-side
   );
 });
 
-test("diagnostics.js: _updateBadge still hides the badge at zero count (reused unmodified)", () => {
-  var block = bodyOf(DIAGNOSTICS_JS, "function _updateBadge");
-
-  assert.match(block, /count === 0/, "_updateBadge must still check for zero count");
-  assert.match(block, /classList\.add\(\s*["']hidden["']\s*\)/, "_updateBadge must still hide the badge at zero");
-});
-
 test("diagnostics.js: addDiagnostic dedup logic is untouched (still consults _isDuplicateDiagnostic and returns early)", () => {
   var block = bodyOf(DIAGNOSTICS_JS, "export function addDiagnostic");
 
