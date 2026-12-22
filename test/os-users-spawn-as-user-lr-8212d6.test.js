@@ -2024,6 +2024,25 @@ LOOP_PERSON_ROWS.push({ id: "without os-users mode nothing is asked and nothing 
   } });
 });
 
+// A loop run again takes its mode and name from itself, not from the loop before.
+[["simple", "judge"], ["judge", "simple"]].forEach(function (pair) {
+  LOOP_PERSON_ROWS.push({ id: "a " + pair[0] + " loop run again after a " + pair[1] + " one keeps its own mode and name", drive: function () {
+    var armed = global.setTimeout;
+    global.setTimeout = function (f, delay) { return delay >= 60000 ? { unref: function () {} } : armed.apply(this, arguments); };
+    var h = loopCase(null, false, put("LOOP.json", JSON.stringify({ loopMode: pair[0] })));
+    h.engine.loopState.wizardData = { loopMode: pair[1], name: "the loop before" };
+    personSocket(h, PLAIN)({ type: "loop_registry_rerun", id: "loop_rec" });
+    assert.equal(h.engine.loopState.name, "rec");
+    assert.equal(h.made[0].title, "Task rec #1");
+    endTurn(h);
+    // A judged loop goes on to its judge; a simple one to its next iteration.
+    return until(function () { return h.made.length === 2; }, "the next turn").then(function () {
+      assert.equal(h.made[1].loop.role, pair[0] === "judge" ? "judge" : "coder");
+      if (pair[0] === "simple") assert.equal(h.engine.loopState.maxIterations, 5);
+    }).finally(function () { global.setTimeout = armed; });
+  } });
+});
+
 LOOP_PERSON_ROWS.forEach(function (row) {
   test("loop person: " + row.id, function () { return loopWorld(row.drive); });
 });
