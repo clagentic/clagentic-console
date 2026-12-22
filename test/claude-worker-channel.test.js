@@ -73,11 +73,13 @@ function collect(worker) {
       return false;
     });
   });
-  return function (match, label) {
+  function next(match, label) {
     var seen = messages.find(match);
     if (seen) return Promise.resolve(seen);
     return within(new Promise(function (resolve) { waiters.push({ match: match, resolve: resolve }); }), 20000, label);
-  };
+  }
+  next.all = messages;
+  return next;
 }
 
 function probe(call) {
@@ -90,10 +92,7 @@ async function query(extra, claudeExtra) {
     adapterOptions: { CLAUDE: Object.assign({ linuxUser: ACCOUNT }, claudeExtra) },
   }, extra));
   var worker = handle._adapterState.worker;
-  var next = collect(worker);
-  // The worker takes pushed messages once its query exists, which this shows.
-  var env = await next(probe("env"), "the query's start");
-  return { handle: handle, worker: worker, next: next, env: env };
+  return { handle: handle, worker: worker, next: collect(worker) };
 }
 
 function textOf(message) {
@@ -156,7 +155,8 @@ test("warmup, first query, resumed query and a second query on one worker all wo
   await end(second.worker);
 
   var resumed = await query({ resumeSessionId: "earlier-session" });
-  assert.ok(resumed.env.event.optionKeys.indexOf("resume") !== -1, "the resume reached the SDK");
+  var env = await resumed.next(probe("env"), "the resumed query's start");
+  assert.ok(env.event.optionKeys.indexOf("resume") !== -1, "the resume reached the SDK");
   await end(resumed.worker);
 });
 
@@ -252,4 +252,170 @@ test("the worker script run without the channel says so and exits", { timeout: 3
   });
   assert.equal(run.status, 1);
   assert.match(run.stderr, /Started without the daemon channel/);
+});
+
+function isType(type) {
+  return function (m) { return m.type === type; };
+}
+
+// The content of every user message the query was handed, in order.
+function received(next) {
+  return next.all.filter(probe("message")).map(function (m) { return m.event.message.message.content; });
+}
+
+function textBlock(text) {
+  return [{ type: "text", text: text }];
+}
+
+var IMAGE = { mediaType: "image/png", data: "aGVsbG8=" };
+// Three-byte and four-byte characters behind one single byte, far longer than
+// any one read, so reads end inside characters.
+var LONG_TEXT = "a" + "\u20ac\ud83d\ude00".repeat(200000);
+
+// One row per delivery, pushed the way the bridge does it: right behind
+// createQuery, then the end of input. All run on one worker, the first on a
+// fresh one and each later one as the next query on it.
+var DELIVERIES = [
+  {
+    name: "several messages and one with an image reach a fresh worker",
+    push: function (handle) {
+      handle.pushMessage("one");
+      handle.pushMessage("two");
+      handle.pushMessage("look", [IMAGE]);
+    },
+    expect: [textBlock("one"), textBlock("two"), [{ type: "image", source: { type: "base64", media_type: IMAGE.mediaType, data: IMAGE.data } }].concat(textBlock("look"))],
+  },
+  { name: "one message reaches the next query on the worker", push: function (handle) { handle.pushMessage("again"); }, expect: [textBlock("again")] },
+  { name: "a single-turn query answers its message and ends", claude: { singleTurn: true }, push: function (handle) { handle.pushMessage("only"); }, expect: [textBlock("only")] },
+  // Waits for the query first, so this row is about the channel's decoding alone.
+  { name: "a long text of multi-byte characters is unchanged both ways", waitForStart: true, push: function (handle) { handle.pushMessage(LONG_TEXT); }, expect: [textBlock(LONG_TEXT)] },
+];
+
+var deliveryWorker = null;
+
+DELIVERIES.forEach(function (row) {
+  test(row.name, { timeout: 30000 }, async function () {
+    var claudeExtra = Object.assign({}, row.claude, deliveryWorker ? { _workerState: { worker: deliveryWorker } } : {});
+    var q = await query({}, claudeExtra);
+    deliveryWorker = q.worker;
+    if (row.waitForStart) await q.next(probe("env"), "the query's start");
+    row.push(q.handle);
+    q.handle.endInput();
+    await q.next(isType("query_done"), "the query's end");
+    var got = received(q.next);
+    assert.equal(got.length, row.expect.length, "each message arrived once");
+    // Not deepEqual on the long text: its failure diff is unreadable.
+    assert.ok(JSON.stringify(got) === JSON.stringify(row.expect), "the messages arrived unchanged and in order");
+  });
+});
+
+test("a second query started while the first is ending gets its own message and end", { timeout: 30000 }, async function () {
+  var first = await query();
+  first.handle.pushMessage("first");
+  first.handle.endInput();
+  var second = await query({}, { _workerState: { worker: first.worker } });
+  second.handle.pushMessage("second");
+  await second.next(probe("message"), "the second query's message");
+  // Time for anything left of the first query to show up.
+  await new Promise(function (resolve) { setTimeout(resolve, 500); });
+  assert.equal(second.next.all.filter(isType("query_done")).length, 0, "the first query's end is not the second's");
+  second.handle.endInput();
+  await second.next(isType("query_done"), "the second query's end");
+  assert.deepEqual(received(second.next), [textBlock("second")]);
+  await end(second.worker);
+});
+
+// Starts a worker whose SDK takes a while to load, so what a row sends right
+// behind query_start is certain to arrive while there is no SDK query yet.
+async function slowQuery(env) {
+  alter = function (run) { Object.assign(run.options.env, { FAKE_AGENT_SDK_LOAD_MS: "500" }, env); };
+  try {
+    return await query();
+  } finally {
+    alter = null;
+  }
+}
+
+test("a stop sent while the SDK loads runs no turn and is reported as an aborted query", { timeout: 30000 }, async function () {
+  var q = await slowQuery();
+  q.handle.pushMessage("never run");
+  q.handle.abort();
+  var error = await q.next(isType("query_error"), "the abort");
+  assert.match(error.error, /aborted/);
+  assert.deepEqual(q.next.all.filter(isType("sdk_event")), [], "no query was run");
+  await end(q.worker);
+});
+
+// One row per control request that can arrive before the SDK query exists.
+var EARLY_CONTROLS = [
+  { send: { type: "set_model", requestId: "m", model: "other" }, reply: "worker_error" },
+  { send: { type: "set_effort", requestId: "e", effort: "high" }, reply: "worker_error" },
+  { send: { type: "set_permission_mode", requestId: "p", mode: "plan" }, reply: "worker_error" },
+  { send: { type: "stop_task", taskId: "t" }, reply: "worker_error" },
+  { send: { type: "cancel_message", requestId: "c", messageId: "x" }, reply: "cancel_message_response" },
+  { send: { type: "interrupt_query", requestId: "i" }, reply: "interrupt_response" },
+  { send: { type: "rewind_files", requestId: "r", uuid: "u" }, reply: "rewind_files_response" },
+  { send: { type: "runtime_control", requestId: "n", method: "mcpServerStatus", args: {} }, reply: "runtime_control_response" },
+];
+
+test("every control request sent before the query exists is answered", { timeout: 30000 }, async function () {
+  var q = await slowQuery();
+  for (var row of EARLY_CONTROLS) {
+    var seen = q.next.all.length;
+    q.worker.send(row.send);
+    var answer = await q.next(function (m) { return q.next.all.indexOf(m) >= seen && m.type === row.reply; }, row.send.type);
+    assert.ok(answer.error, row.send.type + " says why");
+    assert.equal(answer.requestId, row.send.requestId, row.send.type);
+  }
+  await end(q.worker);
+});
+
+// One row per way a message can be left without a query to take it.
+var UNDELIVERABLE = [
+  {
+    name: "the SDK fails to load",
+    start: function () {
+      var flag = path.join(SANDBOX, "fail-one-load");
+      fs.writeFileSync(flag, "");
+      return slowQuery({ FAKE_AGENT_SDK_FAIL_ONCE: flag });
+    },
+    send: function (q) { q.handle.pushMessage("lost"); },
+    reply: "query_error",
+    error: /Failed to load SDK/,
+  },
+  {
+    name: "it follows the end of input",
+    start: function () { return query(); },
+    send: function (q) { q.handle.endInput(); q.handle.pushMessage("late"); },
+    reply: "worker_error",
+    error: /not delivered/,
+    stillEnding: true,
+  },
+  {
+    name: "its query is over",
+    start: async function () {
+      var q = await query();
+      q.handle.endInput();
+      await q.next(isType("query_done"), "the query's end");
+      return q;
+    },
+    send: function (q) { q.handle.pushMessage("late"); },
+    reply: "worker_error",
+    error: /not delivered/,
+  },
+];
+
+UNDELIVERABLE.forEach(function (row) {
+  test("a message is reported when " + row.name + ", and the next query works", { timeout: 30000 }, async function () {
+    var q = await row.start();
+    row.send(q);
+    assert.match((await q.next(isType(row.reply), "the error")).error, row.error);
+    if (row.stillEnding) await q.next(isType("query_done"), "the first query's end");
+    var after = await query({}, { _workerState: { worker: q.worker } });
+    after.handle.pushMessage("after");
+    after.handle.endInput();
+    await after.next(isType("query_done"), "the next query's end");
+    assert.deepEqual(received(after.next), [textBlock("after")]);
+    await end(after.worker);
+  });
 });
