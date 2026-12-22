@@ -13,19 +13,8 @@
 // guard fails on a row whose file no longer holds a literal, so the list only
 // shrinks.
 
-var BATCH_B5 = "lr-d3e1ea";
-
-var BATCHES = [BATCH_B5];
-
-function unswept(batch, files) {
-  return files.map(function (name) {
-    return {
-      file: "lib/public/css/" + name + ".css",
-      batch: batch,
-      reason: "Not swept onto the scales yet; the batch task " + batch + " sweeps this file and removes the row.",
-    };
-  });
-}
+// The batch tasks that still sweep a whole file; none is left, so the list is empty.
+var BATCHES = [];
 
 var ALLOWLIST = [
   {
@@ -123,8 +112,32 @@ var ALLOWLIST = [
     keys: ["font-size: 40px"],
     reason: "The empty state's 40px icon size is past the largest type step (28px); rounding would move it 12px.",
   },
-]
-  .concat(unswept(BATCH_B5, ["scheduler-modal", "loop", "overlays", "messages", "filebrowser"]));
+  {
+    file: "lib/public/css/overlays.css",
+    keys: ["font-size: 36px"],
+    reason: "The install modal icon's 36px size is past the largest type step (28px); rounding would move it 8px.",
+  },
+  {
+    file: "lib/public/css/overlays.css",
+    keys: ["line-height: 56px"],
+    reason: "The PIN digit's 56px line height matches its 56px box height so the digit centres vertically, past the largest line-height step (20px); rounding would move it 36px.",
+  },
+  {
+    file: "lib/public/css/messages.css",
+    keys: ["60px"],
+    reason: "A message's 60px left padding clears the 36px avatar plus its gaps, past the largest spacing step (40px); rounding would move it 20px.",
+  },
+  {
+    file: "lib/public/css/filebrowser.css",
+    keys: ["60px"],
+    reason: "The project settings nav's and content's 60px top and bottom padding matches the 60px top offset of the close column beside them, past the largest spacing step (40px); rounding would move it 20px.",
+  },
+  {
+    file: "lib/public/css/filebrowser.css",
+    keys: ["font-size: 32px"],
+    reason: "The icon preview's 32px size is past the largest type step (28px); rounding would move it 4px.",
+  },
+];
 
 // Whether the declaration `decl` in the file `file` (a path relative to the
 // repository root, with forward slashes) is on the list. `rows` stands in for the
