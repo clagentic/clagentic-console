@@ -372,6 +372,16 @@ function userOf(acct) {
   return { id: "u-" + acct.name, username: acct.name, role: "admin", linuxUser: acct.name };
 }
 
+// A repository on disk whose owner is an account with the uid of its .git and
+// the groups of `acct`.
+function ownedRepo(acct) {
+  var repo = gitRepo("repo-");
+  var uid = fs.statSync(path.join(repo, ".git")).uid;
+  var owner = { name: "repo-owner-" + acct.name, uid: uid, gid: acct.gid, home: acct.home, shell: acct.shell, groups: acct.groups };
+  W.accounts.push(owner);
+  return { repo: repo, owner: owner };
+}
+
 // ---------------------------------------------------------------------------
 // The spawn sites. drive(acct) returns { refused: message|null, acct?: effective
 // account }, with every child the site started in W.calls. want is the program
@@ -451,20 +461,33 @@ var SPAWN_SITES = [
     },
   },
   {
-    // Git reads run as the repository owner's uid and gid alone, so the owner
-    // below has no supplementary groups whatever the caller shape.
-    id: "repository git", want: "git", ownerWithoutGroups: true, extraEnv: ["GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"],
+    // The repository's owner has the caller shape's groups; its primary group is
+    // the account's, which the .git folder's group need not be.
+    id: "repository git", want: "git", extraEnv: ["GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"],
     drive: async function (acct) {
-      var repo = fs.mkdtempSync(path.join(SANDBOX, "repo-"));
-      fs.mkdirSync(path.join(repo, ".git"));
-      var st = fs.statSync(path.join(repo, ".git"));
-      // The account that owns the repository: this one's groups, the stat's uid and gid.
-      var owner = { name: "repo-owner-" + acct.name, uid: st.uid, gid: st.gid, home: acct.home, shell: acct.shell, groups: [st.gid] };
-      W.accounts.push(owner);
+      var made = ownedRepo(acct);
       try {
-        require("../lib/project-git").runGit(["log", "-1"], { cwd: repo, osUsers: true, exec: function (c, a, o) { record(c, a, o); return ""; } });
-        return { refused: null, acct: owner };
-      } catch (e) { return { refused: e.message, acct: owner }; }
+        require("../lib/project-git").runGit(["log", "-1"], { cwd: made.repo, osUsers: true, exec: function (c, a, o) { record(c, a, o); return ""; } });
+        return { refused: null, acct: made.owner };
+      } catch (e) { return { refused: e.message, acct: made.owner }; }
+    },
+  },
+  {
+    id: "repository worktree add", want: "git",
+    drive: async function (acct) {
+      var made = ownedRepo(acct);
+      var res = require("../lib/worktree").createWorktree(made.repo, "feat", "feat", "main", { osUsers: true });
+      return { refused: res.ok ? null : res.error, acct: made.owner };
+    },
+  },
+  {
+    // A uid without an account entry has no groups whatever the caller shape.
+    id: "repository git, an owner without an account entry", want: "git", ownerWithoutGroups: true, extraEnv: ["GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"],
+    drive: async function () {
+      var repo = gitRepo("repo-unlisted-");
+      var uid = fs.statSync(path.join(repo, ".git")).uid;
+      require("../lib/project-git").runGit(["log", "-1"], { cwd: repo, osUsers: true, exec: function (c, a, o) { record(c, a, o); return ""; } });
+      return { refused: null, acct: { name: String(uid), uid: uid, gid: uid, groups: [], home: "/" } };
     },
   },
   {
@@ -506,7 +529,7 @@ SPAWN_SITES.forEach(function (site) {
     if (!site.ownerWithoutGroups) {
       var refusedRun = await runSite(site, GROUPED, { setpriv: false });
       assert.match(String(refusedRun.result.refused), /supplementary groups/);
-      assert.match(String(refusedRun.result.refused), /setpriv/);
+      assert.match(String(refusedRun.result.refused), /setpriv is not installed/);
       assert.equal(callFor(refusedRun.calls, site.want), null, "nothing was started without the groups");
     }
 

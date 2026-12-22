@@ -24,6 +24,7 @@ var { attachPermissions } = require("../lib/users-permissions");
 var { attachFilesystem } = require("../lib/project-filesystem");
 var { createFileAccess, resolveGitPath } = require("../lib/project-file-scope");
 var projectGit = require("../lib/project-git");
+var worktree = require("../lib/worktree");
 var { createProjectAccess } = require("../lib/project-access");
 var { validateEnvString } = require("../lib/project");
 
@@ -468,6 +469,11 @@ test("in os-users mode files are read, listed and written as the user's own iden
 
 // --- Git runs as the repository's owner, with repo-driven programs off --------
 
+// The account's primary group, as the account database gives it.
+function primaryGroup(uid) {
+  return Number(execFileSync("id", ["-g", String(uid)], { encoding: "utf8" }));
+}
+
 function recordingExec() {
   var calls = [];
   function exec(bin, argv, execOpts) { calls.push({ bin: bin, argv: argv, opts: execOpts }); return ""; }
@@ -481,7 +487,7 @@ test("in os-users mode git runs as the uid that owns the repository, never as th
   var st = fs.statSync(path.join(REPO, ".git"));
   var call = exec.calls[0];
   assert.equal(call.opts.uid, st.uid, "the owner's uid, not the viewer's 4242");
-  assert.equal(call.opts.gid, st.gid);
+  assert.equal(call.opts.gid, primaryGroup(st.uid));
   assert.ok(call.opts.uid !== 4242);
   assert.equal(JSON.stringify(call).indexOf("safe.directory"), -1, "no safe.directory in argv or env");
   assert.equal(call.opts.env.GIT_CONFIG_COUNT, undefined);
@@ -510,10 +516,11 @@ test("a project in a subdirectory of its repository runs git as the repository's
   var st = fs.statSync(path.join(REPO, ".git"));
   assert.equal(projectGit.findRepositoryRoot(sub), REPO);
   assert.equal(projectGit.findRepositoryRoot(REPO), REPO);
-  assert.deepEqual(projectGit.repositoryOwner(sub), { uid: st.uid, gid: st.gid });
+  var owner = projectGit.repositoryOwner(sub);
+  assert.deepEqual([owner.uid, owner.gid], [st.uid, primaryGroup(st.uid)]);
   projectGit.runGit(["log", "-1"], { cwd: sub, osUsers: true, exec: exec });
   assert.equal(exec.calls[0].opts.uid, st.uid);
-  assert.equal(exec.calls[0].opts.gid, st.gid);
+  assert.equal(exec.calls[0].opts.gid, primaryGroup(st.uid));
   assert.equal(exec.calls[0].opts.cwd, sub, "git still runs in the project directory");
 });
 
@@ -535,6 +542,185 @@ test("a directory with no repository above it is refused, and so is an unreadabl
   assert.equal(projectGit.findRepositoryRoot(bare), null);
   assert.throws(function () { projectGit.runGit(["log", "-1"], { cwd: path.join(bare, "sub"), osUsers: true, exec: exec }); }, /repository owner/);
   assert.equal(exec.calls.length, 0);
+});
+
+// Which account owns a repository, and which links on the way to it are
+// followed. One table. Nothing here needs root: who a link and an entry belong
+// to is given at the fs boundary, and no git process is started. None of the
+// uids has an account entry.
+var OWNER_UID = 61001;
+var OTHER_UID = 61002;
+var CONSOLE_UID = 61003;
+
+// `owners` maps a real path to the uid it reads as belonging to.
+function withOwners(owners, swap, fn) {
+  var real = { lstatSync: fs.lstatSync, statSync: fs.statSync, fstatSync: fs.fstatSync, openSync: fs.openSync };
+  var geteuid = process.geteuid;
+  function give(st, at) {
+    return owners[at] === undefined ? st : Object.assign(st, { uid: owners[at], gid: owners[at] });
+  }
+  fs.lstatSync = function (p) { return give(real.lstatSync.apply(fs, arguments), p); };
+  fs.statSync = function (p) { return give(real.statSync.apply(fs, arguments), fs.realpathSync(p)); };
+  fs.fstatSync = function (fd) { return give(real.fstatSync.apply(fs, arguments), fs.readlinkSync("/proc/self/fd/" + fd)); };
+  fs.openSync = function (p) {
+    if (swap && p === swap.at) swap.run();
+    return real.openSync.apply(fs, arguments);
+  };
+  process.geteuid = function () { return CONSOLE_UID; };
+  try { return fn(); } finally {
+    Object.assign(fs, real);
+    process.geteuid = geteuid;
+  }
+}
+
+// A repository at base/area/repo with a subdirectory.
+function repoAt(base) {
+  var repo = path.join(base, "area", "repo");
+  fs.mkdirSync(path.join(repo, ".git"), { recursive: true });
+  fs.mkdirSync(path.join(repo, "sub"));
+  return repo;
+}
+
+// Each returns { cwd, entry, link }: the project folder, the real .git entry
+// and the link on the way to it, if there is one.
+function projectPathLink(base) {
+  var repo = repoAt(base);
+  fs.symlinkSync(repo, path.join(base, "project"));
+  return { cwd: path.join(base, "project"), entry: path.join(repo, ".git"), link: path.join(base, "project") };
+}
+function folderAboveLink(base) {
+  var repo = repoAt(base);
+  fs.symlinkSync("area", path.join(base, "alias"));
+  return { cwd: path.join(base, "alias", "repo"), entry: path.join(repo, ".git"), link: path.join(base, "alias") };
+}
+function gitEntryLink(base) {
+  var repo = repoAt(base);
+  var moved = path.join(base, "gitdir");
+  fs.renameSync(path.join(repo, ".git"), moved);
+  fs.symlinkSync(moved, path.join(repo, ".git"));
+  return { cwd: repo, entry: moved, link: path.join(repo, ".git") };
+}
+function subdirectoryLink(base) {
+  var repo = repoAt(base);
+  fs.symlinkSync(path.join(repo, "sub"), path.join(base, "project"));
+  return { cwd: path.join(base, "project"), entry: path.join(repo, ".git"), link: path.join(base, "project") };
+}
+function subdirectory(base) {
+  var repo = repoAt(base);
+  return { cwd: path.join(repo, "sub"), entry: path.join(repo, ".git") };
+}
+function realWorktree(base) {
+  var main = path.join(base, "main");
+  fs.mkdirSync(main);
+  var env = Object.assign({}, process.env, { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" });
+  [["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "first"], ["worktree", "add", "-q", path.join(base, "tree")]].forEach(function (args) {
+    execFileSync("git", args, { cwd: main, env: env, stdio: "pipe" });
+  });
+  return { cwd: path.join(base, "tree"), entry: path.join(base, "tree", ".git") };
+}
+function submoduleFile(base) {
+  var repo = repoAt(base);
+  var module = path.join(repo, "module");
+  fs.mkdirSync(module);
+  fs.writeFileSync(path.join(module, ".git"), "gitdir: ../.git/modules/module\n");
+  return { cwd: module, entry: path.join(module, ".git") };
+}
+
+// The entry is replaced after it was located and before it is opened.
+function replacedByFolderLink(base, made) {
+  var repo = path.dirname(made.entry);
+  var other = path.join(base, "other");
+  fs.mkdirSync(path.join(other, ".git"), { recursive: true });
+  fs.renameSync(repo, repo + "-moved");
+  fs.symlinkSync(other, repo);
+}
+function replacedByLink(base, made) {
+  fs.renameSync(made.entry, made.entry + "-moved");
+  fs.symlinkSync(made.entry + "-moved", made.entry);
+}
+
+// `link` is who the link belongs to. A row with `refused` starts nothing.
+var OWNER_ROWS = [
+  { id: "a project path that is a link of uid 0 is followed", make: projectPathLink, link: 0 },
+  { id: "a project path that is a link of the console's account is followed", make: projectPathLink, link: CONSOLE_UID },
+  { id: "a project path that is a link of the repository's owner is followed", make: projectPathLink, link: OWNER_UID },
+  { id: "a project path that is a link into a subdirectory of the repository is followed", make: subdirectoryLink, link: 0 },
+  { id: "a folder above the project that is a link of the repository's owner is followed", make: folderAboveLink, link: OWNER_UID },
+  { id: ".git as a link of the repository's owner is followed", make: gitEntryLink, link: OWNER_UID },
+  { id: "a project path that is a link of another account is refused", make: projectPathLink, link: OTHER_UID, refused: true },
+  { id: "a folder above the project that is a link of another account is refused", make: folderAboveLink, link: OTHER_UID, refused: true },
+  { id: ".git as a link of another account is refused", make: gitEntryLink, link: OTHER_UID, refused: true },
+  { id: "an entry reached through another folder when it is opened is refused", make: subdirectory, swap: replacedByFolderLink, refused: true },
+  { id: "an entry that is a link when it is opened is refused", make: subdirectory, swap: replacedByLink, refused: true },
+  { id: "a project in a subdirectory runs as the owner", make: subdirectory },
+  { id: "a worktree made by git runs as the owner of its .git file", make: realWorktree },
+  { id: "a submodule's .git file decides by its own owner", make: submoduleFile },
+];
+
+// What git is asked for. A refused row is asked all three ways; `read` throws
+// and the worktree calls report.
+var ASKS = {
+  "a read": function (cwd, exec) { projectGit.runGit(["log", "-1"], { cwd: cwd, osUsers: true, exec: exec }); },
+  "adding a worktree": function (cwd) { report(worktree.createWorktree(cwd, "feat", "feat", "main", { osUsers: true })); },
+  "removing a worktree": function (cwd) { report(worktree.removeWorktree(cwd, "feat", { osUsers: true })); },
+};
+function report(res) {
+  if (!res.ok) throw new Error(res.error);
+}
+
+OWNER_ROWS.forEach(function (row) {
+  // The replaced-entry rows are about the lookup, which all three share.
+  var asks = row.refused && !row.swap ? Object.keys(ASKS) : ["a read"];
+  asks.forEach(function (ask) {
+    test("repository owner: " + row.id + (asks.length > 1 ? ", for " + ask : ""), function () {
+      var base = fs.realpathSync(fs.mkdtempSync(path.join(SANDBOX, "owner-")));
+      var made = row.make(base);
+      var owners = {};
+      owners[made.entry] = OWNER_UID;
+      if (made.link) owners[made.link] = row.link;
+      var swap = row.swap && { at: made.entry, run: function () { swap.at = null; row.swap(base, made); } };
+      var exec = recordingExec();
+      var open = fs.readdirSync("/proc/self/fd").length;
+      withOwners(owners, swap, function () {
+        function asked() { ASKS[ask](made.cwd, exec); }
+        if (!row.refused) {
+          asked();
+          assert.deepEqual([exec.calls[0].opts.uid, exec.calls[0].opts.gid], [OWNER_UID, OWNER_UID]);
+          return;
+        }
+        var link = row.swap ? "$" : ": the link " + made.link + " belongs";
+        assert.throws(asked, new RegExp("^Error: Cannot determine the repository owner" + link));
+        assert.equal(exec.calls.length, 0, "git was not started");
+      });
+      assert.equal(fs.readdirSync("/proc/self/fd").length, open, "no descriptor is left open");
+    });
+  });
+});
+
+test("as another user: a link is followed or refused by who it belongs to", function (t) {
+  if (typeof process.getuid !== "function" || process.getuid() !== 0) {
+    t.skip("needs root to give a link to another uid");
+    return;
+  }
+  var OWNER = 65534;
+  var mine = hostileRepo();
+  var theirs = hostileRepo();
+  execFileSync("chown", ["-R", OWNER + ":" + OWNER, theirs.dir]);
+  fs.chmodSync(SANDBOX, 0o755);
+  var toTheirs = theirs.dir + "-link";
+  fs.symlinkSync(theirs.dir, toTheirs);
+  assert.match(projectGit.runGit(["log", "--format=%s", "-1"], { cwd: toTheirs, osUsers: true }), /second/);
+  var toMine = mine.dir + "-link";
+  fs.symlinkSync(mine.dir, toMine);
+  fs.lchownSync(toMine, OWNER, OWNER);
+  var gitLink = fs.mkdtempSync(path.join(SANDBOX, "git-link-"));
+  fs.symlinkSync(path.join(mine.dir, ".git"), path.join(gitLink, ".git"));
+  fs.lchownSync(path.join(gitLink, ".git"), OWNER, OWNER);
+  [[toMine, toMine], [gitLink, path.join(gitLink, ".git")]].forEach(function (pair) {
+    assert.throws(function () { projectGit.runGit(["log", "-1"], { cwd: pair[0], osUsers: true }); }, function (e) {
+      return e.message.indexOf("the link " + pair[1]) !== -1;
+    });
+  });
 });
 
 test("every call switches off the programs a repository can name, and diff rendering skips external drivers and textconv", function () {
