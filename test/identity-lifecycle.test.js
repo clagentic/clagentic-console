@@ -69,7 +69,8 @@ function providerSource(mode, logFile, ownRoot) {
     "    const enc = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');",
     "    const now = Math.floor(Date.now() / 1000);",
     "    const claims = { iss: 'matrix://x', sub: 'runtime:' + rt, act: { sub: 'runtime:' + rt }, roles: [], grade: 'workload',",
-    "      rt: { id: rt, version: '1' }, sid: 's', origin: MODE.claim || origin, dir, iat: now, exp: now + 600, jti: 'j', cia: 1 };",
+    "      rt: { id: rt, version: '1' }, sid: 's', origin: MODE.claim || origin, dir, iat: now, exp: now + 600, jti: 'j',",
+    "      cia: MODE.claim === 'driven' ? 2 : 1 };",
     "    const assertion = enc({ alg: 'EdDSA', kid: 'k' }) + '.' + enc(claims) + '.sig';",
     "    if (MODE.own) { fs.writeFileSync(path.join(dir, 'identity.jwt'), assertion, { mode: 0o600 }); return { dir }; }",
     "    return { dir, assertion };",
@@ -209,14 +210,20 @@ test("provider that throws after taking a directory: the directory is removed", 
 
 // --- Exit: the session is refused ---
 
+// Origins that say a person started the session, which REQUEST (a loop) did not.
+var PERSON_CLAIMS = ["human", "driven"];
+
 test("refused session from a ctx-allocated directory: removed, and the provider is released once", async function () {
-  var s = setup({ claim: "human" });
-  var lease = await s.identity.begin(REQUEST);
-  assert.equal(lease.dir, null);
-  assert.equal(lease.record.unavailable, "origin_mismatch");
-  assert.deepEqual(s.spawnEntries(), []);
-  await pause(100);
-  assert.equal(s.releases().length, 1, "a refused session was yielded, so the provider is told it ended");
+  for (var i = 0; i < PERSON_CLAIMS.length; i++) {
+    var s = setup({ claim: PERSON_CLAIMS[i] });
+    var lease = await s.identity.begin(REQUEST);
+    assert.equal(lease.dir, null, PERSON_CLAIMS[i]);
+    assert.equal(lease.record.unavailable, "origin_mismatch", PERSON_CLAIMS[i]);
+    assert.match(lease.notice, /could not obtain an identity/);
+    assert.deepEqual(s.spawnEntries(), []);
+    await pause(100);
+    assert.equal(s.releases().length, 1, "a refused session was yielded, so the provider is told it ended");
+  }
 });
 
 test("refused session from the provider's own directory: the console leaves it whole, provider released once", async function () {
