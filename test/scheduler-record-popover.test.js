@@ -178,6 +178,22 @@ var ACTIONS = [
       assert.equal(s.byId["sched-create-title"].value, "Nightly");
       return s.sent.slice();
     } },
+  { name: "a yes to the question sends the form again, so a second click does not; after a cancel it does",
+    run: function (s) {
+      fire(popoverButton(s, "edit"));
+      var submit = s.byId["sched-create-submit"];
+      ["sched-create-date", "sched-create-date-picker"].forEach(function (id) { s.byId[id].value = "2999-01-01"; });
+      s.byId["sched-create-task"].value = "loop_a";
+      fire(submit);
+      s.config.handleScheduleFormAsked();
+      s.config.handleScheduleFormResent({ type: "loop_registry_update" });
+      fire(submit);
+      assert.equal(s.sent.length, 1, "not sent again after a yes");
+      s.config.handleScheduleFormAsked();
+      fire(submit);
+      assert.equal(s.sent.length, 2, "sent again after a cancel");
+      return s.sent.slice();
+    } },
   { name: "Pause sends loop_registry_toggle",
     run: function (s) { fire(popoverButton(s, "toggle")); return [{ type: "loop_registry_toggle", id: "s1" }]; } },
   { name: "Re-run sends loop_registry_rerun",

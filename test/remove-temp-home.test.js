@@ -112,8 +112,8 @@ test("removeTempHome fails naming the pid of a child that outlives the bound", a
 var ORPHAN_WRITER = [
   "var fs = require('fs'); var home = process.argv[1];",
   "setInterval(function () {",
-  "  fs.mkdirSync(home + '/console', { recursive: true });",
   "  try {",
+  "    fs.mkdirSync(home + '/console', { recursive: true });",
   "    fs.writeFileSync(home + '/console/state.json', String(Date.now()));",
   "  } catch (e) {",
   "    if (e.code !== 'ENOENT') throw e;",

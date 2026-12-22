@@ -2054,8 +2054,7 @@ LOOP_PERSON_ROWS.push({ id: "without os-users mode nothing is asked and nothing 
 // A loop run again takes its mode and name from itself, not from the loop before.
 [["simple", "judge"], ["judge", "simple"]].forEach(function (pair) {
   LOOP_PERSON_ROWS.push({ id: "a " + pair[0] + " loop run again after a " + pair[1] + " one keeps its own mode and name", drive: function () {
-    var armed = global.setTimeout;
-    global.setTimeout = function (f, delay) { return delay >= 60000 ? { unref: function () {} } : armed.apply(this, arguments); };
+    return unwatched(function () {
     var h = loopCase(null, false, put("LOOP.json", JSON.stringify({ loopMode: pair[0] })));
     h.engine.loopState.wizardData = { loopMode: pair[1], name: "the loop before" };
     personSocket(h, PLAIN)({ type: "loop_registry_rerun", id: "loop_rec" });
@@ -2066,7 +2065,8 @@ LOOP_PERSON_ROWS.push({ id: "without os-users mode nothing is asked and nothing 
     return until(function () { return h.made.length === 2; }, "the next turn").then(function () {
       assert.equal(h.made[1].loop.role, pair[0] === "judge" ? "judge" : "coder");
       if (pair[0] === "simple") assert.equal(h.engine.loopState.maxIterations, 5);
-    }).finally(function () { global.setTimeout = armed; });
+    });
+    });
   } });
 });
 
@@ -2141,6 +2141,44 @@ LOOP_PERSON_ROWS.push({ id: "a resumed run still gets its own handoff", drive: f
     fs.rmSync(require("../lib/loop-handoff").getHandoffDir("loop_rec"), { recursive: true, force: true });
   });
 } });
+
+LOOP_PERSON_ROWS.push({ id: "a start after a preview asks", drive: function () {
+  var h = loopCase(null);
+  var send = personSocket(h, PLAIN);
+  send({ type: "ralph_preview_files" });
+  var preview = h.sent.filter(function (m) { return m.type === "ralph_files_content"; })[0];
+  assert.equal(preview.fingerprint, undefined);
+  send(Object.assign({ type: "loop_start", maxIterations: 1 }, preview.fingerprint ? { seenText: preview.fingerprint } : {}));
+  assert.equal(asked(h).length, 1);
+  assert.equal(h.made.length, 0);
+} });
+
+// Something other than a regular file in the place of a loop's file.
+[
+  { id: "a directory", make: function (p) { fs.mkdirSync(p); } },
+  { id: "a named pipe", make: function (p) { real.execFileSync("mkfifo", [p]); }, pipe: true },
+].forEach(function (row) {
+  LOOP_PERSON_ROWS.push({ id: "with " + row.id + " in the place of JUDGE.md the list and a start answer at once", drive: function () {
+    var h = loopCase(U_GROUPED, true, drop("JUDGE.md"));
+    var target = loopPath(h, "JUDGE.md");
+    row.make(target);
+    // A read that waits for the pipe is let go after a while, and shows as slow.
+    var release = row.pipe ? real.spawn(process.execPath, ["-e",
+      "var fs=require('fs');setTimeout(function(){setInterval(function(){try{fs.closeSync(fs.openSync(process.argv[1],fs.constants.O_WRONLY|fs.constants.O_NONBLOCK))}catch(e){if(e.code!=='ENXIO')throw e}},100)},4000)",
+      target], { stdio: "ignore" }) : null;
+    try {
+      var from = Date.now();
+      assert.match(h.engine.getSchedules()[0].notRunning, FILES_CHANGED);
+      tickWithSetpriv(h);
+      assert.equal(h.made.length, 0);
+      personSocket(h, PLAIN)({ type: "loop_registry_rerun", id: "loop_rec" });
+      assert.equal(asked(h)[0].judge, null);
+      assert.ok(Date.now() - from < 3000, "answered at once");
+    } finally {
+      if (release) release.kill("SIGKILL");
+    }
+  } });
+});
 
 LOOP_PERSON_ROWS.forEach(function (row) {
   test("loop person: " + row.id, function () { return loopWorld(row.drive); });

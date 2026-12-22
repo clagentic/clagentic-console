@@ -1,7 +1,6 @@
 "use strict";
 
-// The page's side of taking a loop on: the question, the preview and the
-// new-loop form. No browser: the real modules run over the hand-built DOM.
+// The page's side of taking a loop on: the question and the new-loop form. No browser: the real modules run over the hand-built DOM.
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
@@ -22,23 +21,30 @@ var ROWS = [
   { name: "a yes sends the same request with the fingerprint of what was shown", button: ".confirm-ok",
     sent: [{ type: "loop_registry_rerun", id: "loop_a", seenText: "abc" }] },
   { name: "a cancel sends nothing", button: ".confirm-cancel", sent: [] },
+  { name: "a yes without a connection keeps the question open and says so", button: ".confirm-ok", closed: true,
+    sent: [], says: "The connection is not open." },
 ];
 
 test("the question about a loop's files", async function (t) {
   await dom.setupToolsEnv(t);
   var sent = [];
-  (await import(dom.moduleUrl("ws-ref.js"))).setWs({ readyState: 1, send: function (body) { sent.push(JSON.parse(body)); } });
+  var socket = { readyState: 1, send: function (body) { sent.push(JSON.parse(body)); } };
+  (await import(dom.moduleUrl("ws-ref.js"))).setWs(socket);
   var mod = await import(dom.moduleUrl("loop-text-confirm.js"));
   ROWS.forEach(function (row) {
     sent.length = 0;
-    mod.showLoopTextConfirm(QUESTION);
+    socket.readyState = row.closed ? 3 : 1;
+    var resent = [];
+    mod.showLoopTextConfirm(QUESTION, function (request) { resent.push(request); });
     var modal = global.document.body.querySelectorAll(".loop-text-files")[0];
     assert.deepEqual(modal.querySelectorAll("pre").map(function (p) { return p.textContent; }),
       [QUESTION.prompt, "(no such file)", "{}"], row.name);
     var button = global.document.body.querySelectorAll(row.button)[0];
     (button._listeners.click || []).forEach(function (fn) { fn({ stopPropagation: function () {} }); });
     assert.deepEqual(sent, row.sent, row.name);
-    assert.equal(global.document.body.querySelectorAll(".loop-text-files").length, 0, row.name + ": closed");
+    assert.deepEqual(resent, row.sent.length ? [QUESTION.request] : [], row.name + ": told once sent");
+    assert.equal(global.document.body.querySelectorAll(".loop-text-files").length, row.says ? 1 : 0, row.name + ": open only when it says why");
+    if (row.says) assert.equal(global.document.body.querySelectorAll(".loop-text-error")[0].textContent, row.says, row.name);
   });
 });
 
@@ -63,34 +69,6 @@ function byId() {
   };
   return global.document.getElementById;
 }
-
-var PREVIEW_ROWS = [
-  { name: "with a fingerprint, LOOP.json has a tab", content: { prompt: "p", judge: "j", fingerprint: "abc", loopJson: "{}" }, hidden: false },
-  { name: "without one, the preview is as before", content: { prompt: "p", judge: "j", fingerprint: null }, hidden: true },
-];
-
-test("the preview of a loop's files", async function (t) {
-  await dom.setupToolsEnv(t);
-  global.location = { pathname: "/p/test/", hash: "" };
-  global.requestAnimationFrame = function (fn) { fn(); return 0; };
-  global.document.querySelectorAll = function () { return []; };
-  var element = byId();
-  var tab = make("button", null, "ralph-tab");
-  tab.setAttribute("data-tab", "settings-file");
-  var query = global.document.querySelector;
-  global.document.querySelector = function (sel) {
-    if (sel.indexOf('data-tab="settings-file"') !== -1) return tab;
-    return sel.indexOf("ralph-preview-modal") !== -1 ? null : query.call(global.document, sel);
-  };
-  var store = (await import(dom.moduleUrl("store.js"))).store;
-  var mod = await import(dom.moduleUrl("app-loop-ui.js"));
-  PREVIEW_ROWS.forEach(function (row) {
-    store.set({ ralphCraftingSource: "ralph", ralphPreviewContent: row.content, ralphFilesReady: { bothReady: true }, currentModels: [] });
-    element("ralph-preview-body");
-    mod.openRalphPreviewModal();
-    assert.equal(tab.classList.contains("hidden"), row.hidden, row.name);
-  });
-});
 
 var WIZARD_ROWS = [
   { name: "a refusal keeps the form open, with its text and the reason", result: { ok: false, text: "A loop is already running in this project: rec." }, open: true, says: "A loop is already running in this project: rec." },
