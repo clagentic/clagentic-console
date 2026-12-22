@@ -238,6 +238,26 @@ STOP_ROWS.forEach(function (row) {
   });
 });
 
+test("a finished scheduled loop leaves no schedule behind for a later loop to report", async function () {
+  var loop = makeLoop("done-then-hand", "simple", 1);
+  var run = await runUpTo(loop, "done-then-hand", "simple", 1, "coder");
+  run.turn.onQueryComplete(run.turn);
+  var scheduled = await run.browser.waitFor(function (m) { return m.type === "schedule_run_finished"; });
+  assert.equal(scheduled.recordId, run.recordId);
+  run.browser.ws.terminate();
+  await harness.settle(200);
+  await run.context.ctx.destroy(RESTART);
+
+  var next = await reload(loop, "done-then-hand-again");
+  next.browser.send({ type: "loop_start", maxIterations: 1 });
+  var turn = await until(function () { return next.context.turns[0]; }, "the loop started by hand");
+  turn.onQueryComplete(turn);
+  await next.browser.waitFor(function (m) { return m.type === "loop_finished"; });
+  await harness.settle(200);
+  assert.deepEqual(next.browser.inbox.filter(function (m) { return m.type === "schedule_run_finished"; }), []);
+  next.browser.ws.terminate();
+});
+
 var STOPPING_ROWS = [
   { name: "the aborted turn completes during the shutdown", slug: "stop-done", completes: true },
   { name: "the daemon exits before the turn completes", slug: "stop-gone", completes: false },
