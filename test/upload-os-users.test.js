@@ -17,6 +17,8 @@ var ACCOUNTS = { "acct-owner": { uid: 61001, gid: 61101 }, "acct-writer": { uid:
 var H = null;
 var chowns = [];
 var refuseChownOf = null; // "file" or "folder"
+var owners = new Map(); // upload path -> the account it was handed to
+var asAccount = []; // the node processes started with a uid
 
 function isUploadPath(p) {
   return String(p).indexOf(path.join(os.tmpdir(), "clagentic-console-upload-")) === 0;
@@ -24,13 +26,24 @@ function isUploadPath(p) {
 
 function fakeBoundary() {
   var realExec = childProcess.execFileSync;
-  childProcess.execFileSync = function (cmd, args) {
+  childProcess.execFileSync = function (cmd, args, options) {
+    // Recorded, then run for real as the runner, which made these folders.
+    if (cmd === process.execPath && options && options.uid !== undefined) {
+      asAccount.push({ uid: options.uid, gid: options.gid });
+      return realExec.call(childProcess, cmd, args, Object.assign({}, options, { uid: undefined, gid: undefined }));
+    }
     var name = cmd === "getent" && args[0] === "passwd" ? args[1] : (cmd === "id" ? args[1] : null);
     if (!name) return realExec.apply(childProcess, arguments);
+    name = Object.keys(ACCOUNTS).find(function (n) { return n === name || String(ACCOUNTS[n].uid) === name; }) || name;
     var account = ACCOUNTS[name];
     if (!account) throw Object.assign(new Error("no such account"), { status: cmd === "getent" ? 2 : 1 });
     if (cmd === "getent") return name + ":x:" + account.uid + ":" + account.gid + "::/nonexistent:/bin/sh\n";
     return account.gid + "\n";
+  };
+  var realLstat = fs.lstatSync;
+  fs.lstatSync = function (p) {
+    var st = realLstat.apply(fs, arguments);
+    return owners.has(p) ? Object.assign(st, owners.get(p)) : st;
   };
   var realChown = fs.chownSync;
   fs.chownSync = function (p, uid, gid) {
@@ -38,6 +51,7 @@ function fakeBoundary() {
     var isFolder = fs.lstatSync(p).isDirectory();
     if (refuseChownOf === (isFolder ? "folder" : "file")) throw Object.assign(new Error("chown refused"), { code: "EPERM" });
     chowns.push({ path: p, uid: uid, gid: gid, mode: fs.lstatSync(p).mode & 0o777, content: isFolder ? null : fs.readFileSync(p, "utf8") });
+    owners.set(p, { uid: uid, gid: gid });
   };
 }
 
@@ -106,4 +120,28 @@ test("an upload is handed to the account that runs its session, or not kept", as
       { path: path.dirname(out.path), uid: account.uid, gid: account.gid, mode: 0o700, content: null },
     ], row.id);
   }
+});
+
+// Runs after the uploads above, which left several folders for each account.
+test("removing a project removes each account's upload folders in one process of that account", function () {
+  var folders = Array.from(owners.keys()).filter(function (p) { return path.basename(p).indexOf("clagentic-console-upload-") === 0 && fs.existsSync(p); });
+  assert.ok(folders.length > 2, "several uploads");
+  var recursive = [];
+  var realRm = fs.rmSync;
+  var realEuid = process.geteuid;
+  fs.rmSync = function (p, options) {
+    if (options && options.recursive && isUploadPath(p)) recursive.push(p);
+    return realRm.apply(fs, arguments);
+  };
+  process.geteuid = function () { return 0; };
+  asAccount = [];
+  try {
+    H.relay.removeProject("pub");
+  } finally {
+    fs.rmSync = realRm;
+    process.geteuid = realEuid;
+  }
+  assert.deepEqual(asAccount.sort(function (a, b) { return a.uid - b.uid; }), [ACCOUNTS["acct-owner"], ACCOUNTS["acct-writer"]]);
+  assert.deepEqual(recursive, [], "the console removes none of them recursively itself");
+  assert.deepEqual(folders.filter(function (p) { return fs.existsSync(p); }), []);
 });
