@@ -738,9 +738,18 @@ test("a project for which git is not started has the reason in the log once, unt
       owners[repo] = OTHER_UID;
       ask();
       assert.deepEqual(logged, [differ, differ], "logged again after git started there");
-      fs.rmdirSync(path.join(repo, ".git"));
+      var gitEntry = path.join(repo, ".git");
+      var moved = path.join(base, "gitdir");
+      fs.renameSync(gitEntry, moved);
+      fs.symlinkSync(moved, gitEntry);
+      owners[moved] = OWNER_UID;
+      owners[gitEntry] = OTHER_UID;
+      owners[repo] = OWNER_UID;
       ask();
       assert.equal(logged.length, 3, "logged again when the reason changes");
+      fs.unlinkSync(gitEntry);
+      ask();
+      assert.equal(logged.length, 3, "a folder without a repository is refused and not logged");
     });
   } finally {
     console.error = realError;
