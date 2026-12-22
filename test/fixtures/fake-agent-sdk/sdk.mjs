@@ -96,6 +96,13 @@ export function query({ prompt, options }) {
       });
       emit({ type: "fake_probe", call: "canUseTool", result });
     }
+    // The end of the input ends the stream, as the real Query's does.
+    closed = true;
+    if (wake) {
+      const w = wake;
+      wake = null;
+      w();
+    }
   })();
 
   emit({ type: "system", subtype: "init" });
