@@ -67,7 +67,7 @@ function sessionId(spec) {
   if (spec === "unknown") return 999999;
   var id = null;
   H.relay.forEachProject(function (ctx, slug) {
-    if (slug === "pub") id = ctx.sm.createSessionRaw({ ownerId: H.people[spec.owner].id, sessionVisibility: spec.visibility }).localId;
+    if (slug === "pub") id = ctx.sm.createSessionRaw({ ownerId: spec.owner && H.people[spec.owner].id, sessionVisibility: spec.visibility }).localId;
   });
   return id;
 }
@@ -79,6 +79,7 @@ var UPLOADS = [
   { id: "another writer, for a shared session", by: "writer", session: { owner: "owner" }, account: "acct-owner" },
   { id: "no session", by: "writer", account: "acct-writer" },
   { id: "a session that does not exist", by: "writer", session: "unknown", account: "acct-writer" },
+  { id: "a session with no owner yet", by: "owner", session: {}, account: "acct-owner" },
   { id: "another user's private session", by: "writer", session: { owner: "owner", visibility: "private" }, status: 403, error: /session is not available/ },
   { id: "a session owner whose account is gone", by: "writer", session: { owner: "gone" }, status: 403, error: /acct-gone no longer exists/ },
   { id: "chown of the file refused", by: "owner", session: { owner: "owner" }, refuse: "file", status: 500, error: /chown refused/ },
