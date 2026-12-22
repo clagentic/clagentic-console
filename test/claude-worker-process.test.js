@@ -81,6 +81,31 @@ test("an effort change with no running query is a failure, not silence", async f
   }
 });
 
+test("a permission mode change is answered with its requestId, and a refusal carries the SDK's errorClass", async function () {
+  await withQuery(async function (worker) {
+    worker.send({ type: "set_permission_mode", requestId: "p-1", mode: "plan" });
+    var confirmed = await worker.next(function (m) { return m.type === "permission_mode_changed" && m.requestId === "p-1"; }, "permission_mode_changed for p-1");
+    assert.equal(confirmed.mode, "plan");
+
+    worker.send({ type: "set_permission_mode", requestId: "p-2", mode: "bypassPermissions" });
+    var refused = await worker.next(function (m) { return m.type === "worker_error" && m.requestId === "p-2"; }, "worker_error for p-2");
+    assert.equal(refused.error, "Cannot set permission mode to bypassPermissions: disabled by settings");
+    assert.equal(refused.errorClass, "control_request_failed");
+  });
+});
+
+test("a permission mode change with no running query is a failure, not silence", async function () {
+  var worker = await startWorker();
+  try {
+    worker.send({ type: "set_permission_mode", requestId: "p-3", mode: "plan" });
+    var failure = await worker.next(function (m) { return m.type === "worker_error" && m.requestId === "p-3"; }, "worker_error for p-3");
+    assert.match(failure.error, /no running query/);
+    assert.equal(failure.errorClass, undefined);
+  } finally {
+    await worker.stop();
+  }
+});
+
 test("the new permission modes are passed to the running query as the SDK names them", async function () {
   await withQuery(async function (worker) {
     var modes = ["auto", "dontAsk"];

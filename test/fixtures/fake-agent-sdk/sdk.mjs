@@ -86,6 +86,9 @@ export function query({ prompt, options }) {
     },
     async setPermissionMode(mode) {
       emit({ type: "fake_probe", call: "setPermissionMode", args: mode });
+      if (mode === "bypassPermissions") {
+        throw Object.assign(new Error("Cannot set permission mode to bypassPermissions: disabled by settings"), { errorClass: "control_request_failed" });
+      }
     },
     async getContextUsage() {
       return null;
