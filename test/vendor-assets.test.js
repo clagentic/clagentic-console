@@ -1,8 +1,8 @@
 // The browser libraries the page loads at start are exact-pinned dependencies
 // served from this origin through a fixed table (lib/vendor-assets.js): the
 // page names none of them on a CDN, every listed path is served with its
-// content type, and any other path under the prefix is a 404 that reads no
-// file.
+// content type and an ETag that answers a repeat request with a 304, and any
+// other path under the prefix is a 404 that reads no file.
 
 "use strict";
 
@@ -51,9 +51,20 @@ var REFUSED = [
   "/p/vend/vendor/../package.json",
 ];
 
-function get(port, urlPath) {
+// If-None-Match forms against one file's ETag, and the status each must get.
+var CONDITIONAL = [
+  { label: "the ETag", value: function (etag) { return etag; }, status: 304 },
+  { label: "a weak form", value: function (etag) { return "W/" + etag; }, status: 304 },
+  { label: "a list holding it", value: function (etag) { return '"other", W/' + etag + ' , "last"'; }, status: 304 },
+  { label: "*", value: function () { return "*"; }, status: 304 },
+  { label: "another value", value: function () { return '"other"'; }, status: 200 },
+  { label: "the ETag unquoted", value: function (etag) { return etag.slice(1, -1); }, status: 200 },
+];
+
+function get(port, urlPath, ifNoneMatch) {
+  var headers = ifNoneMatch === undefined ? {} : { "If-None-Match": ifNoneMatch };
   return new Promise(function (resolve, reject) {
-    var req = http.get({ hostname: "127.0.0.1", port: port, path: urlPath }, function (res) {
+    var req = http.get({ hostname: "127.0.0.1", port: port, path: urlPath, headers: headers }, function (res) {
       var chunks = [];
       res.on("data", function (c) { chunks.push(c); });
       res.on("end", function () {
@@ -103,6 +114,25 @@ test("vendor route: each listed path is served from its package with its content
     var viaProject = await get(port, "/p/vend/vendor/" + a.name);
     assert.equal(viaProject.status, 200, a.name + " under a project");
     assert.ok(viaProject.body.equals(onDisk), a.name + " under a project is the package file");
+    var etag = viaRoot.headers.etag;
+    assert.match(etag || "", /^"[^"]+"$/, a.name + " strong etag");
+    assert.equal(viaProject.headers.etag, etag, a.name + " etag under a project");
+    for (var prefix of ["/vendor/", "/p/vend/vendor/"]) {
+      var again = await get(port, prefix + a.name, etag);
+      assert.equal(again.status, 304, prefix + a.name + " repeat");
+      assert.equal(again.headers.etag, etag, prefix + a.name + " repeat etag");
+      assert.equal(again.headers["cache-control"], "no-cache", prefix + a.name + " repeat cache-control");
+      assert.equal(again.body.length, 0, prefix + a.name + " repeat body");
+      var stale = await get(port, prefix + a.name, '"stale"');
+      assert.equal(stale.status, 200, prefix + a.name + " stale");
+      assert.ok(stale.body.equals(onDisk), prefix + a.name + " stale is the package file");
+    }
+  }
+  var sample = "/vendor/" + ASSETS[0].name;
+  var sampleTag = (await get(port, sample)).headers.etag;
+  for (var row of CONDITIONAL) {
+    var res = await get(port, sample, row.value(sampleTag));
+    assert.equal(res.status, row.status, "If-None-Match " + row.label);
   }
 });
 
@@ -116,14 +146,24 @@ test("vendor route: any other path is a 404 and reads no file outside the table"
   };
   try {
     for (var i = 0; i < REFUSED.length; i++) {
-      var res = await get(port, REFUSED[i]);
-      assert.equal(res.status, 404, REFUSED[i]);
-      assert.ok(!res.body.toString("utf8").includes('"name"'), REFUSED[i] + " leaked a file");
+      for (var ifNoneMatch of [undefined, "*"]) {
+        var res = await get(port, REFUSED[i], ifNoneMatch);
+        assert.equal(res.status, 404, REFUSED[i]);
+        assert.equal(res.headers.etag, undefined, REFUSED[i] + " carries an etag");
+        assert.ok(!res.body.toString("utf8").includes('"name"'), REFUSED[i] + " leaked a file");
+      }
+    }
+    for (var a of ASSETS) {
+      assert.equal((await get(port, "/vendor/" + a.name)).status, 200, a.name);
     }
   } finally {
     fs.readFileSync = realRead;
   }
   assert.deepEqual(read.filter(function (f) { return f.indexOf("package.json") !== -1; }), []);
+  var vendorFiles = ASSETS.map(function (a) { return path.join(a.pkg, a.file); });
+  assert.deepEqual(read.filter(function (f) {
+    return vendorFiles.some(function (v) { return f.endsWith(v); });
+  }), [], "a vendor file was read while serving requests");
 });
 
 test("index.html: the page-start scripts and stylesheet name this origin, in the table's order, and no CDN", function () {
