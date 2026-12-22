@@ -45,7 +45,15 @@ async function page(t) {
   var registry = await import(dom.moduleUrl("overlay-registry.js"));
   registry.closeOpenMenu();
   var listeners = {};
-  global.document.addEventListener = function (type, fn) { (listeners[type] = listeners[type] || []).push(fn); };
+  // Capture listeners run before the others, whichever was added first.
+  global.document.addEventListener = function (type, fn, capture) {
+    (listeners[type] = listeners[type] || []).push({ fn: fn, capture: !!capture });
+  };
+  function fire(type, event) {
+    var all = listeners[type] || [];
+    all.filter(function (l) { return l.capture; }).concat(all.filter(function (l) { return !l.capture; }))
+      .forEach(function (l) { l.fn(event); });
+  }
   var find = function (node, id) {
     return node.id === id ? node : node._children.reduce(function (hit, c) { return hit || find(c, id); }, null);
   };
@@ -105,8 +113,8 @@ async function page(t) {
   // The diagnostics module is shared by every page of this process.
   p.diagPanel.querySelector(".list-panel-clear-all").click();
   p.sent.length = 0;
-  p.escape = function () { (listeners.keydown || []).forEach(function (fn) { fn({ key: "Escape" }); }); };
-  p.clickAt = function (target) { (listeners.click || []).forEach(function (fn) { fn({ target: target }); }); };
+  p.escape = function () { fire("keydown", { key: "Escape" }); };
+  p.clickAt = function (target) { fire("click", { target: target }); };
   p.rows = function (panel) { return panel.querySelectorAll(".list-panel-row"); };
   p.isOpen = function (panel) { return registry.isMenuOpen(panel); };
   // The server's messages: the whole feed, then items arriving, leaving or changing.

@@ -543,6 +543,35 @@ ROWS.push({ name: "AC15: with the Home view open, a panel is seen over it, the v
     }
   } });
 
+ROWS.push({ name: "AC15: Escape closes what is open over the Home view and leaves the view; the next Escape leaves the view",
+  run: async function (p) {
+    // The registry's own listener is the older one: the order that needs the check
+    // to look first.
+    p.activityBtn.click();
+    p.activityBtn.click();
+    var home = await homeView();
+    var overlay = await import(dom.moduleUrl("overlay.js"));
+    var dialog = global.document.createElement("div");
+    global.document.body.appendChild(dialog);
+    var over = [
+      ["a panel", function () { p.activityBtn.click(); return function () { return p.isOpen(p.trayPanel); }; }],
+      ["a dialog", function () {
+        overlay.showOverlay({ kind: "modal", el: dialog, retain: true });
+        return function () { return p.registry.getTopModal() === dialog; };
+      }],
+    ];
+    for (var row of over) {
+      home.showHomeHub();
+      var isOpen = row[1]();
+      assert.equal(isOpen(), true, row[0]);
+      p.escape();
+      assert.equal(isOpen(), false, row[0] + " closed");
+      assert.equal(home.isHomeHubVisible(), true, row[0] + ": the Home view stays");
+      p.escape();
+      assert.equal(home.isHomeHubVisible(), false, "with nothing over it, Escape leaves the Home view");
+    }
+  } });
+
 // The three buttons with a count: how each gets one, and the name it then says.
 var COUNTED = [
   { button: "activityBtn", tone: "error", plain: "Activity",
