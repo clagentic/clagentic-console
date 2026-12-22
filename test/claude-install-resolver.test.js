@@ -93,6 +93,38 @@ rows.forEach(function (row) {
   });
 });
 
+// The spawn resolver through its own entry point. No row may resolve a path
+// into node_modules: the SDK picks its bundled binary itself when this returns
+// null, and the old step 4 (a claude-code package the console does not install)
+// always returned null on the installed tree.
+var resolveRows = [
+  { name: "no install anywhere: null, the SDK uses its bundled binary", setup: function (dir) { return { env: { HOME: dir } }; }, expect: function () { return null; } },
+  { name: "CLAUDE_CODE_PATH naming a missing file: null", setup: function (dir) { return { env: { HOME: dir, CLAUDE_CODE_PATH: path.join(dir, "missing") } }; }, expect: function () { return null; } },
+  { name: "an installed claude on PATH wins", setup: function (dir, bin) {
+    var found = makeExecutable(bin, "claude");
+    return { env: { HOME: dir }, extra: { which: function () { return found; } }, found: found };
+  }, expect: function (given) { return given.found; } },
+];
+
+resolveRows.forEach(function (row) {
+  test("resolveClaudeBinaryPath: " + row.name, function () {
+    var dir = fs.mkdtempSync(path.join(os.tmpdir(), "claude-resolve-"));
+    var bin = path.join(dir, "bin");
+    fs.mkdirSync(bin);
+    try {
+      var given = row.setup(dir, bin);
+      var got = claudeBinary.resolveClaudeBinaryPath(Object.assign({
+        env: given.env,
+        which: function () { throw new Error("not found"); },
+        systemCandidates: [],
+      }, given.extra || {}));
+      assert.equal(got, row.expect(given));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 // Runs yoke.createAdapters, the real entry point, with PATH, HOME and
 // CLAUDE_CODE_PATH under test control and the install cache cleared, then
 // restores the environment.
