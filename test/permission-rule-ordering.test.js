@@ -21,11 +21,11 @@ var assert = require("node:assert/strict");
 var childProcess = require("child_process");
 var EventEmitter = require("events");
 var fs = require("fs");
-var net = require("net");
 var nodeModule = require("node:module");
 var os = require("os");
 var path = require("path");
 var { spawn } = require("child_process");
+var { Duplex } = require("stream");
 var { pathToFileURL } = require("url");
 
 var FIXTURE_DIR = path.join(__dirname, "fixtures", "fake-agent-sdk");
@@ -167,17 +167,32 @@ test("a worker query forwards the bridge's sources and sets no console tool list
 test("a worker warmup asks for the user's settings and sets no console tool lists", async function () {
   // The warmup spawns the worker as another OS user. Swap spawn for a recorder
   // while the adapter loads (it takes spawn at load), then play the worker's
-  // side of the socket by hand.
+  // side of the channel by hand.
   var spawned = [];
   var realSpawn = childProcess.spawn;
-  childProcess.spawn = function (command, args) {
+  var received = [];
+  var buffer = "";
+  // The daemon's end of the channel: what it writes is collected here, and what
+  // the worker says is pushed into it.
+  var channel = new Duplex({
+    read: function () {},
+    write: function (chunk, encoding, done) {
+      buffer += chunk.toString();
+      var lines = buffer.split("\n");
+      buffer = lines.pop();
+      lines.filter(Boolean).forEach(function (line) { received.push(JSON.parse(line)); });
+      done();
+    },
+  });
+  childProcess.spawn = function () {
     var fake = new EventEmitter();
     fake.stdout = new EventEmitter();
     fake.stderr = new EventEmitter();
     // No pid and already killed: the adapter's kill paths then signal no real process.
     fake.pid = undefined;
     fake.killed = true;
-    spawned.push({ socketPath: args[1], process: fake });
+    fake.stdio = [null, fake.stdout, fake.stderr, channel];
+    spawned.push({ process: fake });
     return fake;
   };
   var adapterModule;
@@ -194,38 +209,23 @@ test("a worker warmup asks for the user's settings and sets no console tool list
   for (var i = 0; i < 100 && !spawned.length; i++) await sleep(20);
   assert.equal(spawned.length, 1, "the warmup started a worker");
 
-  var received = [];
-  var buffer = "";
-  var conn = net.connect(spawned[0].socketPath);
-  conn.on("data", function (chunk) {
-    buffer += chunk.toString();
-    var lines = buffer.split("\n");
-    buffer = lines.pop();
-    lines.filter(Boolean).forEach(function (line) { received.push(JSON.parse(line)); });
-  });
-  await new Promise(function (resolve, reject) { conn.once("connect", resolve); conn.once("error", reject); });
-  conn.write(JSON.stringify({ type: "ready" }) + "\n");
+  channel.push(JSON.stringify({ type: "ready" }) + "\n");
   for (i = 0; i < 100 && !received.some(function (m) { return m.type === "warmup"; }); i++) await sleep(20);
   var message = received.find(function (m) { return m.type === "warmup"; });
   assert.ok(message, "the worker is sent a warmup");
   assertUserRulesApply(message.options, "worker warmup");
 
-  conn.write(JSON.stringify({ type: "warmup_done", result: { models: [] } }) + "\n");
+  channel.push(JSON.stringify({ type: "warmup_done", result: { models: [] } }) + "\n");
   await warmup;
-  conn.destroy();
-  // The worker's exit is what closes the adapter's socket server; without it
-  // the server keeps this test file's process alive.
-  spawned[0].process.emit("exit", 0, null);
+  channel.destroy();
 });
 
 // --- (a) and (b): the worker process itself adds nothing ---
 
 test("the worker process starts the SDK with the options it was sent and adds no console tool lists", async function () {
   var dir = fs.mkdtempSync(path.join(os.tmpdir(), "permission-rule-ordering-"));
-  var socketPath = path.join(dir, "w.sock");
   var received = [];
   var waiters = [];
-  var connection = null;
   var buffer = "";
   function deliver() {
     waiters = waiters.filter(function (w) {
@@ -242,23 +242,20 @@ test("the worker process starts the SDK with the options it was sent and adds no
       deliver();
     });
   }
-  var server = net.createServer(function (conn) {
-    connection = conn;
-    conn.on("data", function (chunk) {
-      buffer += chunk.toString();
-      var lines = buffer.split("\n");
-      buffer = lines.pop();
-      lines.filter(Boolean).forEach(function (line) { received.push(JSON.parse(line)); });
-      deliver();
-    });
-    conn.on("error", function () {});
-  });
-  await new Promise(function (resolve) { server.listen(socketPath, resolve); });
-  var child = spawn(process.execPath, ["--import", pathToFileURL(path.join(FIXTURE_DIR, "register.mjs")).href, WORKER_PATH, socketPath], {
+  var child = spawn(process.execPath, ["--import", pathToFileURL(path.join(FIXTURE_DIR, "register.mjs")).href, WORKER_PATH], {
     env: { PATH: process.env.PATH, HOME: dir },
     cwd: dir,
-    stdio: ["ignore", "ignore", "ignore"],
+    stdio: ["ignore", "ignore", "ignore", "pipe"],
   });
+  var connection = child.stdio[3];
+  connection.on("data", function (chunk) {
+    buffer += chunk.toString();
+    var lines = buffer.split("\n");
+    buffer = lines.pop();
+    lines.filter(Boolean).forEach(function (line) { received.push(JSON.parse(line)); });
+    deliver();
+  });
+  connection.on("error", function () {});
   try {
     await next(function (m) { return m.type === "ready"; }, "ready");
     connection.write(JSON.stringify({ type: "query_start", prompt: null, options: { cwd: dir, settingSources: USER_SOURCES }, singleTurn: false }) + "\n");
@@ -271,7 +268,7 @@ test("the worker process starts the SDK with the options it was sent and adds no
     });
   } finally {
     try { child.kill("SIGKILL"); } catch (e) { if (e.code !== "ESRCH") throw e; }
-    await new Promise(function (resolve) { server.close(resolve); if (connection) connection.destroy(); });
+    connection.destroy();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

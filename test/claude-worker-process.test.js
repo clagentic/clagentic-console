@@ -1,8 +1,8 @@
 "use strict";
-// A real claude-worker.js process, over a real unix socket, with the Claude
+// A real claude-worker.js process, over its real channel, with the Claude
 // Agent SDK swapped for a stand-in (test/fixtures/fake-agent-sdk) whose Query
 // has applyFlagSettings and setPermissionMode and no setEffort, as the real
-// 0.3.x Query. What the worker puts on the socket is what the daemon-side
+// 0.3.x Query. What the worker puts on the channel is what the daemon-side
 // relay (lib/yoke/adapters/claude.js) receives in OS-isolated multi-user mode.
 
 var test = require("node:test");
@@ -12,7 +12,7 @@ var { startWorkerProcess } = require("./helpers/worker-process");
 
 var WAIT_MS = 20000;
 
-// Starts the worker against a fresh socket; returns helpers to talk to it.
+// Starts a fresh worker; returns helpers to talk to it.
 function startWorker() {
   return startWorkerProcess({ prefix: "clagentic-worker-test-", waitMs: WAIT_MS });
 }

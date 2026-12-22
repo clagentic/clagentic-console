@@ -4,7 +4,7 @@
 //
 // One table, driven through the real stop_task / stop_all_tasks WS handlers, the
 // real SDK bridge, and the real Claude query handles (in-process over a fake SDK
-// Query, worker over a fake worker socket).
+// Query, worker over a fake worker channel).
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
