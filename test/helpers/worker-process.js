@@ -1,16 +1,15 @@
 "use strict";
 
-// A real claude-worker.js process behind a real unix socket, shared by the
-// tests that drive the worker directly. The one rule it enforces: when the
+// A real claude-worker.js process behind its real channel (the fourth stdio
+// pipe), shared by the tests that drive the worker directly. The one rule it enforces: when the
 // worker does not become ready (exits at boot, or stays silent), the child is
-// killed, the listening socket is closed and the temp dir is removed before
-// the failure is rethrown, with the worker's stderr in the message. A listening
-// socket left open keeps the test file's process alive forever, and a
-// discarded stderr hides a boot failure such as MODULE_NOT_FOUND.
+// killed, the channel is closed and the temp dir is removed before the failure
+// is rethrown, with the worker's stderr in the message. A handle left open
+// keeps the test file's process alive forever, and a discarded stderr hides a
+// boot failure such as MODULE_NOT_FOUND.
 
 var fs = require("fs");
 var os = require("os");
-var net = require("net");
 var path = require("path");
 var { spawn } = require("child_process");
 var { pathToFileURL } = require("url");
@@ -25,10 +24,8 @@ async function startWorkerProcess(options) {
   options = options || {};
   var waitMs = options.waitMs || 20000;
   var dir = fs.mkdtempSync(path.join(os.tmpdir(), options.prefix || "clagentic-worker-test-"));
-  var socketPath = path.join(dir, "w.sock");
   var received = [];
   var waiters = [];
-  var connection = null;
   var buffer = "";
   var stderr = "";
   var exitNote = null;
@@ -50,24 +47,21 @@ async function startWorkerProcess(options) {
     }
   }
 
-  var server = net.createServer(function (conn) {
-    connection = conn;
-    conn.on("data", function (chunk) {
-      buffer += chunk.toString();
-      var lines = buffer.split("\n");
-      buffer = lines.pop();
-      lines.filter(Boolean).forEach(function (line) { received.push(JSON.parse(line)); });
-      deliver();
-    });
-    conn.on("error", function () {});
-  });
-  await new Promise(function (resolve) { server.listen(socketPath, resolve); });
-
-  var child = spawn(process.execPath, ["--import", REGISTER, options.workerPath || WORKER, socketPath], {
+  var child = spawn(process.execPath, ["--import", REGISTER, options.workerPath || WORKER], {
     env: Object.assign({ PATH: process.env.PATH, HOME: dir }, options.env),
     cwd: dir,
-    stdio: ["ignore", "ignore", "pipe"],
+    stdio: ["ignore", "ignore", "pipe", "pipe"],
   });
+  var connection = child.stdio[3];
+  connection.on("data", function (chunk) {
+    buffer += chunk.toString();
+    var lines = buffer.split("\n");
+    buffer = lines.pop();
+    lines.filter(Boolean).forEach(function (line) { received.push(JSON.parse(line)); });
+    deliver();
+  });
+  // Writes to a worker that has already exited fail here; its exit is what is reported.
+  connection.on("error", function () {});
   child.stderr.on("data", function (chunk) {
     if (stderr.length < STDERR_CAP) stderr += chunk.toString().slice(0, STDERR_CAP - stderr.length);
   });
@@ -108,7 +102,7 @@ async function startWorkerProcess(options) {
         // Only a child that has already exited is expected here.
         if (e.code !== "ESRCH") throw e;
       }
-      await new Promise(function (resolve) { server.close(resolve); if (connection) connection.destroy(); });
+      connection.destroy();
       await closed;
       fs.rmSync(dir, { recursive: true, force: true });
     },

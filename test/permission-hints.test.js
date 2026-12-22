@@ -225,7 +225,7 @@ test("a tool-permission ask relayed from a worker carries the hints through to t
       return server.bridge.handleCanUseTool(server.session, toolName, input, opts);
     }, null, null);
 
-    // What the worker process puts on the socket for an SDK ask carrying the hints.
+    // What the worker process puts on the channel for an SDK ask carrying the hints.
     var wire = JSON.parse(JSON.stringify(relay.toRequestMessage("w-1", "Bash", TOOL_INPUT, {
       toolUseID: "tu-worker", decisionReason: "rule", suppressAlwaysAllowRule: true, defaultToNo: true, matchedAskRule: RULE,
     })));

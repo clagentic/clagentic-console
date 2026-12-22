@@ -119,6 +119,7 @@ function fakeChild() {
   child.stdout = new PassThrough();
   child.stderr = new PassThrough();
   child.stdin = new PassThrough();
+  child.stdio = [child.stdin, child.stdout, child.stderr, new PassThrough()];
   child.pid = 4242;
   child.killed = false;
   child.kill = function () { child.killed = true; };
@@ -375,7 +376,8 @@ var SPAWN_SITES = [
       try { worker = claude._test_spawnWorker(acct.name, path.join(SANDBOX, "worker.js"), PROJ); } catch (e) { refused = e.message; }
       if (worker) {
         await until(function () { return W.calls.length > 0; }, "the worker spawn");
-        worker.server.close();
+        // The channel to the daemon is part of the start, with or without setpriv.
+        assert.equal(W.calls[0].options.stdio[3], "pipe", "the worker's channel is in the start call");
       }
       return { refused: refused };
     },
@@ -1596,9 +1598,8 @@ async function launchWorker(script) {
   W = newWorld({ accounts: [PLAIN] });
   try {
     await withPath(true, async function () {
-      var worker = require("../lib/yoke/adapters/claude")._test_spawnWorker(PLAIN.name, script, PROJ);
+      require("../lib/yoke/adapters/claude")._test_spawnWorker(PLAIN.name, script, PROJ);
       await until(function () { return W.calls.length > 0; }, "the worker spawn");
-      worker.server.close();
     });
     return W.calls.slice();
   } finally {

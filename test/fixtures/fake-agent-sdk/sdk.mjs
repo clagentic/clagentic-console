@@ -3,7 +3,7 @@
 // register.mjs). Its Query has the control surface the real 0.3.x Query has
 // and none it lacks: applyFlagSettings and setPermissionMode, and no
 // setEffort. Every control call is reported back as a fake_probe event on the
-// query's stream, which the worker forwards to the test over its socket.
+// query's stream, which the worker forwards to the test over its channel.
 //
 // A user message whose text is "ask" makes the query ask its canUseTool
 // callback for permission, carrying the presentation hints an SDK ask can
@@ -60,6 +60,28 @@ export function query({ prompt, options }) {
           wake = null;
           w();
         }
+        continue;
+      }
+      // "done" ends the stream, as a turn's end does, so the query finishes.
+      if (text === "done") {
+        closed = true;
+        if (wake) {
+          const w = wake;
+          wake = null;
+          w();
+        }
+        continue;
+      }
+      // "child" starts a long-running process the way the SDK starts its CLI:
+      // through the spawn hook the host handed it.
+      if (text === "child") {
+        const child = options.spawnClaudeCodeProcess({
+          command: process.execPath,
+          args: ["-e", "setTimeout(() => {}, 30000)"],
+          env: { ...process.env },
+          cwd: options.cwd,
+        });
+        emit({ type: "fake_probe", call: "child", pid: child.pid });
         continue;
       }
       if (text !== "ask") continue;

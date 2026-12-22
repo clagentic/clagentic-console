@@ -637,6 +637,8 @@ graph TB
     Codex -->|reads/writes| Files
 ```
 
+The daemon and the Claude worker talk over a private two-way pipe that is part of the worker's start call (the fourth `stdio` entry, descriptor 3 in the worker), as JSON lines. It has no name and no file, and the processes the worker starts do not inherit it.
+
 `os-users.js` is the shared utility. It validates Linux usernames, resolves UID/GID and the account's supplementary groups (`resolveOsUserInfo`: `getent passwd` and `id -G`), runs filesystem operations as the target user via a helper subprocess, and grants ACL access via `setfacl`. The kernel enforces isolation: one user's agent cannot read another user's project files even if the application code has a bug.
 
 User provisioning lives in `daemon.js` (`provisionLinuxUser`, `grantProjectAccess`).
