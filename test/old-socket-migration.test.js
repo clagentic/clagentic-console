@@ -23,6 +23,7 @@ delete process.env.CLAGENTIC_DEV;
 delete process.env.CLAY_DEV;
 
 var config = require("../lib/config");
+var { startBlockedListener } = require("./helpers/blocked-listener");
 
 // ─── helper ────────────────────────────────────────────────────────────────
 
@@ -355,57 +356,13 @@ test("sendIPCCommand resolves {ok:false, error:'timeout'} when old daemon never 
 
 var childProcess = require("child_process");
 
-// A listening legacy socket that never answers. A listener in this process
-// would accept at once, so the listener is a child that blocks its event loop
-// right after listen(); fillers then occupy its one-slot accept queue, and the
-// probe's connect gets no answer (timeout) or an immediate EAGAIN (error): both
-// are the "unresponsive" state. Nothing here depends on a clock the load could
-// move: the queue is kernel state, and the child's own exit is only a backstop
-// set well above the longest a test can run, so it never ends the block early.
+// A listening legacy socket that never answers: both the timeout and the error
+// a probe can then get are the "unresponsive" state.
 var CLI_TIMEOUT_MS = 30000;
 var WARN_WAIT_MS = 10000;
 // Worst case of one test: the warn wait plus two CLI runs, each at its timeout.
 var TEST_WORST_CASE_MS = WARN_WAIT_MS + 2 * CLI_TIMEOUT_MS;
 var LISTENER_SELF_EXIT_MS = 3 * TEST_WORST_CASE_MS;
-var BLOCKED_LISTENER = [
-  "var net = require('net');",
-  "var s = net.createServer();",
-  "s.listen({ path: process.argv[1], backlog: 1 }, function () {",
-  "  process.stdout.write('ready\\n');",
-  "  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, " + LISTENER_SELF_EXIT_MS + ");",
-  "  process.exit(0);",
-  "});",
-].join("\n");
-
-async function startUnansweredOldDaemon(sockPath) {
-  try { fs.unlinkSync(sockPath); } catch (e) {}
-  var child = childProcess.spawn(process.execPath, ["-e", BLOCKED_LISTENER, sockPath], {
-    stdio: ["ignore", "pipe", "inherit"],
-  });
-  var exited = new Promise(function (resolve) { child.once("exit", resolve); });
-  await new Promise(function (resolve, reject) {
-    child.once("error", reject);
-    exited.then(function () { reject(new Error("blocked listener exited before ready")); });
-    child.stdout.once("data", resolve);
-  });
-  var fillers = [];
-  await Promise.all([0, 1, 2, 3].map(function () {
-    return new Promise(function (resolve) {
-      var c = net.connect(sockPath);
-      fillers.push(c);
-      c.on("connect", resolve);
-      c.on("error", resolve);
-    });
-  }));
-  return {
-    close: async function () {
-      fillers.forEach(function (c) { try { c.destroy(); } catch (e) {} });
-      child.kill("SIGKILL");
-      await exited;
-      try { fs.unlinkSync(sockPath); } catch (e) {}
-    },
-  };
-}
 
 // A node child against the same CLAGENTIC home, never a real install.
 function runNode(nodeArgs, extraEnv) {
@@ -439,7 +396,7 @@ test("unanswered legacy socket: probe is unresponsive, ensureConfigDir and the v
   if (process.platform === "win32") return;
 
   var oldSock = config.oldSocketPath();
-  var daemon = await startUnansweredOldDaemon(oldSock);
+  var daemon = await startBlockedListener(oldSock, LISTENER_SELF_EXIT_MS);
   var warnings = [];
   var origWarn = console.warn;
   console.warn = function () { warnings.push([].slice.call(arguments).join(" ")); };
@@ -510,7 +467,7 @@ START_ROWS.forEach(function (row) {
     if (process.platform === "win32") return;
 
     var sock = row.sock();
-    var daemon = await startUnansweredOldDaemon(sock);
+    var daemon = await startBlockedListener(sock, LISTENER_SELF_EXIT_MS);
     var holder = net.createServer();
     await new Promise(function (resolve) { holder.listen(0, resolve); });
     try {

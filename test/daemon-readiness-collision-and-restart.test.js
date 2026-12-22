@@ -400,3 +400,19 @@ test("fixture: a respawn that rejects leaves no child it spawned", { timeout: 60
     }
   });
 });
+
+test("fixture: a daemon busy before its first loop turn still takes its socket", { timeout: 60000 }, async function () {
+  var preload = path.join(__dirname, "fixtures", "busy-start.js");
+  var d = await bootDaemon({
+    env: { NODE_OPTIONS: [process.env.NODE_OPTIONS, "--require " + JSON.stringify(preload)].filter(Boolean).join(" ") },
+  });
+  try {
+    var status = await sendIPCCommand(d.sock, { cmd: "get_status" });
+    assert.equal(status.ok, true, JSON.stringify(status));
+    assert.equal(status.pid, d.proc.pid);
+    await d.waitForJournal(/\[busy-start\] holding/);
+    assert.doesNotMatch(d.journal(), /Refusing to start/);
+  } finally {
+    await d.cleanup();
+  }
+});

@@ -160,14 +160,29 @@ function readPid() {
 }
 
 // socket: "live" answers; "absent" has no file (ENOENT); "refused" is a socket
-// file nothing listens on (ECONNREFUSED).
+// file nothing listens on (ECONNREFUSED). busy: the caller is held past the
+// probe's limit right after it asked.
 var LIVENESS_ROWS = [
   { name: "unseen pid + answering socket: alive, config and socket untouched", pid: DEAD_PID, socket: "live", state: "alive", alive: true, cleared: false },
   { name: "visible pid + answering socket: alive", pid: process.pid, socket: "live", state: "alive", alive: true, cleared: false },
   { name: "unseen pid + absent socket: not alive, stale config cleared", pid: DEAD_PID, socket: "absent", state: "stale", alive: false, cleared: true },
   { name: "unseen pid + refusing socket: not alive, stale config cleared", pid: DEAD_PID, socket: "refused", state: "stale", alive: false, cleared: true },
   { name: "visible pid + absent socket: not alive, config kept", pid: process.pid, socket: "absent", state: "down", alive: false, cleared: false },
+  { name: "unseen pid + absent socket, busy caller: still stale", pid: DEAD_PID, socket: "absent", busy: true, state: "stale", alive: false, cleared: true },
+  { name: "unseen pid + refusing socket, busy caller: still stale", pid: DEAD_PID, socket: "refused", busy: true, state: "stale", alive: false, cleared: true },
 ];
+
+// Asks from a setImmediate callback, so the loop's timers run before it next
+// reads a socket result.
+function askDaemonState(busy) {
+  return new Promise(function (resolve) {
+    setImmediate(function () {
+      var asked = config.daemonStateAsync(config.loadConfig());
+      if (busy) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
+      resolve(asked);
+    });
+  });
+}
 
 LIVENESS_ROWS.forEach(function (row) {
   test("isDaemonAliveAsync: " + row.name, async function () {
@@ -187,7 +202,7 @@ LIVENESS_ROWS.forEach(function (row) {
     }
     try {
       // The state the bin/cli.js entry points branch on (clear on "stale" or "down").
-      var state = await config.daemonStateAsync(config.loadConfig());
+      var state = await askDaemonState(row.busy);
       assert.equal(state, row.state);
       var alive = await config.isDaemonAliveAsync(config.loadConfig());
       assert.equal(alive, row.alive);
