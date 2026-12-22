@@ -56,6 +56,7 @@ Wires all modules, sets up session manager and SDK bridge, dispatches messages.
 |--------|---------|
 | `project-connection.js` | WebSocket connection setup, initial state sync, session restore, presence |
 | `project-http.js` | All HTTP routes: image serving, file upload, push, skills, git status, info |
+| `upload-folders.js` | Uploaded files: one private (0700) temp folder per upload, a 0600 file, handed to the account that runs the session in os-users mode; removed with the project |
 | `project-image.js` | `hydrateImageRefs`, `saveImageFile`, image directory setup |
 | `project-file-watch.js` | File and directory fs.watch wrappers; watches belong to one connection and read as that connection's user |
 | `project-access.js` | The mode-aware principal resolver: "no user" is the implicit owner in single-user mode and a stranger in multi-user mode; project access (fails closed), admin check, the per-user project-list filter, and the session-read rule |
