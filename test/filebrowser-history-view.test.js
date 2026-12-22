@@ -226,3 +226,42 @@ test("an fs_file_at reply for file A never fills file B's request at the same co
   hist.handleFileAt({ hash: GIT_ROOT.hash, path: "b.txt", content: "b after\n" });
   assert.deepEqual(rowTexts("diff-row-change"), ["1|b before|1|b after"]);
 });
+
+// A git call that failed is shown where its result would be, and the next
+// successful one shows its result.
+function errorNotes() { return body().all("file-history-error").map(function (n) { return n._text; }); }
+
+var FAILURES = [
+  { id: "file history", drive: async function () {
+    var hist = await openFileWithHistory("f.txt", "now\n", []);
+    hist.handleFileHistory({ path: "f.txt", entries: [], gitError: "fatal: broken" });
+    assert.equal(hist.hasHistoryEntries(), true, "the History button stays to show it");
+    assert.deepEqual(errorNotes(), ["Git history could not be read: fatal: broken"]);
+    hist.handleFileHistory({ path: "f.txt", entries: [GIT_A] });
+    assert.deepEqual(errorNotes(), []);
+    assert.equal(body().all("file-history-entry").length, 1);
+  } },
+  { id: "a file at a commit", drive: async function () {
+    var hist = await openFileWithHistory("f.txt", "now\n", [GIT_A, GIT_ROOT]);
+    clickButton("file-history-action-btn");
+    hist.handleFileAt({ hash: GIT_A.hash, path: "f.txt", content: "", error: "fatal: broken" });
+    assert.deepEqual(errorNotes(), ["The file could not be read: fatal: broken"]);
+    clickButton("file-history-compare-back");
+    clickButton("file-history-action-btn");
+    assert.deepEqual(fileAtHashes(), [GIT_A.hash, GIT_A.hash], "the failure was not cached");
+  } },
+  { id: "a compare", drive: async function () {
+    var hist = await openFileWithHistory("f.txt", "now\n", [GIT_A, GIT_ROOT]);
+    clickEntry(0);
+    clickEntry(1);
+    clickButton("file-history-compare-btn");
+    hist.handleFileAt({ hash: PARENT, path: "f.txt", content: "", error: "fatal: broken" });
+    hist.handleFileAt({ hash: GIT_ROOT.hash, path: "f.txt", content: "after\n" });
+    assert.deepEqual(errorNotes(), ["The file could not be read: fatal: broken"]);
+    assert.equal(rowTexts("diff-row-add").length, 0);
+  } },
+];
+
+FAILURES.forEach(function (row) {
+  test("a failed git call is shown: " + row.id, row.drive);
+});

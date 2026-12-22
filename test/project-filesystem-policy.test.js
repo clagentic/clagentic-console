@@ -481,17 +481,98 @@ function recordingExec() {
   return exec;
 }
 
-test("in os-users mode git runs as the uid that owns the repository, never as the viewer, with no safe.directory override", function () {
+// The account of the person who asks, as the caller hands it over: here the
+// process's own uid and gid, so that no rights are needed to start as it.
+function ownAccount(home) {
+  return { uid: process.getuid(), gid: process.getgid(), user: "asker", home: home || "/home/asker", shell: "/bin/sh", groups: [] };
+}
+
+test("in os-users mode git runs as the account handed over, with no safe.directory value of the console's", function () {
   var exec = recordingExec();
-  projectGit.runGit(["log", "-1"], { cwd: REPO, osUsers: true, exec: exec, osUserInfo: { uid: 4242, gid: 4242, home: "/home/viewer" } });
-  var st = fs.statSync(path.join(REPO, ".git"));
-  var call = exec.calls[0];
-  assert.equal(call.opts.uid, st.uid, "the owner's uid, not the viewer's 4242");
-  assert.equal(call.opts.gid, primaryGroup(st.uid));
-  assert.ok(call.opts.uid !== 4242);
-  assert.equal(JSON.stringify(call).indexOf("safe.directory"), -1, "no safe.directory in argv or env");
-  assert.equal(call.opts.env.GIT_CONFIG_COUNT, undefined);
-  assert.notEqual(call.opts.env.HOME, "/home/viewer");
+  projectGit.runGit(["log", "-1"], { cwd: REPO, osUsers: true, exec: exec, account: { uid: 4242, gid: 4242, user: "asker", home: "/home/asker", groups: [] } });
+  assert.ok(exec.calls.length > 0);
+  exec.calls.forEach(function (call) {
+    assert.deepEqual([call.opts.uid, call.opts.gid, call.opts.env.HOME], [4242, 4242, "/home/asker"]);
+    assert.equal(call.opts.env.GIT_CONFIG_COUNT, undefined);
+  });
+  var read = exec.calls[exec.calls.length - 1];
+  assert.equal(read.argv.join(" ").indexOf("safe.directory"), -1);
+});
+
+// The arguments and environment of each read, and the filters that are switched
+// off for the two that compare against working files.
+[
+  { args: ["log", "--follow", "--", "f.txt"] },
+  { args: ["show", "abcd", "--format=", "--", "f.txt"] },
+  { args: ["show", "abcd:f.txt"] },
+  { args: ["diff", "abcd", "abce", "--", "f.txt"], working: true },
+  { args: ["status", "--porcelain"], working: true },
+  { args: ["branch", "-a"] },
+  { args: ["worktree", "list", "--porcelain"] },
+].forEach(function (row) {
+  test("as the person who asks, the switches of: git " + row.args.join(" "), function () {
+    var calls = [];
+    projectGit.runGit(row.args, {
+      cwd: REPO, osUsers: true, account: ownAccount(),
+      exec: function (bin, argv, opts) {
+        calls.push({ argv: argv, opts: opts });
+        return argv.indexOf("--get-regexp") !== -1 ? "filter.lfs.clean\0filter.lfs.smudge\0filter.a.b.process\0" : "";
+      },
+    });
+    var read = calls[calls.length - 1];
+    var joined = read.argv.join(" ");
+    assert.match(joined, /-c log\.showSignature=false -c diff\.submodule=short/);
+    assert.deepEqual([read.opts.env.GIT_NO_LAZY_FETCH, read.opts.env.GIT_ALLOW_PROTOCOL, read.opts.env.GIT_CONFIG_GLOBAL, read.opts.env.GIT_CONFIG_NOSYSTEM], ["1", "none", "/dev/null", "1"]);
+    ["filter.lfs.clean=", "filter.lfs.smudge=", "filter.lfs.process=", "filter.lfs.required=false", "filter.a.b.clean="].forEach(function (pair) {
+      assert.equal(read.argv.indexOf(pair) !== -1, !!row.working, pair);
+    });
+    assert.equal(read.argv.indexOf("--ignore-submodules=dirty") !== -1, row.args[0] === "status" || row.args[0] === "diff");
+  });
+});
+
+test("a diff that git takes for one outside a repository gives the refusal git gives elsewhere", function () {
+  function failed(stderr) { return Object.assign(new Error("Command failed"), { status: 129, stderr: stderr }); }
+  assert.throws(function () {
+    projectGit.runGit(["diff", "abcd"], {
+      cwd: REPO, osUsers: true, account: ownAccount(),
+      exec: function (bin, argv) {
+        if (argv.indexOf("rev-parse") !== -1) throw failed("fatal: detected dubious ownership in repository at '/srv/shared'\n");
+        if (argv.indexOf("diff") !== -1) throw failed("warning: Not a git repository. Use --no-index to compare two paths outside a working tree\nusage: git diff --no-index\n");
+        return "";
+      },
+    });
+  }, /git config --global --add safe\.directory \/srv\/shared\n/);
+});
+
+test("a filter that cannot be switched off refuses the read", function () {
+  var reads = 0;
+  assert.throws(function () {
+    projectGit.runGit(["status"], {
+      cwd: REPO, osUsers: true, account: ownAccount(),
+      exec: function (bin, argv) {
+        if (argv.indexOf("status") !== -1) reads++;
+        return argv.indexOf("--get-regexp") !== -1 ? "filter.a=b.clean\0" : "";
+      },
+    });
+  }, /cannot be switched off: a=b$/);
+  assert.equal(reads, 0);
+});
+
+test("a safe.directory value is taken from the person's config and never from the repository's", function () {
+  var home = fs.mkdtempSync(path.join(SANDBOX, "asker-"));
+  fs.writeFileSync(path.join(home, ".gitconfig"), "[safe]\n\tdirectory = /from/the/person\n\tdirectory =\n\tdirectory = /after/a/reset\n[color]\n\tui = always\n");
+  var repo = hostileRepo();
+  repo.git(["config", "--add", "safe.directory", "/from/the/repository"]);
+  var argvs = [];
+  projectGit.runGit(["log", "-1"], {
+    cwd: repo.dir, osUsers: true, account: ownAccount(home),
+    exec: function (bin, argv, opts) { argvs.push(argv); return execFileSync(bin, argv, opts); },
+  });
+  var passed = argvs[argvs.length - 1].filter(function (a) { return /^(safe|color)\./.test(a) && a.indexOf("/from/the/repository") === -1; });
+  var mine = passed.filter(function (a) { return /after|person|=$/.test(a); });
+  assert.deepEqual(mine, ["safe.directory=/from/the/person", "safe.directory=", "safe.directory=/after/a/reset"]);
+  assert.equal(argvs[argvs.length - 1].join(" ").indexOf("/from/the/repository"), -1);
+  assert.equal(argvs[argvs.length - 1].join(" ").indexOf("color."), -1);
 });
 
 test("outside os-users mode git keeps the daemon's identity", function () {
@@ -505,7 +586,7 @@ test("a repository whose owner cannot be established fails closed", function () 
   var exec = recordingExec();
   var noRepo = path.join(SANDBOX, "not-a-repo");
   fs.mkdirSync(noRepo, { recursive: true });
-  assert.throws(function () { projectGit.runGit(["log", "-1"], { cwd: noRepo, osUsers: true, exec: exec }); }, /repository owner/);
+  assert.throws(function () { projectGit.runGit(["log", "-1"], { cwd: noRepo, osUsers: true, asOwner: true, exec: exec }); }, /repository owner/);
   assert.throws(function () { projectGit.repositoryOwner(path.join(SANDBOX, "missing-dir")); }, /repository owner/);
   assert.equal(exec.calls.length, 0, "git was not started");
 });
@@ -518,7 +599,7 @@ test("a project in a subdirectory of its repository runs git as the repository's
   assert.equal(projectGit.findRepositoryRoot(REPO), REPO);
   var owner = projectGit.repositoryOwner(sub);
   assert.deepEqual([owner.uid, owner.gid], [st.uid, primaryGroup(st.uid)]);
-  projectGit.runGit(["log", "-1"], { cwd: sub, osUsers: true, exec: exec });
+  projectGit.runGit(["rev-parse", "--git-dir"], { cwd: sub, osUsers: true, asOwner: true, exec: exec });
   assert.equal(exec.calls[0].opts.uid, st.uid);
   assert.equal(exec.calls[0].opts.gid, primaryGroup(st.uid));
   assert.equal(exec.calls[0].opts.cwd, sub, "git still runs in the project directory");
@@ -540,7 +621,7 @@ test("a directory with no repository above it is refused, and so is an unreadabl
   var exec = recordingExec();
   var bare = fs.mkdtempSync(path.join(SANDBOX, "bare-"));
   assert.equal(projectGit.findRepositoryRoot(bare), null);
-  assert.throws(function () { projectGit.runGit(["log", "-1"], { cwd: path.join(bare, "sub"), osUsers: true, exec: exec }); }, /repository owner/);
+  assert.throws(function () { projectGit.runGit(["log", "-1"], { cwd: path.join(bare, "sub"), osUsers: true, asOwner: true, exec: exec }); }, /repository owner/);
   assert.equal(exec.calls.length, 0);
 });
 
@@ -670,20 +751,15 @@ var OWNER_ROWS = [
   { id: "a submodule's .git file decides by its own owner", make: submoduleFile },
 ];
 
-// What git is asked for. A refused row is asked all three ways; `read` throws
-// and the worktree calls report.
+// The owner is asked for by the worktree search only: its two read calls.
 var ASKS = {
-  "a read": function (cwd, exec) { projectGit.runGit(["log", "-1"], { cwd: cwd, osUsers: true, exec: exec }); },
-  "adding a worktree": function (cwd) { report(worktree.createWorktree(cwd, "feat", "feat", "main", { osUsers: true })); },
-  "removing a worktree": function (cwd) { report(worktree.removeWorktree(cwd, "feat", { osUsers: true })); },
+  "the repository check": function (cwd, exec) { projectGit.runGit(["rev-parse", "--git-dir"], { cwd: cwd, osUsers: true, asOwner: true, exec: exec }); },
+  "the worktree list": function (cwd, exec) { projectGit.runGit(["worktree", "list"], { cwd: cwd, osUsers: true, asOwner: true, exec: exec }); },
 };
-function report(res) {
-  if (!res.ok) throw new Error(res.error);
-}
 
 OWNER_ROWS.forEach(function (row) {
   // The replaced-entry rows are about the lookup, which all three share.
-  var asks = row.refused && !row.swap ? Object.keys(ASKS) : ["a read"];
+  var asks = row.refused && !row.swap ? Object.keys(ASKS) : ["the worktree list"];
   asks.forEach(function (ask) {
     test("repository owner: " + row.id + (asks.length > 1 ? ", for " + ask : ""), function () {
       var base = fs.realpathSync(fs.mkdtempSync(path.join(SANDBOX, "owner-")));
@@ -725,8 +801,7 @@ test("a project for which git is not started has the reason in the log once, unt
   function ask() {
     daemonProjects.rescanWorktrees({}, repo, "logged", null, null, { osUsers: true });
     daemonProjects.rescanWorktrees({}, repo, "logged", null, null, { osUsers: true });
-    assert.throws(function () { projectGit.runGit(["log", "-1"], { cwd: repo, osUsers: true, exec: recordingExec() }); });
-    worktree.createWorktree(repo, "feat", "feat", "main", { osUsers: true });
+    assert.throws(function () { projectGit.runGit(["worktree", "list"], { cwd: repo, osUsers: true, asOwner: true, exec: recordingExec() }); });
   }
   var differ = "[project-git] Git was not started for " + repo + ": Cannot determine the repository owner: the folder " + repo + " and its .git " + path.join(repo, ".git") + " belong to different accounts";
   try {
@@ -734,7 +809,7 @@ test("a project for which git is not started has the reason in the log once, unt
       ask();
       assert.deepEqual(logged, [differ]);
       owners[repo] = OWNER_UID;
-      projectGit.runGit(["log", "-1"], { cwd: repo, osUsers: true, exec: recordingExec() });
+      projectGit.runGit(["rev-parse", "--git-dir"], { cwd: repo, osUsers: true, asOwner: true, exec: recordingExec() });
       owners[repo] = OTHER_UID;
       ask();
       assert.deepEqual(logged, [differ, differ], "logged again after git started there");
@@ -772,7 +847,7 @@ test("as another user: a .git file that names a repository of another account re
   execFileSync("chown", ["-R", SECOND_UID + ":" + SECOND_UID, folder]);
   fs.chmodSync(SANDBOX, 0o755);
   assert.equal(projectGit.repositoryOwner(folder).uid, SECOND_UID);
-  assert.throws(function () { projectGit.runGit(["log", "-1"], { cwd: folder, osUsers: true }); }, /dubious ownership/);
+  assert.throws(function () { projectGit.runGit(["log", "-1"], { cwd: folder, osUsers: true, asOwner: true }); }, /dubious ownership/);
 });
 
 test("as another user: a repository shared through a group is read by an owner in that group only", function (t) {
@@ -797,7 +872,7 @@ test("as another user: a repository shared through a group is read by an owner i
   function groups(list) {
     fs.writeFileSync(path.join(bin, "id"), "#!/bin/sh\nif [ \"$1\" = -G ]; then echo " + list + "; else exec " + realId + " \"$@\"; fi\n", { mode: 0o755 });
   }
-  function read() { return projectGit.runGit(["log", "--format=%s", "-1"], { cwd: repo.dir, osUsers: true }); }
+  function read() { return projectGit.runGit(["log", "--format=%s", "-1"], { cwd: repo.dir, osUsers: true, asOwner: true }); }
   process.env.PATH = bin + path.delimiter + realPath;
   try {
     groups(SECOND_UID + " " + SHARED_GID);
@@ -821,7 +896,7 @@ test("as another user: a link is followed or refused by who it belongs to", func
   fs.chmodSync(SANDBOX, 0o755);
   var toTheirs = theirs.dir + "-link";
   fs.symlinkSync(theirs.dir, toTheirs);
-  assert.match(projectGit.runGit(["log", "--format=%s", "-1"], { cwd: toTheirs, osUsers: true }), /second/);
+  assert.match(projectGit.runGit(["log", "--format=%s", "-1"], { cwd: toTheirs, osUsers: true, asOwner: true }), /second/);
   var toMine = mine.dir + "-link";
   fs.symlinkSync(mine.dir, toMine);
   fs.lchownSync(toMine, OWNER, OWNER);
@@ -829,7 +904,7 @@ test("as another user: a link is followed or refused by who it belongs to", func
   fs.symlinkSync(path.join(mine.dir, ".git"), path.join(gitLink, ".git"));
   fs.lchownSync(path.join(gitLink, ".git"), OWNER, OWNER);
   [[toMine, toMine], [gitLink, path.join(gitLink, ".git")]].forEach(function (pair) {
-    assert.throws(function () { projectGit.runGit(["log", "-1"], { cwd: pair[0], osUsers: true }); }, function (e) {
+    assert.throws(function () { projectGit.runGit(["log", "-1"], { cwd: pair[0], osUsers: true, asOwner: true }); }, function (e) {
       return e.message.indexOf("the link " + pair[1]) !== -1;
     });
   });
@@ -944,10 +1019,10 @@ test("as another user: git runs as the repository's owner and its config program
   // The daemon (root) does not own this repository; git would refuse it as
   // "dubious ownership" unless it runs as the owner.
   assert.throws(function () { projectGit.runGit(["log", "-1"], { cwd: repo.dir, osUsers: false }); });
-  var out = projectGit.runGit(["log", "--format=%s", "-1"], { cwd: repo.dir, osUsers: true });
+  var out = projectGit.runGit(["log", "--format=%s", "-1"], { cwd: repo.dir, osUsers: true, asOwner: true });
   assert.match(out, /second/);
-  projectGit.runGit(["diff", repo.hash + "~1", repo.hash, "--", "f.txt"], { cwd: repo.dir, osUsers: true });
-  projectGit.runGit(["status"], { cwd: repo.dir, osUsers: true });
+  projectGit.runGit(["diff", repo.hash + "~1", repo.hash, "--", "f.txt"], { cwd: repo.dir, osUsers: true, asOwner: true });
+  projectGit.runGit(["status"], { cwd: repo.dir, osUsers: true, asOwner: true });
   assert.deepEqual(fs.readdirSync(repo.markers), [], "no marker was created by any program");
 });
 
@@ -962,7 +1037,304 @@ test("as another user: a project in a repository subdirectory still reads its hi
   var OWNER = 65534;
   execFileSync("chown", ["-R", OWNER + ":" + OWNER, repo.dir, repo.markers]);
   fs.chmodSync(SANDBOX, 0o755);
-  var out = projectGit.runGit(["log", "--format=%s", "-1"], { cwd: sub, osUsers: true });
+  var out = projectGit.runGit(["log", "--format=%s", "-1"], { cwd: sub, osUsers: true, asOwner: true });
   assert.match(out, /second/);
   assert.deepEqual(fs.readdirSync(repo.markers), [], "no marker was created by any program");
+});
+
+// --- Who git runs as, with real git and real second uids ------------------------
+//
+// One table, a row per request. A repository of OWNER, in which the members of
+// SHARED_GID may write, is asked for through the console's own entry points by
+// somebody else and by the owner. Every program the repository's config names
+// leaves the uid it ran with. The console's own account is uid 0, a third one.
+
+var OWNER = 61001;
+var PERSON = 61002;
+
+// getent and id answer for the two accounts, which the host does not have.
+function accountStandIns(dir, homes) {
+  var bin = fs.mkdtempSync(path.join(dir, "accounts-"));
+  function real(name) { return execFileSync("sh", ["-c", "command -v " + name], { encoding: "utf8" }).trim(); }
+  var getent = "#!/bin/sh\ncase \"$2\" in\n";
+  [["owner", OWNER], ["person", PERSON]].forEach(function (a) {
+    getent += a[0] + "|" + a[1] + ") echo '" + a[0] + ":x:" + a[1] + ":" + a[1] + "::" + homes[a[0]] + ":/bin/sh' ;;\n";
+  });
+  getent += "*) exec " + real("getent") + " \"$@\" ;;\nesac\n";
+  var id = "#!/bin/sh\ncase \"$1 $2\" in\n'-G owner') echo '" + OWNER + " " + SHARED_GID + "' ;;\n'-G person') echo '" + PERSON + " " + SHARED_GID + "' ;;\n*) exec " + real("id") + " \"$@\" ;;\nesac\n";
+  fs.writeFileSync(path.join(bin, "getent"), getent, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, "id"), id, { mode: 0o755 });
+  // git writes a signature to a temporary file before it starts the program,
+  // and the accounts may have no writable temporary folder in a test sandbox.
+  var tmp = fs.mkdtempSync(path.join(dir, "tmp-"));
+  fs.chmodSync(tmp, 0o1777);
+  fs.writeFileSync(path.join(bin, "git"), "#!/bin/sh\nTMPDIR='" + tmp + "' exec " + real("git") + " \"$@\"\n", { mode: 0o755 });
+  fs.chmodSync(bin, 0o755);
+  return bin;
+}
+
+var PEOPLE = {
+  owner: { id: "u-owner", username: "owner", role: "user", linuxUser: "owner", permissions: { fileBrowser: true } },
+  person: { id: "u-person", username: "person", role: "user", linuxUser: "person", permissions: { fileBrowser: true } },
+};
+
+// A repository with a signed-looking last commit, a nested repository and a
+// changed file, and a program writer for what a row puts into its config.
+function sharedRepo() {
+  var base = fs.mkdtempSync(path.join(SANDBOX, "shared-"));
+  var repo = path.join(base, "project");
+  var marks = path.join(base, "marks");
+  fs.mkdirSync(repo);
+  fs.writeFileSync(marks, "");
+  function g(args, cwd, input) {
+    return execFileSync("git", args, {
+      cwd: cwd || repo, encoding: "utf8", input: input,
+      env: Object.assign({}, process.env, { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" }),
+    });
+  }
+  var nested = path.join(repo, "nested");
+  fs.mkdirSync(nested);
+  g(["init", "-q", "-b", "main"], nested);
+  fs.writeFileSync(path.join(nested, "n.txt"), "one\n");
+  g(["add", "n.txt"], nested);
+  g(["commit", "-q", "-m", "one"], nested);
+  g(["init", "-q", "-b", "main"]);
+  fs.writeFileSync(path.join(repo, "f.txt"), "one\n");
+  g(["add", "f.txt", "nested"]);
+  g(["commit", "-q", "-m", "first"]);
+  fs.writeFileSync(path.join(repo, "f.txt"), "one\ntwo\n");
+  g(["commit", "-q", "-am", "second"]);
+  var raw = g(["cat-file", "commit", "HEAD"]);
+  var at = raw.indexOf("\n\n");
+  var signed = raw.slice(0, at) + "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n made-up\n -----END PGP SIGNATURE-----" + raw.slice(at);
+  g(["update-ref", "refs/heads/main", g(["hash-object", "-t", "commit", "-w", "--stdin"], repo, signed).trim()]);
+  return {
+    dir: repo, nested: nested, git: g, marks: marks,
+    hash: g(["rev-parse", "HEAD"]).trim(),
+    first: g(["rev-parse", "HEAD~1"]).trim(),
+    program: function (name, then) {
+      var file = path.join(base, name);
+      fs.writeFileSync(file, "#!/bin/sh\nid -u >> '" + marks + "'\n" + then + "\n", { mode: 0o755 });
+      return file;
+    },
+    share: function () {
+      execFileSync("chown", ["-R", OWNER + ":" + SHARED_GID, repo]);
+      execFileSync("chmod", ["-R", "g+rwX,o+rX", repo]);
+      fs.chmodSync(base, 0o755);
+      fs.chmodSync(marks, 0o666);
+    },
+    ranAs: function () { return fs.readFileSync(marks, "utf8").split("\n").filter(Boolean).map(Number); },
+  };
+}
+
+function signatureProgram(r) {
+  r.git(["config", "log.showSignature", "true"]);
+  r.git(["config", "gpg.program", r.program("sig", "exit 1")]);
+}
+function missingObjectProgram(r) {
+  var blob = r.git(["rev-parse", r.first + ":f.txt"]).trim();
+  [["core.repositoryformatversion", "1"], ["remote.p.url", r.dir], ["remote.p.promisor", "true"],
+    ["remote.p.uploadpack", r.program("upload", "exit 1")], ["extensions.partialClone", "p"]].forEach(function (kv) { r.git(["config", kv[0], kv[1]]); });
+  fs.unlinkSync(path.join(r.dir, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
+}
+function filterProgram(r, dir) {
+  var cwd = dir || r.dir;
+  var file = dir ? "n.txt" : "f.txt";
+  r.git(["config", "filter.f.clean", r.program("clean", "cat")], cwd);
+  r.git(["config", "filter.f.smudge", r.program("smudge", "cat")], cwd);
+  r.git(["config", "filter.f.required", "true"], cwd);
+  fs.writeFileSync(path.join(cwd, ".gitattributes"), "*.txt filter=f\n");
+  // Changed to the same length, so that git has to read the content to tell.
+  var was = fs.readFileSync(path.join(cwd, file), "utf8");
+  fs.writeFileSync(path.join(cwd, file), was.split("").reverse().join(""));
+}
+function hookProgram(r) {
+  fs.mkdirSync(path.join(r.dir, ".git", "hooks"), { recursive: true });
+  fs.copyFileSync(r.program("hook", ""), path.join(r.dir, ".git", "hooks", "post-checkout"));
+  fs.chmodSync(path.join(r.dir, ".git", "hooks", "post-checkout"), 0o755);
+}
+
+// Each ask returns { error } or { result } through the entry point the page uses.
+function askFiles(r, account, user, msg) {
+  var handlers = attachFilesystem({
+    cwd: r.dir, slug: "shared", osUsers: true,
+    sm: { sessions: new Map(), readSessionHistoryFromDisk: function () { return []; } },
+    send: function () {}, sendTo: function (ws, obj) { ws.sent.push(obj); },
+    fileAccess: createFileAccess({
+      osUsers: true, usersModule: usersModule, fsAsUser: function () {},
+      getOsUserInfoForWs: function () { return account; }, binaryExts: new Set(), maxSize: 512 * 1024,
+    }),
+    getOsUserInfoForWs: function () { return account; },
+    startFileWatch: function () {}, stopFileWatch: function () {}, startDirWatch: function () {},
+    usersModule: usersModule, fsAsUser: function () {}, validateEnvString: validateEnvString,
+    projectAccess: createProjectAccess({ users: usersModule, onGetProjectAccess: null, isMultiUser: function () { return true; } }),
+    opts: {}, IGNORED_DIRS: new Set([".git"]), IMAGE_EXTS: new Set(),
+  });
+  var ws = fakeSocket(user);
+  handlers.handleFilesystemMessage(ws, msg);
+  var reply = ws.sent[0];
+  var error = reply.error || reply.gitError;
+  if (error) return { error: error };
+  return { result: reply.entries || reply.diff || reply.content };
+}
+
+function askRoute(r, account, url) {
+  var routes = require("../lib/project-http").attachHTTP({ cwd: r.dir, slug: "shared", osUsers: true, getOsUserInfoForReq: function () { return account; } });
+  var req = { method: "GET", url: url, headers: {} };
+  var body = "";
+  routes.handleHTTP(req, { writeHead: function () {}, end: function (b) { body = b; } }, url);
+  var answer = JSON.parse(body);
+  return answer.error ? { error: answer.error } : { result: answer };
+}
+
+// Starts a loop as `user` and ends its first turn, so that the loop's diff is made.
+function askLoop(r, account, user) {
+  var sent = [], started = [], sessions = new Map(), noop = function () {};
+  var users = require("../lib/users");
+  var find = users.findUserById;
+  users.findUserById = function (id) { return id === user.id ? user : null; };
+  var originalTimeout = global.setTimeout;
+  global.setTimeout = function (f, delay) { return delay >= 60000 ? { unref: noop } : originalTimeout.apply(this, arguments); };
+  try {
+    var dir = path.join(r.dir, ".claude", "loops", "loop_real");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "PROMPT.md"), "Do the task.");
+    fs.writeFileSync(path.join(dir, "JUDGE.md"), "Done.");
+    var engine = require("../lib/project-loop").attachLoop({
+      cwd: r.dir, slug: "shared", osUsers: true,
+      sm: {
+        sessions: sessions, setResolveLoopInfo: noop, saveSessionFile: noop, appendToSessionFile: noop, broadcastSessionList: noop,
+        createSession: function () { var s = { localId: sessions.size + 1, history: [], loop: {} }; sessions.set(s.localId, s); return s; },
+        recordHistoryEntry: function (s, o) { s.history.push(o); },
+      },
+      sdk: { startQuery: function (session, text) { started.push({ session: session, text: text }); } },
+      send: function (m) { sent.push(m); }, sendTo: noop, sendToSession: noop, pushModule: null,
+      getHubSchedules: function () { return []; }, getLinuxUserForSession: function () { return null; }, onProcessingChanged: noop,
+    });
+    engine.stopTimer();
+    engine.loopState.loopId = "loop_real";
+    engine.loopState.loopFilesId = null;
+    engine.startLoop({ maxIterations: 2, personId: user.id });
+    if (started.length) {
+      var coder = started[0].session;
+      coder.history.push({ type: "done", code: 0 });
+      coder.onQueryComplete(coder);
+    }
+    var failed = sent.filter(function (m) { return m.type === "loop_error"; })[0];
+    engine.loopState.active = false;
+    if (failed) return { error: failed.text };
+    return { result: started[1].text.split("## Changes Made (git diff)")[1].split("Based on the evaluation")[0] };
+  } finally {
+    global.setTimeout = originalTimeout;
+    users.findUserById = find;
+  }
+}
+
+// A filter whose name is empty. No process line, which git would take instead,
+// and the file keeps its size, so that git reads it through the filter.
+function emptyNameFilterProgram(r) {
+  fs.appendFileSync(path.join(r.dir, ".git", "config"), "[filter \"\"]\n\tclean = " + r.program("unnamed", "cat") + "\n");
+  fs.writeFileSync(path.join(r.dir, ".gitattributes"), "*.txt filter=\n");
+  fs.writeFileSync(path.join(r.dir, "f.txt"), "one\nowt\n");
+}
+
+// `write` marks the one request that uses the person's whole git config.
+// `plain` is git's own command for the request, run by the owner without the
+// console, to show that the row's program does start there.
+var REQUESTS = [
+  { id: "file history", place: signatureProgram, ask: function (r, a, u) { return askFiles(r, a, u, { type: "fs_file_history", path: "f.txt" }); } },
+  { id: "diff of a commit", place: signatureProgram, ask: function (r, a, u) { return askFiles(r, a, u, { type: "fs_git_diff", path: "f.txt", hash: r.hash }); } },
+  { id: "file at a commit", place: missingObjectProgram, fails: true, ask: function (r, a, u) { return askFiles(r, a, u, { type: "fs_file_at", path: "f.txt", hash: r.first }); } },
+  { id: "diff between two commits", place: signatureProgram, ask: function (r, a, u) { return askFiles(r, a, u, { type: "fs_git_diff", path: "f.txt", hash: r.first, hash2: r.hash }); } },
+  { id: "the diff against a commit", place: filterProgram, ask: function (r, a) {
+    try { return { result: projectGit.runGit(["diff", r.first], { cwd: r.dir, osUsers: true, account: a }) }; } catch (e) { return { error: e.message }; }
+  } },
+  { id: "the check and the diff before and after a loop, a filter with an empty name", place: emptyNameFilterProgram, plain: [["status", "--porcelain"], ["diff", "HEAD"]], ask: function (r, a) {
+    var status = askRoute(r, a, "/api/git-dirty");
+    if (status.error) return status;
+    return { result: [status.result, projectGit.runGit(["diff", "HEAD"], { cwd: r.dir, osUsers: true, account: a })] };
+  } },
+  { id: "the check before a loop", place: filterProgram, ask: function (r, a) { return askRoute(r, a, "/api/git-dirty"); } },
+  { id: "a loop's diff", place: filterProgram, ask: askLoop },
+  { id: "adding a worktree", place: hookProgram, write: true, ask: function (r, a) {
+    var res = worktree.createWorktree(r.dir, "feat", "feat", "main", { osUsers: true, account: a });
+    return res.ok ? { result: "added" } : { error: res.error };
+  } },
+  { id: "the check before a loop, a nested repository", place: function (r) { filterProgram(r, r.nested); }, ask: function (r, a) { return askRoute(r, a, "/api/git-dirty"); } },
+  { id: "the branch list", place: function () {}, ask: function (r, a) { return askRoute(r, a, "/api/branches"); } },
+];
+
+// Settings of a person's own config that change what git prints.
+var PRINT_SETTINGS = "[color]\n\tui = always\n[diff]\n\tnoprefix = true\n[log]\n\tdate = relative\n\tdecorate = full\n\tabbrevCommit = true\n[core]\n\tabbrev = 4\n[format]\n\tpretty = oneline\n";
+
+REQUESTS.forEach(function (request) {
+  test("real accounts, " + request.id + ": git runs as the account that asks", function (t) {
+    if (typeof process.getuid !== "function" || process.getuid() !== 0) {
+      t.skip("needs root to run git as other uids");
+      return;
+    }
+    var realPath = process.env.PATH;
+    if (!realPath.split(path.delimiter).some(function (d) { return fs.existsSync(path.join(d, "setpriv")); })) {
+      t.skip("setpriv is not installed on this host");
+      return;
+    }
+    fs.chmodSync(SANDBOX, 0o755);
+    var homes = {};
+    ["owner", "person"].forEach(function (name) {
+      homes[name] = fs.mkdtempSync(path.join(SANDBOX, name + "-home-"));
+      fs.writeFileSync(path.join(homes[name], ".gitconfig"), "[user]\n\tname = " + name + "\n\temail = a@b\n" + (name === "person" ? PRINT_SETTINGS : ""));
+      execFileSync("chown", ["-R", (name === "owner" ? OWNER : PERSON) + "", homes[name]]);
+      fs.chmodSync(homes[name], 0o755);
+    });
+    process.env.PATH = accountStandIns(SANDBOX, homes) + path.delimiter + realPath;
+    try {
+      var osUsersLib = require("../lib/os-users");
+      var owner = osUsersLib.resolveOsUserInfo("owner");
+      var person = osUsersLib.resolveOsUserInfo("person");
+      var r = sharedRepo();
+      request.place(r);
+      r.share();
+
+      (request.plain || []).forEach(function (args) {
+        execFileSync("git", args, { cwd: r.dir, uid: OWNER, gid: OWNER, env: { PATH: realPath, HOME: homes.owner, GIT_OPTIONAL_LOCKS: "0" }, stdio: "pipe" });
+        assert.ok(r.ranAs().length > 0, "plain git " + args[0] + " starts the program");
+        fs.writeFileSync(r.marks, "");
+      });
+
+      // Somebody else, before and after trusting the folder.
+      var refused = request.ask(r, person, PEOPLE.person);
+      assert.equal(r.ranAs().indexOf(OWNER), -1, "nothing ran as the owner");
+      assert.deepEqual(r.ranAs(), [], "nothing ran before the folder was trusted");
+      assert.ok(refused.error, "git refused");
+      var command = "git config --global --add safe.directory " + r.dir;
+      assert.ok(refused.error.indexOf("\n" + command + "\n") !== -1, refused.error);
+      assert.match(refused.error, /belongs to another account/);
+      assert.match(refused.error, /trusting everybody who can write in it, because git then runs what its config names as you\./);
+
+      // An entry in the repository's own config does not count.
+      r.git(["config", "-f", path.join(r.dir, ".git", "config"), "--add", "safe.directory", "*"]);
+      execFileSync("chown", [OWNER + ":" + SHARED_GID, path.join(r.dir, ".git", "config")]);
+      execFileSync("chmod", ["g+rw", path.join(r.dir, ".git", "config")]);
+      assert.ok(request.ask(r, person, PEOPLE.person).error, "still refused");
+
+      execFileSync("sh", ["-c", command], { uid: PERSON, gid: PERSON, cwd: "/", env: { PATH: realPath, HOME: homes.person }, stdio: "pipe" });
+      var trusted = request.ask(r, person, PEOPLE.person);
+      assert.equal(r.ranAs().indexOf(OWNER), -1, "nothing ran as the owner");
+      if (request.write) {
+        assert.equal(trusted.error, undefined);
+        assert.deepEqual(r.ranAs(), [PERSON], "the hook ran as the person, as in their terminal");
+        return;
+      }
+      assert.deepEqual(r.ranAs(), [], "a read starts no program of the repository's config");
+      assert.equal(!!trusted.error, !!request.fails, trusted.error);
+
+      // The owner, without any setting, gets the same and starts nothing.
+      var own = request.ask(r, owner, PEOPLE.owner);
+      assert.deepEqual(r.ranAs(), [], "the owner's read starts no program either");
+      assert.equal(!!own.error, !!request.fails, own.error);
+      if (!request.fails) assert.deepEqual(trusted.result, own.result, "the person's own settings change nothing");
+    } finally {
+      process.env.PATH = realPath;
+    }
+  });
 });

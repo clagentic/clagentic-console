@@ -1642,6 +1642,11 @@
   text-align: center;
 }
 
+.file-history-error {
+  color: var(--error);
+  white-space: pre-wrap;
+}
+
 /* Action buttons row */
 .file-history-actions {
   display: flex;

@@ -111,6 +111,8 @@ function fakeExecFileSync(cmd, args, options) {
   var failure = W.failOn ? W.failOn(args || []) : null;
   if (failure) throw failure;
   if (W.onRun) W.onRun(args || [], options || {});
+  // The config reads of a git call: nothing is set.
+  if ((args || []).indexOf("config") !== -1) return "";
   var asAccount = cmd === process.execPath || isSetpriv(cmd) || (options && options.uid !== undefined);
   return asAccount ? W.output : "";
 }
@@ -461,32 +463,29 @@ var SPAWN_SITES = [
     },
   },
   {
-    // The repository's owner has the caller shape's groups; its primary group is
-    // the account's, which the .git folder's group need not be.
-    id: "repository git", want: "git", extraEnv: ["GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"],
+    id: "repository git as the person who asks", want: "git", extraEnv: ["GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_NO_LAZY_FETCH", "GIT_ALLOW_PROTOCOL", "LC_ALL"],
     drive: async function (acct) {
-      var made = ownedRepo(acct);
+      var repo = gitRepo("repo-person-");
       try {
-        require("../lib/project-git").runGit(["log", "-1"], { cwd: made.repo, osUsers: true, exec: function (c, a, o) { record(c, a, o); return ""; } });
-        return { refused: null, acct: made.owner };
-      } catch (e) { return { refused: e.message, acct: made.owner }; }
+        require("../lib/project-git").runGit(["log", "-1"], { cwd: repo, osUsers: true, account: osUsers.resolveOsUserInfo(acct.name), exec: function (c, a, o) { record(c, a, o); return ""; } });
+        return { refused: null };
+      } catch (e) { return { refused: e.message }; }
     },
   },
   {
-    id: "repository worktree add", want: "git",
+    id: "repository worktree add as the person who asks", want: "git", extraEnv: ["LC_ALL", "LC_MESSAGES", "LANGUAGE"],
     drive: async function (acct) {
-      var made = ownedRepo(acct);
-      var res = require("../lib/worktree").createWorktree(made.repo, "feat", "feat", "main", { osUsers: true });
-      return { refused: res.ok ? null : res.error, acct: made.owner };
+      var res = require("../lib/worktree").createWorktree(gitRepo("repo-add-"), "feat", "feat", "main", { osUsers: true, account: osUsers.resolveOsUserInfo(acct.name) });
+      return { refused: res.ok ? null : res.error };
     },
   },
   {
     // A uid without an account entry has no groups whatever the caller shape.
-    id: "repository git, an owner without an account entry", want: "git", ownerWithoutGroups: true, extraEnv: ["GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"],
+    id: "the worktree search, an owner without an account entry", want: "git", ownerWithoutGroups: true, extraEnv: ["GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_NO_LAZY_FETCH", "GIT_ALLOW_PROTOCOL", "LC_ALL"],
     drive: async function () {
       var repo = gitRepo("repo-unlisted-");
       var uid = fs.statSync(path.join(repo, ".git")).uid;
-      require("../lib/project-git").runGit(["log", "-1"], { cwd: repo, osUsers: true, exec: function (c, a, o) { record(c, a, o); return ""; } });
+      require("../lib/project-git").runGit(["rev-parse", "--git-dir"], { cwd: repo, osUsers: true, asOwner: true, exec: function (c, a, o) { record(c, a, o); return ""; } });
       return { refused: null, acct: { name: String(uid), uid: uid, gid: uid, groups: [], home: "/" } };
     },
   },
@@ -961,8 +960,13 @@ test("AC7 os-users off: git reads run as the daemon, a file listing is served di
 // Driven through the handler attachHTTP returns, with a repository on disk whose
 // .git is the owner. One table: a row per route, run over the owner shapes.
 
-function routeHandler(cwd, osUsersOn) {
-  return require("../lib/project-http").attachHTTP({ cwd: cwd, slug: "git-routes", osUsers: osUsersOn });
+// `account` answers for the person of the request: an account, null for no
+// person, or a thrown refusal.
+function routeHandler(cwd, osUsersOn, account) {
+  return require("../lib/project-http").attachHTTP({
+    cwd: cwd, slug: "git-routes", osUsers: osUsersOn,
+    getOsUserInfoForReq: function () { return typeof account === "function" ? account() : account || null; },
+  });
 }
 
 function gitRepo(prefix) {
@@ -976,8 +980,13 @@ function ownerOf(repo) {
   return { name: "repo-owner", uid: st.uid, gid: st.gid, home: "/home/repo-owner", shell: "/bin/bash", groups: [st.gid] };
 }
 
-function gitCalls() {
+function allGitCalls() {
   return W.calls.filter(function (c) { return c.command === "git" || (c.args || []).indexOf("git") !== -1; });
+}
+
+// The calls a request is made of, without the config reads around them.
+function gitCalls() {
+  return allGitCalls().filter(function (c) { return c.args.indexOf("config") === -1; });
 }
 
 var GIT_ROUTES = [
@@ -986,6 +995,7 @@ var GIT_ROUTES = [
     argvs: [["status", "--porcelain"]],
     body: { dirty: true, files: ["M tracked.js"] },
     fallback: { dirty: false },
+    extra: ["--ignore-submodules=dirty"],
     offBody: { dirty: false, files: [] },
   },
   {
@@ -997,20 +1007,26 @@ var GIT_ROUTES = [
   },
 ];
 
+var READ_ENV = ["GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_NO_LAZY_FETCH", "GIT_ALLOW_PROTOCOL", "LC_ALL"];
+
 GIT_ROUTES.forEach(function (route) {
-  test(route.id + ": os-users on, git runs as the repository owner with its uid, gid and the minimal environment", async function () {
+  test(route.id + ": os-users on, git runs as the person who asks, with their uid, gid, groups and the minimal environment", async function () {
     var repo = gitRepo("route-repo-");
-    var owner = ownerOf(repo);
-    W = newWorld({ accounts: [owner], output: route.output });
+    W = newWorld({ accounts: [GROUPED], output: route.output });
     try {
-      var res = await httpRound(routeHandler(repo, true), "GET", route.url, userOf(GROUPED));
+      var person = osUsers.resolveOsUserInfo(GROUPED.name);
+      var res = await withPath(true, function () { return httpRound(routeHandler(repo, true, person), "GET", route.url, userOf(GROUPED)); });
       assert.equal(res.status, 200);
       assert.deepEqual(JSON.parse(res.body), route.body);
       var calls = gitCalls();
       assert.equal(calls.length, route.argvs.length);
+      allGitCalls().forEach(function (call) {
+        var reading = call.args.indexOf("--get-all") !== -1 ? ["LC_ALL"] : READ_ENV;
+        assert.deepEqual(problems(call, GROUPED, reading), []);
+      });
       calls.forEach(function (call, i) {
-        assert.deepEqual(problems(call, owner, ["GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"]), []);
-        assert.deepEqual(call.args.slice(-route.argvs[i].length), route.argvs[i]);
+        var argv = projectGit.buildArgs(route.argvs[i], []);
+        assert.deepEqual(call.args.slice(-argv.length), argv);
       });
     } finally {
       W = null;
@@ -1018,21 +1034,32 @@ GIT_ROUTES.forEach(function (route) {
   });
 
   [
-    { id: "no repository", world: {}, repo: function () { return fs.mkdtempSync(path.join(SANDBOX, "route-none-")); }, owner: false },
-    { id: "owner lookup fails", world: { getentFailure: true }, repo: function () { return gitRepo("route-flaky-"); }, owner: true },
+    { id: "no person", account: null, status: 200, says: /not fully resolved, so nothing was started/ },
+    { id: "a person whose account cannot be used", account: function () { throw new osUsers.OsUserError("OS_USER_UNMAPPED", "No Linux account is mapped to this user, so nothing was started"); }, status: 403, says: /No Linux account is mapped/ },
   ].forEach(function (shape) {
-    test(route.id + ": os-users on, " + shape.id + ", no git is started and the fallback body is returned", async function () {
-      var repo = shape.repo();
-      W = newWorld(Object.assign({ accounts: shape.owner ? [ownerOf(repo)] : [], output: route.output }, shape.world));
+    test(route.id + ": os-users on, " + shape.id + ", no git is started and the error is given", async function () {
+      W = newWorld({ output: route.output });
       try {
-        var res = await httpRound(routeHandler(repo, true), "GET", route.url, userOf(GROUPED));
-        assert.equal(res.status, 200);
-        assert.deepEqual(JSON.parse(res.body), route.fallback);
-        assert.deepEqual(gitCalls(), [], "no git process under any identity");
+        var res = await httpRound(routeHandler(gitRepo("route-nobody-"), true, shape.account), "GET", route.url, userOf(GROUPED));
+        assert.equal(res.status, shape.status);
+        assert.match(JSON.parse(res.body).error, shape.says);
+        assert.deepEqual(allGitCalls(), [], "no git process under any identity");
       } finally {
         W = null;
       }
     });
+  });
+
+  test(route.id + ": a failure says why, and a folder without a repository answers as before", async function () {
+    W = newWorld({ failOn: function () { return Object.assign(new Error("Command failed"), { stderr: "fatal: index file corrupt\n" }); } });
+    try {
+      var failed = await httpRound(routeHandler(gitRepo("route-broken-"), false), "GET", route.url, userOf(GROUPED));
+      assert.deepEqual(JSON.parse(failed.body), { error: "fatal: index file corrupt" });
+      var none = await httpRound(routeHandler(fs.mkdtempSync(path.join(SANDBOX, "route-none-")), false), "GET", route.url, userOf(GROUPED));
+      assert.deepEqual(JSON.parse(none.body), route.fallback);
+    } finally {
+      W = null;
+    }
   });
 
   test(route.id + ": os-users off, git is called exactly as before", async function () {
@@ -1065,7 +1092,7 @@ GIT_ROUTES.forEach(function (route) {
 // call keeps its failure shape), and with os-users off (main's call, unchanged).
 
 var projectGit = require("../lib/project-git");
-var WT_ENV = ["GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"];
+var WRITE_ENV = ["LC_ALL", "LC_MESSAGES", "LANGUAGE"];
 var WT_KEYS = ["cwd", "encoding", "stdio", "timeout"];
 var wtSlugCount = 0;
 
@@ -1080,13 +1107,17 @@ function fakeRelay() {
 // messages recorded. The ten-minute watchdogs are never armed, so none outlives the test.
 function loopHarness(repo, osUsersOn) {
   var noop = function () {};
-  var h = { sent: [], started: [], sessions: new Map(), next: 1 };
+  var h = { sent: [], started: [], sessions: new Map(), next: 1, made: [] };
   var ctx = {
     cwd: repo, slug: "loop-git", osUsers: osUsersOn,
     sm: {
       sessions: h.sessions, setResolveLoopInfo: noop, saveSessionFile: noop, appendToSessionFile: noop, broadcastSessionList: noop,
-      createSession: function () {
-        var s = { localId: h.next++, history: [], loop: {}, isProcessing: false };
+      createSession: function (opts) {
+        var s = {
+          localId: h.next++, history: [], loop: {}, isProcessing: false,
+          ownerId: (opts && opts.ownerId) || null, sessionVisibility: (opts && opts.sessionVisibility) || "shared",
+        };
+        h.made.push(s);
         h.sessions.set(s.localId, s);
         return s;
       },
@@ -1136,20 +1167,22 @@ var WT_ROWS = [
     id: "isWorktree: rev-parse --git-dir and --git-common-dir",
     output: function () { return ".git\n"; },
     calls: function () { return [GIT_DIR, COMMON_DIR]; },
-    drive: function (c) { c.breakIt(); return worktreeLib().isWorktree(c.repo, { osUsers: c.osUsers }); },
+    drive: function (c) { c.breakIt(); return worktreeLib().isWorktree(c.repo, c.opts()); },
     onResult: function (res) { assert.equal(res, false); },
     closedResult: function (res) { assert.equal(res, false); },
   },
   {
     id: "scanWorktrees: worktree list",
+    asOwner: true,
     output: listing,
     calls: function () { return [LIST]; },
-    drive: function (c) { c.breakIt(); return worktreeLib().scanWorktrees(c.repo, { osUsers: c.osUsers }); },
+    drive: function (c) { c.breakIt(); return worktreeLib().scanWorktrees(c.repo, c.opts()); },
     onResult: function (res) { assert.deepEqual(res.map(function (w) { return w.dirName; }), ["wt"]); },
     closedResult: function (res) { assert.deepEqual(res, []); },
   },
   {
     id: "daemon-projects scanAndRegisterWorktrees: isWorktree and scan",
+    asOwner: true,
     output: listing,
     calls: function () { return [GIT_DIR, COMMON_DIR, LIST]; },
     drive: function (c) {
@@ -1166,6 +1199,7 @@ var WT_ROWS = [
   },
   {
     id: "daemon-projects rescanWorktrees: scan",
+    asOwner: true,
     output: listing,
     calls: function () { return [LIST]; },
     drive: function (c) {
@@ -1184,7 +1218,7 @@ var WT_ROWS = [
     id: "removeWorktree: resolve (worktree list) and worktree remove",
     output: listing,
     calls: function (repo) { return [LIST, { argv: ["worktree", "remove", path.join(repo, "wt")], timeout: 15000, keys: WT_KEYS }]; },
-    drive: function (c) { c.breakIt(); return worktreeLib().removeWorktree(c.repo, "wt", { osUsers: c.osUsers }); },
+    drive: function (c) { c.breakIt(); return worktreeLib().removeWorktree(c.repo, "wt", c.opts()); },
     onResult: function (res) { assert.deepEqual(res, { ok: true }); },
     closedResult: function (res) { assert.equal(res.ok, false); assert.equal(typeof res.error, "string"); },
   },
@@ -1193,7 +1227,7 @@ var WT_ROWS = [
     output: listing,
     fail: { match: function (args) { return args.indexOf("remove") !== -1; }, stderr: "fatal: 'wt' is locked" },
     calls: function (repo) { return [LIST, { argv: ["worktree", "remove", path.join(repo, "wt")], timeout: 15000, keys: WT_KEYS }]; },
-    drive: function (c) { c.breakIt(); return worktreeLib().removeWorktree(c.repo, "wt", { osUsers: c.osUsers }); },
+    drive: function (c) { c.breakIt(); return worktreeLib().removeWorktree(c.repo, "wt", c.opts()); },
     onResult: function (res) { assert.deepEqual(res, { ok: false, error: "Worktree is locked. Unlock it first with: git worktree unlock" }); },
     closedResult: function (res) { assert.equal(res.ok, false); },
   },
@@ -1202,7 +1236,7 @@ var WT_ROWS = [
     output: listing,
     fail: { match: function (args) { return args.indexOf("remove") !== -1; }, stderr: "fatal: 'wt' contains modified or untracked files" },
     calls: function (repo) { return [LIST, { argv: ["worktree", "remove", path.join(repo, "wt")], timeout: 15000, keys: WT_KEYS }]; },
-    drive: function (c) { c.breakIt(); return worktreeLib().removeWorktree(c.repo, "wt", { osUsers: c.osUsers }); },
+    drive: function (c) { c.breakIt(); return worktreeLib().removeWorktree(c.repo, "wt", c.opts()); },
     onResult: function (res) { assert.deepEqual(res, { ok: false, error: "Worktree has uncommitted changes. Commit or discard them first." }); },
     closedResult: function (res) { assert.equal(res.ok, false); },
   },
@@ -1210,7 +1244,7 @@ var WT_ROWS = [
     id: "createWorktree: worktree add -b",
     output: function () { return ""; },
     calls: function (repo) { return [addCall(repo, true)]; },
-    drive: function (c) { c.breakIt(); return worktreeLib().createWorktree(c.repo, "feat", "feat", "main", { osUsers: c.osUsers }); },
+    drive: function (c) { c.breakIt(); return worktreeLib().createWorktree(c.repo, "feat", "feat", "main", c.opts()); },
     onResult: function (res, repo) { assert.deepEqual(res, { ok: true, path: path.join(repo, "feat") }); },
     closedResult: function (res) { assert.equal(res.ok, false); },
   },
@@ -1219,18 +1253,19 @@ var WT_ROWS = [
     output: function () { return ""; },
     fail: { match: function (args) { return args.indexOf("-b") !== -1; }, stderr: "fatal: a branch named 'feat' already exists" },
     calls: function (repo) { return [addCall(repo, true), addCall(repo, false)]; },
-    drive: function (c) { c.breakIt(); return worktreeLib().createWorktree(c.repo, "feat", "feat", "main", { osUsers: c.osUsers }); },
+    drive: function (c) { c.breakIt(); return worktreeLib().createWorktree(c.repo, "feat", "feat", "main", c.opts()); },
     onResult: function (res, repo) { assert.deepEqual(res, { ok: true, path: path.join(repo, "feat") }); },
     closedResult: function (res) { assert.equal(res.ok, false); },
   },
   {
     id: "loop start: rev-parse HEAD",
+    loop: true,
     output: function () { return "abc123\n"; },
     calls: function () { return [{ argv: ["rev-parse", "HEAD"], read: true, timeout: 5000, keys: ["cwd", "encoding", "timeout"] }]; },
     drive: function (c) {
       var h = loopHarness(c.repo, c.osUsers);
       c.breakIt();
-      withoutWatchdogs(function () { h.engine.startLoop({ maxIterations: 3 }); });
+      withoutWatchdogs(function () { h.engine.startLoop({ maxIterations: 3, personId: c.personId() }); });
       return h;
     },
     onResult: function (h) {
@@ -1245,6 +1280,7 @@ var WT_ROWS = [
   },
   {
     id: "loop judge: git diff and git log",
+    loop: true,
     output: function () { return "abc123\n"; },
     callsBeforeBreak: 1,
     calls: function (repo, base) {
@@ -1257,7 +1293,7 @@ var WT_ROWS = [
     drive: function (c) {
       var h = loopHarness(c.repo, c.osUsers);
       withoutWatchdogs(function () {
-        h.engine.startLoop({ maxIterations: 3 });
+        h.engine.startLoop({ maxIterations: 3, personId: c.personId() });
         c.breakIt();
         var coder = h.started[0].session;
         coder.history.push({ type: "done", code: 0 });
@@ -1277,31 +1313,63 @@ var WT_ROWS = [
   },
 ];
 
+// What makes a row start nothing. `person` rows are asked for by a person,
+// `owner` rows are the worktree search.
 var WT_SHAPES = [
-  { id: "no repository", apply: function (repo) { fs.rmSync(path.join(repo, ".git"), { recursive: true }); } },
-  { id: "owner lookup fails", apply: function () { W.getentFailure = true; } },
+  { id: "no repository", rows: "owner", apply: function (repo) { fs.rmSync(path.join(repo, ".git"), { recursive: true }); } },
+  { id: "owner lookup fails", rows: "owner", apply: function () { W.getentFailure = true; } },
+  { id: "no person", rows: "person", apply: function (repo, who) { who.gone = true; } },
 ];
+
+// The person who asks in the rows that have one.
+var PERSON_ID = "u-" + GROUPED.name;
 
 function runWtRow(row, osUsersOn, shape) {
   var repo = gitRepo("wt-repo-");
   var owner = ownerOf(repo);
-  W = newWorld({ accounts: [owner], output: row.output(repo) });
+  var who = { gone: false };
+  var accounts = row.asOwner ? [owner] : [GROUPED];
+  W = newWorld({ accounts: accounts, output: row.output(repo), users: {} });
+  W.users[PERSON_ID] = userOf(GROUPED);
   if (row.fail) W.failOn = function (args) { return row.fail.match(args) ? Object.assign(new Error("git failed"), { stderr: row.fail.stderr }) : null; };
   var base = osUsersOn ? W.output.trim() : "";
-  var res = row.drive({ repo: repo, osUsers: osUsersOn, breakIt: function () { if (shape) shape.apply(repo); } });
-  return { repo: repo, owner: owner, res: res, want: row.calls(repo, base), calls: gitCalls() };
+  var res = withSetpriv(function () {
+    return row.drive({
+      repo: repo, osUsers: osUsersOn,
+      opts: function () {
+        if (!osUsersOn) return { osUsers: false };
+        if (row.asOwner) return { osUsers: true, asOwner: true };
+        return { osUsers: true, account: who.gone ? undefined : osUsers.resolveOsUserInfo(GROUPED.name) };
+      },
+      personId: function () { return who.gone ? null : PERSON_ID; },
+      breakIt: function () {
+        if (!shape) return;
+        shape.apply(repo, who);
+        // A running loop's person is taken away where it is recorded.
+        if (who.gone) delete W.users[PERSON_ID];
+      },
+    });
+  });
+  return { repo: repo, account: accounts[0], res: res, want: row.calls(repo, base), calls: gitCalls() };
+}
+
+function withSetpriv(fn) {
+  var saved = process.env.PATH;
+  process.env.PATH = BIN_WITH;
+  try { return fn(); } finally { process.env.PATH = saved; }
 }
 
 WT_ROWS.forEach(function (row) {
-  test(row.id + ": os-users on, every git call runs as the repository owner with its main argv and timeout", function () {
+  var runsAs = row.asOwner ? "the repository owner" : "the person who asks";
+  test(row.id + ": os-users on, every git call runs as " + runsAs + " with its argv and timeout", function () {
     try {
       var r = runWtRow(row, true, null);
       row.onResult(r.res, r.repo);
       assert.equal(r.calls.length, r.want.length);
       r.calls.forEach(function (call, i) {
         var want = r.want[i];
-        assert.deepEqual(problems(call, r.owner, WT_ENV), [], "call " + i);
-        var argv = want.read ? projectGit.buildArgs(want.argv) : want.argv;
+        assert.deepEqual(problems(call, r.account, want.read ? READ_ENV : WRITE_ENV), [], "call " + i);
+        var argv = want.read ? projectGit.buildArgs(want.argv, []) : want.argv;
         assert.deepEqual(call.args.slice(-argv.length), argv);
         assert.equal(call.options.timeout, want.timeout);
         assert.equal(call.options.cwd, r.repo);
@@ -1312,12 +1380,12 @@ WT_ROWS.forEach(function (row) {
     }
   });
 
-  WT_SHAPES.forEach(function (shape) {
+  WT_SHAPES.filter(function (shape) { return shape.rows === (row.asOwner ? "owner" : "person"); }).forEach(function (shape) {
     test(row.id + ": os-users on, " + shape.id + ", no git is started and the failure shape is kept", function () {
       try {
         var r = runWtRow(row, true, shape);
         row.closedResult(r.res, r.repo);
-        assert.equal(r.calls.length, row.callsBeforeBreak || 0, "no git process after the owner is lost");
+        assert.equal(r.calls.length, row.callsBeforeBreak || 0, "no git process without somebody to run it as");
       } finally {
         W = null;
       }
@@ -1340,6 +1408,253 @@ WT_ROWS.forEach(function (row) {
       W = null;
     }
   });
+});
+
+// --- A loop's person ----------------------------------------------------------------
+//
+// One table, driven through the loop's own messages, schedule trigger and
+// resume. u-grouped and u-plain are two people with an account each.
+
+var NOW_YOURS = "This loop runs as your account from now on, with the text it has now.";
+var NOT_RUN = /^This loop does not run: .* Start it, or save its schedule, and it runs as you\.$/;
+
+function personSocket(h, acct) {
+  var ws = { readyState: 1, _clagenticUser: userOf(acct) };
+  return function (msg) { return withSetpriv(function () { return withoutWatchdogs(function () { return h.engine.handleLoopMessage(ws, msg); }); }); };
+}
+
+function loopWorld(fn) {
+  W = newWorld({ accounts: [GROUPED, PLAIN], output: "abc123\n", users: {} });
+  [GROUPED, PLAIN].forEach(function (a) { W.users["u-" + a.name] = userOf(a); });
+  try { return fn(); } finally { W = null; }
+}
+
+function toasts(h) { return h.sent.filter(function (m) { return m.type === "toast"; }).map(function (m) { return m.message; }); }
+
+function loopCase(personId, osUsersOn) {
+  var repo = gitRepo("person-repo-");
+  var h = loopHarness(repo, osUsersOn !== false);
+  var dir = path.join(repo, ".claude", "loops", "loop_rec");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "PROMPT.md"), "Do the task.");
+  fs.writeFileSync(path.join(dir, "JUDGE.md"), "It is done when it is done.");
+  h.engine.loopState.loopId = "loop_rec";
+  h.engine.loopState.loopFilesId = null;
+  h.engine.loopRegistry.register({ id: "loop_rec", name: "rec", cron: "0 0 1 1 *", source: "task", personId: personId });
+  h.record = function () { return h.engine.loopRegistry.getById("loop_rec"); };
+  h.repo = repo;
+  return h;
+}
+
+function ran(h, acct) {
+  assert.equal(h.made.length, 1, "one session");
+  assert.equal(h.made[0].ownerId, "u-" + acct.name);
+  var calls = gitCalls();
+  assert.ok(calls.length > 0);
+  calls.forEach(function (call) { assert.deepEqual(problems(call, acct, READ_ENV), []); });
+}
+
+var U_GROUPED = "u-" + GROUPED.name;
+
+var LOOP_PERSON_ROWS = [
+  { id: "a loop started by a person runs as that person", drive: function () {
+    var h = loopCase(null);
+    personSocket(h, PLAIN)({ type: "loop_start", maxIterations: 1 });
+    ran(h, PLAIN);
+    assert.equal(h.record().personId, "u-" + PLAIN.name);
+  } },
+  { id: "a loop run again runs as the person who ran it again", drive: function () {
+    var h = loopCase(U_GROUPED);
+    personSocket(h, PLAIN)({ type: "loop_registry_rerun", id: "loop_rec" });
+    ran(h, PLAIN);
+    assert.deepEqual(toasts(h), [NOW_YOURS]);
+  } },
+  { id: "a loop resumed after a restart runs as the person recorded for it", drive: function () {
+    var h = loopCase(U_GROUPED);
+    Object.assign(h.engine.loopState, { active: true, phase: "executing", iteration: 1, maxIterations: 3, personId: "u-" + PLAIN.name });
+    withSetpriv(function () { withoutWatchdogs(function () { h.engine.resumeLoop(); }); });
+    assert.equal(h.made[0].ownerId, U_GROUPED);
+  } },
+  { id: "a loop started by its schedule runs as the person recorded for it", drive: function () {
+    var h = loopCase(U_GROUPED);
+    var rec = h.record();
+    rec.nextRunAt = Date.now() - 1000;
+    rec.enabled = true;
+    withSetpriv(function () { withoutWatchdogs(function () { h.engine.loopRegistry.startTimer(); h.engine.loopRegistry.stopTimer(); }); });
+    ran(h, GROUPED);
+  } },
+  { id: "a schedule without a person does not run, says why in the loop's error, the run's result and the list, and runs once saved", drive: function () {
+    var h = loopCase(null);
+    var rec = h.record();
+    rec.nextRunAt = Date.now() - 1000;
+    h.engine.loopRegistry.startTimer();
+    h.engine.loopRegistry.stopTimer();
+    assert.equal(h.made.length, 0);
+    assert.deepEqual(allGitCalls(), []);
+    var said = h.sent.filter(function (m) { return m.type === "loop_error"; })[0].text;
+    assert.match(said, NOT_RUN);
+    assert.equal(h.record().lastRunResult, said);
+    assert.equal(h.engine.getSchedules()[0].notRunning, said);
+    personSocket(h, PLAIN)({ type: "loop_registry_update", id: "loop_rec", data: { cron: "0 0 1 1 *" } });
+    assert.equal(h.engine.getSchedules()[0].notRunning, undefined);
+    assert.equal(h.record().personId, "u-" + PLAIN.name);
+  } },
+  { id: "a schedule whose person is gone does not run", drive: function () {
+    var h = loopCase("u-nobody");
+    var rec = h.record();
+    rec.nextRunAt = Date.now() - 1000;
+    h.engine.loopRegistry.startTimer();
+    h.engine.loopRegistry.stopTimer();
+    assert.match(h.record().lastRunResult, /its person no longer has a user record/);
+    assert.deepEqual(allGitCalls(), []);
+  } },
+  { id: "a saved loop without a person is not resumed", drive: function () {
+    var h = loopCase(null);
+    Object.assign(h.engine.loopState, { active: true, phase: "executing", iteration: 1, maxIterations: 3 });
+    h.engine.resumeLoop();
+    assert.equal(h.made.length, 0);
+    assert.equal(h.engine.loopState.active, false);
+  } },
+  { id: "a queued message is taken from the loop's person only", drive: function () {
+    var h = loopCase(null);
+    personSocket(h, PLAIN)({ type: "loop_start", maxIterations: 1 });
+    personSocket(h, GROUPED)({ type: "loop_message", text: "hello" });
+    assert.deepEqual(h.engine.loopState.pendingUserMessages, []);
+    personSocket(h, PLAIN)({ type: "loop_message", text: "hello" });
+    assert.equal(h.engine.loopState.pendingUserMessages.length, 1);
+  } },
+];
+
+// What another person's messages do to the record of A's loop: `claims` makes it
+// theirs and tells them; without it the loop stays A's and nothing is said.
+[
+  { id: "a new time", msg: { type: "loop_registry_update", data: { cron: "0 1 1 1 *" } }, claims: true },
+  { id: "a save without a change", msg: { type: "loop_registry_update", data: { cron: "0 0 1 1 *" } }, claims: true },
+  { id: "the tool approval setting", msg: { type: "loop_registry_update", data: { approveToolsAutomatically: false } }, claims: true },
+  { id: "pausing it", msg: { type: "loop_registry_toggle" }, claims: true },
+  { id: "its prompt", msg: { type: "loop_registry_save_files", prompt: "other" }, claims: true },
+  { id: "a new name", msg: { type: "loop_registry_rename", name: "renamed" }, claims: false },
+  { id: "a new name and colour", msg: { type: "loop_registry_update", data: { name: "renamed", color: "red" } }, claims: false },
+].forEach(function (change) {
+  LOOP_PERSON_ROWS.push({ id: "another person's change of a loop, " + change.id + (change.claims ? ", makes it theirs" : ", leaves it"), drive: function () {
+    var h = loopCase(U_GROUPED);
+    personSocket(h, PLAIN)(Object.assign({ id: "loop_rec" }, change.msg));
+    assert.equal(h.record().personId, change.claims ? "u-" + PLAIN.name : U_GROUPED);
+    assert.deepEqual(toasts(h), change.claims ? [NOW_YOURS] : []);
+  } });
+});
+
+LOOP_PERSON_ROWS.push(
+  { id: "the sentence: said on a change of person, not for the same person, never without os-users mode", drive: function () {
+    var h = loopCase(U_GROUPED);
+    var save = { type: "loop_registry_update", id: "loop_rec", data: { cron: "0 1 1 1 *" } };
+    personSocket(h, PLAIN)(save);
+    personSocket(h, PLAIN)(save);
+    assert.deepEqual(toasts(h), [NOW_YOURS]);
+    var off = loopCase(null, false);
+    personSocket(off, PLAIN)(save);
+    assert.deepEqual(toasts(off), []);
+  } },
+  { id: "without os-users mode a loop without a person runs, its session made as before", drive: function () {
+    var h = loopCase(null, false);
+    withoutWatchdogs(function () { h.engine.startLoop({ maxIterations: 1 }); });
+    assert.equal(h.made[0].ownerId, null);
+    gitCalls().forEach(function (call) { assert.equal(call.command, "git"); assert.equal(call.options.uid, undefined); });
+  } }
+);
+
+// Who sees a session in the list, by the rule the console applies.
+function seenBy(session, userId) {
+  var permissions = require("../lib/users-permissions").attachPermissions({
+    loadUsers: function () { return { users: [] }; }, saveUsers: function () {},
+    findUserById: function (id) { return { id: id, role: "admin" }; },
+  });
+  return permissions.canAccessSession(userId, session, { visibility: "public" });
+}
+
+function assertPrivateTo(h, acct) {
+  assert.ok(h.made.length > 0);
+  h.made.forEach(function (session) {
+    assert.equal(seenBy(session, "u-" + acct.name), true);
+    assert.equal(seenBy(session, "u-somebody-else"), false);
+  });
+}
+
+function refusedByTick(h) {
+  h.engine.loopRegistry.getById("loop_rec").nextRunAt = Date.now() - 1000;
+  h.engine.loopRegistry.startTimer();
+  h.engine.loopRegistry.stopTimer();
+}
+
+LOOP_PERSON_ROWS.push(
+  { id: "the sessions of a running loop are its person's alone", drive: function () {
+    var h = loopCase(null);
+    personSocket(h, PLAIN)({ type: "loop_start", maxIterations: 2 });
+    withSetpriv(function () { withoutWatchdogs(function () {
+      var coder = h.made[0];
+      coder.history.push({ type: "done", code: 0 });
+      coder.onQueryComplete(coder);
+    }); });
+    assert.equal(h.made.length, 2, "coder and judge");
+    assertPrivateTo(h, PLAIN);
+  } },
+  { id: "the session that writes a loop's files is its person's alone", drive: function () {
+    var h = loopCase(null);
+    personSocket(h, PLAIN)({ type: "ralph_wizard_complete", data: { name: "n", task: "t" } });
+    h.engine.stopClaudeDirWatch();
+    assertPrivateTo(h, PLAIN);
+  } }
+);
+
+[["a number of runs", { recurrenceEnd: { type: "after", count: 1 } }], ["the runs of a day", { intervalEnd: { type: "after", count: 1 } }]].forEach(function (end) {
+  LOOP_PERSON_ROWS.push({ id: "a refused run is not counted towards " + end[0], drive: function () {
+    var h = loopCase(null);
+    h.engine.loopRegistry.updateRecord("loop_rec", end[1]);
+    refusedByTick(h);
+    assert.equal(h.record().runs.length, 1, "the refusal is in the runs");
+    h.engine.loopRegistry.updateRecord("loop_rec", { personId: "u-" + PLAIN.name });
+    var next = loopHarness(h.repo, true);
+    withSetpriv(function () { withoutWatchdogs(function () { refusedByTick(next); }); });
+    assert.equal(next.made.length, 1, "the schedule still runs");
+  } });
+});
+
+// A schedule moved by somebody through the console's own handler and server:
+// it becomes the mover's, who is told in os-users mode only.
+[
+  { id: "one schedule", msg: function (from, to) { return { type: "schedule_move", recordId: "loop_moved", fromSlug: from, toSlug: to }; } },
+  { id: "all schedules of a removed project", msg: function (from, to) { return { type: "remove_project", slug: from, moveTasksTo: to }; } },
+].forEach(function (move) {
+  [true, false].forEach(function (on) {
+    LOOP_PERSON_ROWS.push({ id: "moving " + move.id + " makes the mover its person" + (on ? "" : ", without a sentence outside os-users mode"), drive: function () {
+      var relay = require("../lib/server").createServer({
+        osUsers: on,
+        onGetProjectAccess: function (slug) { return { slug: slug, visibility: "public" }; },
+        onRemoveProject: function () { return { ok: true }; },
+      });
+      var slugs = ["from", "to"].map(function (name) {
+        var slug = "move-" + name + "-" + (++wtSlugCount);
+        relay.addProject(gitRepo(slug), slug);
+        return slug;
+      });
+      try {
+        relay.getProject(slugs[0]).importSchedule({ id: "loop_moved", name: "m", cron: "0 0 1 1 *", source: "schedule", personId: "u-" + GROUPED.name });
+        var ws = fakeWs(userOf(PLAIN));
+        ws._clagenticAuthenticated = true;
+        relay.getProject(slugs[0]).handleMessage(ws, move.msg(slugs[0], slugs[1]));
+        var moved = relay.getProject(slugs[1]).getSchedules();
+        assert.equal(moved.length, 1);
+        assert.equal(moved[0].personId, "u-" + PLAIN.name);
+        assert.deepEqual(ws.inbox.filter(function (m) { return m.type === "toast"; }).map(function (m) { return m.message; }), on ? [NOW_YOURS] : []);
+      } finally {
+        relay.destroyAll();
+      }
+    } });
+  });
+});
+
+LOOP_PERSON_ROWS.forEach(function (row) {
+  test("loop person: " + row.id, function () { loopWorld(row.drive); });
 });
 
 // --- AC6: Codex in os-users mode ---------------------------------------------------

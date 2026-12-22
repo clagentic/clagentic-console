@@ -175,7 +175,7 @@
   font-style: italic;
 }
 
-.sys-msg.error .sys-text { color: var(--error); }
+.sys-msg.error .sys-text { color: var(--error); white-space: pre-line; }
 
 /* ==========================================================================
    Context Card (browser tab preview shown between user msg and assistant response)

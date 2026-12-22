@@ -1454,6 +1454,7 @@ select.wt-modal-input {
 
 .wt-modal-error {
   color: var(--error);
+  white-space: pre-wrap;
   font-size: var(--font-size-sm);
   margin-top: var(--space-4);
   display: none;
