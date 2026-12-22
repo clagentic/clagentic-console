@@ -403,6 +403,9 @@
       "now": 1792000000,
       "observed_dir": "/run/example/identity/spawn/a1",
       "token": "eyJhbGciOiJFZERTQSIsImtpZCI6ImVkLTEifQ.eyJjaWEiOjIsImRpciI6Ii9ydW4vZXhhbXBsZS9pZGVudGl0eS9zcGF3bi9hMSIsImV4cCI6MTc5MjAzOTU0MCwiZ3JhZGUiOiJ3b3JrbG9hZCIsImlhdCI6MTc5MTk5OTk0MCwiaXNzIjoiaHR0cHM6Ly9pc3N1ZXIuZXhhbXBsZSIsImp0aSI6Imp0aS0wMDAxIiwib3JpZ2luIjoiaHVtYW4iLCJyb2xlcyI6WyJidWlsZGVyIl0sInJ0Ijp7ImlkIjoiZXhhbXBsZS1ydW50aW1lIiwidmVyc2lvbiI6IjEuMC4wIn0sInNpZCI6InNlc3MtMDAwMSIsInN1YiI6Imh1bWFuOmV4YW1wbGUtdXNlciJ9.iHjY1as978UZgDVDYWFSPmekJOpEESlZEqghXg3-cfqHRIVYGZjkejAnE_Qsekh8Qlny_byMYXW8aOBxDTq5DA",
+      "verifier_majors": [
+        1
+      ],
       "expect": {
         "ok": false,
         "error": "contract_version_unsupported"

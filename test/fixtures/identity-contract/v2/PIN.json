@@ -1,0 +1,9 @@
+{
+  "files": {
+    "manifest.json": "434fcd6cf3b76df15b0ffbdd7105a52d79daaea8ff3ad2f39cae7cd974d9eacb",
+    "jwks.json": "2c0990b3acc7d1a4387d351265bf0c5b6fa4ed2c65c399bff4a786ea5d139ca3"
+  },
+  "contract_version": "2.1.0",
+  "cia": 2,
+  "source_ref": "9e3d654739781f874bd43d00bb964a4e18197e91"
+}

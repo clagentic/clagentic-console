@@ -1,18 +1,22 @@
 "use strict";
 
-// A verifier of the Identity Assertion contract (version 1.0.0), written from the
-// contract text (sections 2 to 6) and a standard JWS library, used by tests to
-// check what the console issues. It is a test instrument: it shares no code with
-// the console's identity surface and none with any issuer. It is proven against
-// the vendored conformance vectors in this directory before it is trusted to
-// judge anything else (test/identity-contract-vectors.test.js).
+// A verifier of the Identity Assertion contract (version 2.2.0, majors 1 and 2),
+// written from the contract text (sections 2 to 6) and a standard JWS library,
+// used by tests to check what the console issues. It is a test instrument: it
+// shares no code with the console's identity surface and none with any issuer.
+// It is proven against the vendored conformance vectors in this directory before
+// it is trusted to judge anything else (test/identity-contract-vectors.test.js).
 
 var fs = require("fs");
 var path = require("path");
 
 var ALGORITHMS = ["EdDSA", "ES256"];
 var GRADES = ["workload", "harness"];
-var ORIGINS = ["human", "scheduled", "loop", "trigger", "agent"];
+var MAJOR_1_ORIGINS = ["human", "scheduled", "loop", "trigger", "agent"];
+var ORIGINS = { 1: MAJOR_1_ORIGINS, 2: MAJOR_1_ORIGINS.concat("driven") };
+var SUPPORTED_MAJORS = [1, 2];
+var HIGHEST_MAJOR = 2;
+var WITHHELD_CODES = ["owner_unsupported", "issuer_unavailable"];
 var ACTOR_ANY = /^(human|agent|runtime):[A-Za-z0-9._-]{1,128}$/;
 var ACTOR_CHAIN = /^(agent|runtime):[A-Za-z0-9._-]{1,128}$/;
 var ROLE = /^[a-z][a-z0-9_-]{0,63}$/;
@@ -54,7 +58,8 @@ function claimsShapeValid(c) {
   if (!nonEmptyString(c.iss) || typeof c.sub !== "string" || !ACTOR_ANY.test(c.sub)) return false;
   if (!Array.isArray(c.roles) || c.roles.some(function (r) { return typeof r !== "string" || !ROLE.test(r); })) return false;
   if (new Set(c.roles).size !== c.roles.length) return false;
-  if (GRADES.indexOf(c.grade) === -1 || ORIGINS.indexOf(c.origin) === -1) return false;
+  if (GRADES.indexOf(c.grade) === -1 || ORIGINS[c.cia].indexOf(c.origin) === -1) return false;
+  if (c.origin === "driven" && (c.grade !== "workload" || !ACTOR_CHAIN.test(c.sub))) return false;
   if (!isObject(c.rt) || !nonEmptyString(c.rt.id) || !nonEmptyString(c.rt.version)) return false;
   if (!nonEmptyString(c.sid) || !nonEmptyString(c.jti)) return false;
   if (c.spawn !== undefined && !nonEmptyString(c.spawn)) return false;
@@ -96,7 +101,7 @@ async function verifyToken(token, options) {
     return fail("signature_invalid");
   }
 
-  if (claims.cia !== 1) return fail("contract_version_unsupported");
+  if (SUPPORTED_MAJORS.indexOf(claims.cia) === -1) return fail("contract_version_unsupported");
 
   var now = options.now;
   if (!Number.isInteger(claims.iat) || !Number.isInteger(claims.exp)) return fail("claims_invalid");
@@ -119,8 +124,15 @@ async function verifyToken(token, options) {
 }
 
 // The delivery checks of section 6 for a directory named by `dir` (or unset).
-function checkDelivery(dir) {
-  if (dir === undefined || dir === "" || !path.isAbsolute(dir)) return fail("identity_dir_missing");
+// `unavailable` is the value of the launcher's optional signal (section 6.1),
+// read only when `dir` is unset or empty.
+function checkDelivery(dir, unavailable) {
+  if (dir === undefined || dir === "") {
+    var absent = fail("identity_dir_missing");
+    if (WITHHELD_CODES.indexOf(unavailable) !== -1) absent.withheld = unavailable;
+    return absent;
+  }
+  if (!path.isAbsolute(dir)) return fail("identity_dir_missing");
   var st;
   try { st = fs.lstatSync(dir); } catch (e) { return fail("identity_dir_missing"); }
   if (st.isSymbolicLink()) return fail("identity_dir_unsafe");
@@ -134,4 +146,4 @@ function checkDelivery(dir) {
   return { ok: true, content: fs.readFileSync(file, "utf8") };
 }
 
-module.exports = { verifyToken: verifyToken, checkDelivery: checkDelivery };
+module.exports = { verifyToken: verifyToken, checkDelivery: checkDelivery, HIGHEST_MAJOR: HIGHEST_MAJOR };
