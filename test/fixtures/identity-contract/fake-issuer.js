@@ -7,8 +7,12 @@
 //
 //   <anything>.sock       issues a session: makes a private directory holding an
 //                         identity.jwt whose claims echo the arguments, prints
-//                         CLAGENTIC_IDENTITY_DIR=<dir>
-//   unreachable.sock      exits 1 as a client does when the socket cannot be dialled
+//                         CLAGENTIC_IDENTITY_DIR=<dir>. The origin "human" is
+//                         refused, as the real client refuses it; "driven" is
+//                         issued at contract major 2
+//   nodriven.sock         refuses the origin "driven", as an issuer that only
+//                         knows contract major 1 does
+//   unreachable.sock     exits 1 as a client does when the socket cannot be dialled
 //   slow.sock             never answers
 //   late.sock             issues a session after 700 ms, if still running
 //   garbage.sock          prints something that is not an assignment
@@ -31,6 +35,7 @@ var SCRIPT = [
   "var socket = flag('socket'), definition = flag('definition'), origin = flag('origin') || 'trigger';",
   "var mode = path.basename(socket);",
   "if (mode === 'unreachable.sock') { process.stderr.write('dial unix: no such file or directory\\n'); process.exit(1); }",
+  "if (origin === 'human' || (origin === 'driven' && mode === 'nodriven.sock')) { process.stderr.write('origin not issued\\n'); process.exit(1); }",
   "function issue() {",
   "  var root = path.join(base, 'spawn'); fs.mkdirSync(root, { recursive: true });",
   "  var dir = path.join(root, 'gk-' + crypto.randomBytes(8).toString('hex'));",
@@ -39,7 +44,7 @@ var SCRIPT = [
   "  var now = Math.floor(Date.now() / 1000);",
   "  var claims = { iss: 'unix://' + socket, sub: 'runtime:node', act: { sub: definition ? 'agent:' + definition : 'runtime:node' },",
   "    roles: [], grade: 'workload', rt: { id: 'claude-code', version: '1' }, sid: 'sess-1', origin: origin, dir: dir,",
-  "    iat: now, exp: now + 3600, jti: 'jti-1', cia: 1 };",
+  "    iat: now, exp: now + 3600, jti: 'jti-1', cia: origin === 'driven' ? 2 : 1 };",
   "  function b64(o) { return Buffer.from(JSON.stringify(o)).toString('base64url'); }",
   "  fs.writeFileSync(path.join(dir, 'identity.jwt'), b64({ alg: 'EdDSA', kid: 'k' }) + '.' + b64(claims) + '.sig', { mode: 0o600 });",
   "  process.stdout.write('CLAGENTIC_IDENTITY_DIR=' + dir + '\\n');",

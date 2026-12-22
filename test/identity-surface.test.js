@@ -163,9 +163,18 @@ test("a directory a provider hands back is checked the way a consumer checks it"
     fs.symlinkSync(path.join(d, "elsewhere"), path.join(d, "identity.jwt"));
   }), /no readable assertion/);
   refused(make({ dir: "/somewhere/else" }), /not bound to its delivery directory/);
-  refused(make({ cia: 2 }), /contract version/);
+  refused(make({ cia: 3 }), /contract version/);
+  refused(make({ cia: "2" }), /contract version/);
   refused(make({ grade: "root" }), /unknown grade or origin/);
   refused(make({ origin: "robot" }), /unknown grade or origin/);
+
+  var driven = { cia: 2, origin: "driven", sub: "runtime:claude-code" };
+  assert.equal(delivery.inspect(make(driven), uid).origin, "driven");
+  assert.equal(delivery.inspect(make({ cia: 2, origin: "loop" }), uid).origin, "loop", "a major 1 origin is valid under major 2");
+  refused(make(Object.assign({}, driven, { cia: 1 })), /unknown grade or origin/);
+  refused(make({ cia: 2, origin: "robot" }), /unknown grade or origin/);
+  refused(make(Object.assign({}, driven, { grade: "harness" })), /driven assertion/);
+  refused(make(Object.assign({}, driven, { sub: "human:example-user" })), /driven assertion/);
   refused(make({ exp: now - 5 }), /expired/);
   refused(path.join(root, "absent"), /does not exist/);
   refused("relative", /absolute/);
@@ -207,6 +216,8 @@ test("removing a delivery directory touches only what was checked", function () 
 test("a record read back from a session file keeps known values only", function () {
   assert.deepEqual(recordModule.sanitizeRecord({ provider: "gatekeeper", grade: "workload", origin: "human", extra: 1 }),
     { provider: "gatekeeper", grade: "workload", origin: "human" });
+  assert.deepEqual(recordModule.sanitizeRecord({ provider: "gatekeeper", grade: "workload", origin: "driven" }),
+    { provider: "gatekeeper", grade: "workload", origin: "driven" });
   assert.deepEqual(recordModule.sanitizeRecord({ provider: "declared", grade: "bogus", origin: "x", unavailable: "issuer_unavailable" }),
     { provider: "declared", grade: null, origin: null, unavailable: "issuer_unavailable" });
   [null, "x", 5, {}, { provider: "has space" }, { provider: 7 }].forEach(function (v) {
@@ -291,6 +302,8 @@ test("the console never signs a human, for any origin, with or without a persona
     assert.match(claims.sub, /^runtime:/);
     assert.equal(claims.act.sub, cases[i][1] ? "agent:" + cases[i][1] : "runtime:claude-code");
     assert.equal(claims.origin, originMap.originForInitiator(cases[i][0]));
+    assert.equal(claims.cia, 1);
+    assert.equal(claims.grade, "harness");
     s.lease.release();
   }
 });
@@ -430,6 +443,7 @@ test("a scheduled, loop or trigger session passes its own origin, never human", 
     for (var i = 0; i < expected.length; i++) {
       var lease = await identity.begin({ definition: null, initiator: expected[i][0], rt: "claude-code" });
       assert.equal(readClaims(lease.dir).origin, expected[i][1]);
+      assert.equal(readClaims(lease.dir).cia, 1);
       assert.equal(lease.record.origin, expected[i][1]);
       lease.release();
     }
@@ -459,21 +473,26 @@ test("an issuer that cannot be reached leaves the session without an identity an
   }
 });
 
-test("under the gatekeeper provider a typed session makes no issuer call, is declared with a stated reason, and shows no notice", async function () {
+test("under the gatekeeper provider a typed session is asked for as driven, with and without a persona", async function () {
   var issuer = installFakeIssuer();
   try {
     var warnings = [];
     var identity = identityFor(gatekeeperConfig(issuer, "issuer.sock"), scratch(), warnings);
-    var typed = await identity.begin({ definition: "builder-agent", initiator: INITIATORS.HUMAN, rt: "claude-code" });
-    assert.equal(typed.dir, null);
-    assert.deepEqual(typed.record, { provider: "declared", grade: null, origin: "human", unavailable: "origin_human_not_issued" });
-    assert.equal(typed.notice, null);
-    assert.deepEqual(issuer.invocations(), [], "the issuer's client was never run");
-    assert.deepEqual(issuer.issued(), []);
+    var personas = ["builder-agent", null];
+    for (var i = 0; i < personas.length; i++) {
+      var typed = await identity.begin({ definition: personas[i], initiator: INITIATORS.HUMAN, rt: "claude-code" });
+      var args = issuer.invocations()[i];
+      assert.equal(args[args.indexOf("--origin") + 1], "driven");
+      assert.equal(args.indexOf("human"), -1);
+      assert.deepEqual(typed.record, { provider: "gatekeeper", grade: "workload", origin: "driven" });
+      assert.equal(typed.notice, null);
+      var claims = readClaims(typed.dir);
+      assert.equal(claims.cia, 2);
+      assert.match(claims.sub, /^(runtime|agent):/);
+      typed.release();
+    }
+    assert.equal(issuer.invocations().length, personas.length, "one client run per session");
     assert.deepEqual(warnings, []);
-    var loop = await identity.begin({ definition: null, initiator: INITIATORS.LOOP, rt: "claude-code" });
-    assert.ok(loop.dir, "other origins are still issued");
-    loop.release();
   } finally {
     issuer.cleanup();
   }
@@ -501,6 +520,16 @@ test("each other way the issuer's client can fail is its own typed unavailabilit
     });
     assert.equal(foreignOwner.record.unavailable, "owner_unsupported");
     assert.equal(issuer.invocations().filter(function (a) { return a.indexOf("/run/x.sock") !== -1; }).length, 0);
+
+    // A typed session's failures are faults like any other: coded and announced.
+    var typed = [["unreachable.sock", "issuer_unavailable"], ["slow.sock", "issuer_timeout"], ["nodriven.sock", "issuer_unavailable"]];
+    for (var i = 0; i < typed.length; i++) {
+      var lease = await identityFor(gatekeeperConfig(issuer, typed[i][0], { timeout_ms: 2000 }), scratch())
+        .begin({ definition: null, initiator: INITIATORS.HUMAN, rt: "claude-code" });
+      assert.equal(lease.dir, null, typed[i][0]);
+      assert.deepEqual(lease.record, { provider: "declared", grade: null, origin: "human", unavailable: typed[i][1] }, typed[i][0]);
+      assert.match(lease.notice, /could not obtain an identity/, typed[i][0]);
+    }
   } finally {
     issuer.cleanup();
   }
@@ -606,9 +635,13 @@ test("a provider claiming a human origin for a turn nobody typed is refused and 
   assert.equal(lease.dir, null);
   assert.equal(lease.record.unavailable, "origin_mismatch");
   assert.deepEqual(entries(path.join(cfgDir, "identity", "spawn")), [], "the refused session's directory is gone");
-  var typed = await identityFor({ provider_module: file }, scratch()).begin({ definition: null, initiator: INITIATORS.HUMAN, rt: "claude-code" });
-  assert.ok(typed.dir, "the same claim on a typed turn is allowed");
-  typed.release();
+  var driven = writeModule(MODULE_SIGNER.replace("origin, dir,", "origin: 'driven', dir,").replace("cia: 1", "cia: 2"));
+  var claiming = [file, driven];
+  for (var i = 0; i < claiming.length; i++) {
+    var typed = await identityFor({ provider_module: claiming[i] }, scratch()).begin({ definition: null, initiator: INITIATORS.HUMAN, rt: "claude-code" });
+    assert.ok(typed.dir, "the same claim on a typed turn is allowed");
+    typed.release();
+  }
 });
 
 // --- A provider that settles after the console stopped waiting ---

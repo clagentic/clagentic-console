@@ -187,19 +187,33 @@ test("with no provider configured, an inherited identity variable is not passed 
 
 // --- Class 1 and class 2 through the bridge ---
 
-test("class 1: a typed session gets no assertion, no identity variable and no notice, and the record says declared with the reason", async function () {
-  var dir = scratch();
-  var issuer = installFakeIssuer();
+test("class 1: a typed session, with and without a persona, is issued a driven workload assertion", async function () {
   var before = process.env[IDENTITY_ENV];
   delete process.env[IDENTITY_ENV];
+  var issuer = installFakeIssuer();
   try {
-    var h = await runSession(gatekeeperConfig(dir, issuer, "issuer.sock"), { agentName: "builder-agent" }, INITIATORS.HUMAN);
-    assert.deepEqual(h.query.env, plainEnv(), "the child environment is the plain one");
-    assert.equal(IDENTITY_ENV in h.query.env, false);
-    assert.deepEqual(issuer.invocations(), [], "the issuer's client was never run");
-    assert.deepEqual(h.session.identity, { provider: "declared", grade: null, origin: "human", unavailable: "origin_human_not_issued" });
-    assert.equal(h.sent.some(function (m) { return m.source === "identity"; }), false, "no notice for an expected absence");
-    await h.end();
+    var personas = [{ agentName: "builder-agent" }, {}];
+    for (var i = 0; i < personas.length; i++) {
+      var h = await runSession(gatekeeperConfig(scratch(), issuer, "issuer.sock"), personas[i], INITIATORS.HUMAN);
+      var args = issuer.invocations()[i];
+      assert.equal(issuer.invocations().length, i + 1, "the client is run once per session");
+      assert.equal(args[args.indexOf("--origin") + 1], "driven");
+
+      var issuedDir = h.query.env[IDENTITY_ENV];
+      assert.ok(issuer.issued().indexOf(issuedDir) !== -1, "the session's environment names the issuer's directory");
+      var expected = plainEnv();
+      expected[IDENTITY_ENV] = issuedDir;
+      assert.deepEqual(h.query.env, expected, "only the identity variable is added to the plain environment");
+
+      var claims = delivery.decodeClaims(fs.readFileSync(path.join(issuedDir, "identity.jwt"), "utf8"));
+      assert.equal(claims.cia, 2);
+      assert.equal(claims.origin, "driven");
+      assert.equal(claims.grade, "workload");
+      assert.match(claims.sub, /^(runtime|agent):/);
+      assert.deepEqual(h.session.identity, { provider: "gatekeeper", grade: "workload", origin: "driven" });
+      assert.equal(h.sent.some(function (m) { return m.source === "identity"; }), false, "no notice when an identity was issued");
+      await h.end();
+    }
   } finally {
     if (before !== undefined) process.env[IDENTITY_ENV] = before;
     issuer.cleanup();
@@ -247,7 +261,7 @@ test("class 1: a scheduled or loop session starts with that origin, never human"
       await h.end();
     }
     assert.deepEqual(origins, ["scheduled", "scheduled", "loop", "trigger"]);
-    assert.equal(issuer.invocations().some(function (a) { return a.indexOf("human") !== -1; }), false);
+    assert.equal(issuer.invocations().some(function (a) { return a.indexOf("human") !== -1 || a.indexOf("driven") !== -1; }), false);
   } finally {
     issuer.cleanup();
   }
@@ -321,7 +335,6 @@ test("a session that fails to start does not leave its identity directory behind
   var h = makeBridge(cfg, failing);
   var session = makeSession();
   h.sm.sessions.set(session.localId, session);
-  // A typed turn is never issued an identity, so it could not show a leak.
   await h.bridge.startQuery(session, "hello", undefined, null, INITIATORS.LOOP);
   assert.equal(session.queryInstance, null);
   assert.equal(session.identity.provider, "jwks-self", "an identity was issued, so there was a directory to leak");
