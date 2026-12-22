@@ -137,10 +137,7 @@ test("lr-e33776: unauthed project asset/module/API requests never get 200 text/h
     }, null, 2), { mode: 0o600 });
 
     var proc = spawn(process.execPath, [DAEMON_SCRIPT], {
-      env: Object.assign({}, process.env, {
-        CLAGENTIC_CONSOLE_HOME: tmpHome,
-        CLAGENTIC_CONSOLE_CONFIG: configFile,
-      }),
+      env: home.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
     daemonProc = proc;
@@ -286,7 +283,7 @@ test("lr-e33776: a foreign server on the daemon port is reported as a port colli
       port: port, host: "127.0.0.1", tls: false, debug: false, projects: [],
     }), { mode: 0o600 });
     daemonProc = spawn(process.execPath, [DAEMON_SCRIPT], {
-      env: Object.assign({}, process.env, { CLAGENTIC_CONSOLE_HOME: tmpHome, CLAGENTIC_CONSOLE_CONFIG: configFile }),
+      env: home.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
     daemonProc.stdout.on("data", function (d) { log.push(d.toString()); });

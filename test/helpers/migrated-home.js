@@ -15,12 +15,22 @@ var CHECKOUT = path.resolve(__dirname, "..", "..");
 function makeMigratedHome(prefix) {
   var home = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   var consoleDir = path.join(home, "console");
+  var configFile = path.join(consoleDir, "daemon.json");
   fs.mkdirSync(consoleDir);
   fs.writeFileSync(path.join(consoleDir, ".migrated"), "");
+  var env = Object.assign({}, process.env, {
+    CLAGENTIC_CONSOLE_HOME: home,
+    CLAGENTIC_CONSOLE_CONFIG: configFile,
+    HOME: home,
+    USERPROFILE: home,
+  });
+  // Under sudo the daemon takes the invoking account's home over HOME.
+  delete env.SUDO_USER;
   return {
     home: home,
     consoleDir: consoleDir,
-    configFile: path.join(consoleDir, "daemon.json"),
+    configFile: configFile,
+    env: env,
     // The test's own home and this checkout may themselves lie under the real home.
     assertNoRealHomePath: function (log) {
       var rest = log.split(home).join("").split(CHECKOUT).join("");

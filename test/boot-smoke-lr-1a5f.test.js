@@ -133,10 +133,7 @@ test("boot smoke: daemon starts, HTTP 200, WS connects (lr-1a5f)", { timeout: TE
     }, null, 2), { mode: 0o600 });
 
     var proc = spawn(process.execPath, [DAEMON_SCRIPT], {
-      env: Object.assign({}, process.env, {
-        CLAGENTIC_CONSOLE_HOME:   tmpHome,
-        CLAGENTIC_CONSOLE_CONFIG: configFile,
-      }),
+      env: home.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
     daemonProc = proc;
@@ -307,7 +304,7 @@ test("boot smoke: a foreign server on the daemon port is a port collision, not r
       port: port, host: "127.0.0.1", tls: false, debug: false, projects: [],
     }), { mode: 0o600 });
     daemonProc = spawn(process.execPath, [DAEMON_SCRIPT], {
-      env: Object.assign({}, process.env, { CLAGENTIC_CONSOLE_HOME: tmpHome, CLAGENTIC_CONSOLE_CONFIG: configFile }),
+      env: home.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
     daemonProc.stdout.on("data", function (d) { log.push(d.toString()); });

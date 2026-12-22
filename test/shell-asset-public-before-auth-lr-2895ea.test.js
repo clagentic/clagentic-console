@@ -174,10 +174,7 @@ test("lr-2895ea: unauth GET of the app-shell static assets returns the real asse
     }, null, 2), { mode: 0o600 });
 
     daemonProc = spawn(process.execPath, [DAEMON_SCRIPT], {
-      env: Object.assign({}, process.env, {
-        CLAGENTIC_CONSOLE_HOME: tmpHome,
-        CLAGENTIC_CONSOLE_CONFIG: configFile,
-      }),
+      env: home.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
     // This attempt's own log: a killed collided attempt's late output cannot
