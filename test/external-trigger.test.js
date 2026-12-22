@@ -223,7 +223,7 @@ test("handleFile: routes to registered project", function () {
   });
 });
 
-test("handleFile: drops trigger for unregistered project", function () {
+test("handleFile: delivers nothing for an unregistered project", function () {
   var tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-trigger-test-"));
   var spawnLog = [];
   var et = attachExternalTrigger({
