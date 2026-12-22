@@ -194,6 +194,7 @@ test("lr-2895ea: unauth GET of the app-shell static assets returns the real asse
       .then(function () { return waitForServer(port, HTTP_READY_MS); })
       .then(function () {
         assert.doesNotMatch(attempt.getLog(), /\[config\] Migrated/);
+        home.assertNoRealHomePath(attempt.getLog());
         return port;
       });
   }

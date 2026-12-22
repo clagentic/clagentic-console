@@ -156,6 +156,7 @@ test("boot smoke: daemon starts, HTTP 200, WS connects (lr-1a5f)", { timeout: TE
       .then(function () { return waitForServer(port, HTTP_READY_MS); })
       .then(function () {
         assert.doesNotMatch(attempt.getLog(), /\[config\] Migrated/);
+        home.assertNoRealHomePath(attempt.getLog());
         return port;
       });
   }
@@ -318,7 +319,11 @@ test("boot smoke: a foreign server on the daemon port is a port collision, not r
       },
       function (err) {
         cleanup().then(function () {
-          try { assert.strictEqual(err.portInUse, true, "expected a portInUse rejection; got: " + err.message); done(); }
+          try {
+            assert.strictEqual(err.portInUse, true, "expected a portInUse rejection; got: " + err.message);
+            home.assertNoRealHomePath(log.join(""));
+            done();
+          }
           catch (e) { done(e); }
         });
       }

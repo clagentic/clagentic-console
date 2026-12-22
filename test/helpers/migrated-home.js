@@ -5,16 +5,29 @@
 
 "use strict";
 
+var assert = require("node:assert/strict");
 var fs = require("fs");
 var path = require("path");
 var os = require("os");
+
+var CHECKOUT = path.resolve(__dirname, "..", "..");
 
 function makeMigratedHome(prefix) {
   var home = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   var consoleDir = path.join(home, "console");
   fs.mkdirSync(consoleDir);
   fs.writeFileSync(path.join(consoleDir, ".migrated"), "");
-  return { home: home, consoleDir: consoleDir, configFile: path.join(consoleDir, "daemon.json") };
+  return {
+    home: home,
+    consoleDir: consoleDir,
+    configFile: path.join(consoleDir, "daemon.json"),
+    // The test's own home and this checkout may themselves lie under the real home.
+    assertNoRealHomePath: function (log) {
+      var rest = log.split(home).join("").split(CHECKOUT).join("");
+      assert.ok(rest.indexOf(os.homedir() + path.sep) === -1,
+        "the daemon's log names a path in the real home directory:\n" + log);
+    },
+  };
 }
 
 module.exports = { makeMigratedHome: makeMigratedHome };

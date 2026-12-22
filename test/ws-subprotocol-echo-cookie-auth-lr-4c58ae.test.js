@@ -221,6 +221,7 @@ test("lr-4c58ae: a cookie-authed upgrade that also offers a ticket subprotocol e
       .then(function () { return waitForServer(port, HTTP_READY_MS); })
       .then(function () {
         assert.doesNotMatch(attempt.getLog(), /\[config\] Migrated/);
+        home.assertNoRealHomePath(attempt.getLog());
         return port;
       });
   }
