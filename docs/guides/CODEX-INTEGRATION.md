@@ -240,11 +240,13 @@ Read from the app-server schema of codex 0.167.2 (`codex app-server generate-jso
 
 **Web search.** A `webSearch` item is a tool card that completes. Its input follows `action.type`: the query (`search`), the page URL (`openPage`), or the pattern and URL (`findInPage`). The query may be named only on `item/completed`, so the input is sent again when it changes. Of `results` only the count is shown.
 
-**Usage limits.** `account/rateLimits/read` (`excludeResetCreditDetails: true`) runs once per app-server, after it is ready, and no session waits for it. The first session to start a turn shows the result; a refusal (an API-key account) shows nothing. `account/rateLimits/updated` then follows the same `rate_limit` path. A used window of 100% is `rejected`, which schedules an auto-continue, only when it arrives while the session has a turn running; from the first read, or while idle, it is `allowed_warning`.
+**Usage limits.** `account/rateLimits/read` (`excludeResetCreditDetails: true`) runs once per app-server, after it is ready, and no session waits for it. The server keeps the latest snapshot, updated by `account/rateLimits/updated`, and each session is shown it once when it starts listening (windows whose reset has passed are left out); a refusal (an API-key account) shows nothing. Updates then follow the same `rate_limit` path. A limit notice alone is never `rejected`: a reached window is `allowed_warning`.
+
+**Auto-continue.** It follows the turn the limit stopped. A turn that fails with `TurnError.codexErrorInfo` `usageLimitExceeded` (on `turn/completed` with status `failed`, on `turn/failed`, or on the final `error` before it) emits one `rejected` event for the reached window that resets last, then the failure. With no reached window and reset known, only the failure is shown. `rateLimitExceeded` is not the usage limit and is a plain failure.
 
 **Warnings and errors.** `warning`, `guardianWarning`, `configWarning`, `deprecationNotice` and `error` with `willRetry: true` go to the Diagnostics panel (`source: codex`). A `configWarning` shows `summary` and `details`, never the file path. `error` with `willRetry: false` is not shown on its own: the failed turn that follows shows it once, as the chat error that ends the turn. Warnings sent before any session is listening are kept and shown at each session's first turn.
 
-**Routing.** `account/rateLimits/updated`, `configWarning`, `deprecationNotice` and `warning` without a `threadId` go to every session of the app-server. A notification with a `threadId`, and every server request, goes only to its own thread.
+**Routing.** `account/rateLimits/updated`, `configWarning`, `deprecationNotice` and `warning` without a `threadId` go to every session of the app-server. A notification with a `threadId`, and every server request, goes only to its own thread. A query that does not yet know its thread holds any `warning`, `guardianWarning` or `error` that names one, and shows it only if it turns out to be its own.
 
 ---
 

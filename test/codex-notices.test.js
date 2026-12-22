@@ -14,6 +14,8 @@ var path = require("path");
 var FAKE_APP_SERVER = [
   'var threads = 0;',
   'var calls = [];',
+  'var holding = false;',
+  'var held = [];',
   'function write(o) { process.stdout.write(JSON.stringify(o) + "\\n"); }',
   'require("readline").createInterface({ input: process.stdin }).on("line", function (line) {',
   '  var msg = JSON.parse(line);',
@@ -31,6 +33,9 @@ var FAKE_APP_SERVER = [
   '  }',
   '  if (msg.method === "test/emit") msg.params.messages.forEach(write);',
   '  if (msg.method === "test/calls") result = { calls: calls };',
+  '  if (msg.method === "test/hold") holding = true;',
+  '  if (msg.method === "test/release") { holding = false; held.splice(0).forEach(write); }',
+  '  if (holding && msg.method === "thread/start") return held.push({ id: msg.id, result: result });',
   '  write({ id: msg.id, result: result });',
   '});',
 ].join("\n");
@@ -48,6 +53,7 @@ ProcessAppServer.prototype = RealAppServer.prototype;
 appServerModule.CodexAppServer = ProcessAppServer;
 
 var codexModule = require("../lib/yoke/adapters/codex");
+var { attachMessageProcessor } = require("../lib/sdk-message-processor");
 
 var roots = [];
 var adapters = [];
@@ -89,15 +95,21 @@ async function startAdapter(env) {
   }
   var server = servers[servers.length - 1];
 
-  async function session() {
+  async function called(method) {
+    return (await server.send("test/calls", {})).calls.filter(function (m) { return m === method; }).length;
+  }
+
+  // Resolves once the session's first request of the awaited method is out.
+  async function session(awaited) {
+    var method = awaited || "turn/start";
     var handle = await adapter.createQuery({ runtimeEnv: null, cwd: dir });
     var events = [];
     (async function () { for await (var event of handle) events.push(event); })();
-    var before = (await server.send("test/calls", {})).calls.filter(isTurnStart).length;
+    var before = await called(method);
     handle.pushMessage("hello");
     var deadline = Date.now() + 5000;
-    while ((await server.send("test/calls", {})).calls.filter(isTurnStart).length === before) {
-      if (Date.now() > deadline) throw new Error("turn/start was not sent");
+    while (await called(method) === before) {
+      if (Date.now() > deadline) throw new Error(method + " was not sent");
     }
     return { handle: handle, events: events, of: function (type) { return events.filter(function (e) { return e.yokeType === type; }); } };
   }
@@ -111,7 +123,6 @@ async function startAdapter(env) {
   return { adapter: adapter, server: server, session: session, emit: emit, settle: settle };
 }
 
-function isTurnStart(method) { return method === "turn/start"; }
 function note(method, params) { return { method: method, params: params }; }
 function turnEnd(status, error) {
   return note("turn/completed", { threadId: "thread-1", turn: { id: "turn-1", status: status, error: error || null } });
@@ -202,15 +213,24 @@ ROUTING_ROWS.forEach(function (row) {
 
 function statuses(s) { return s.of("rate_limit").map(function (e) { return e.rateLimitInfo.status; }); }
 
-test("limits are read once per app-server and shown at the first turn without reading as a hit", async function () {
+test("limits are read once per app-server and each session is shown them once without reading as a hit", async function () {
   var run = await startAdapter({ limits: LIMITS });
   var first = await run.session();
   var second = await run.session();
   await run.settle();
   assert.deepEqual(statuses(first), ["allowed_warning", "allowed"]);
-  assert.deepEqual(statuses(second), []);
+  assert.deepEqual(statuses(second), ["allowed_warning", "allowed"]);
   var reads = (await run.server.send("test/calls", {})).calls.filter(function (m) { return m === "account/rateLimits/read"; });
   assert.equal(reads.length, 1);
+});
+
+test("a session that starts later is shown the latest limits, not the ones first read", async function () {
+  var run = await startAdapter({ limits: LIMITS });
+  await run.session();
+  await run.emit([note("account/rateLimits/updated", { rateLimits: { primary: { usedPercent: 90, resetsAt: 1900000000 } } })]);
+  var later = await run.session();
+  await run.settle();
+  assert.deepEqual(later.of("rate_limit").map(function (e) { return e.rateLimitInfo.utilization; }), [0.9, 0.1]);
 });
 
 test("a failed limits read shows nothing and the turn runs", async function () {
@@ -222,17 +242,81 @@ test("a failed limits read shows nothing and the turn runs", async function () {
   assert.equal(s.of("result").length, 1);
 });
 
+// The message processor the console runs, with auto-continue on; resumes lists
+// the (session, time) pairs it scheduled.
+function processorWithResumes() {
+  var resumes = [];
+  var sm = {
+    skillMeta: [], workflowMeta: [], skillNames: [], slashCommands: null,
+    currentModel: null, _savedDefaultModel: null,
+    sendAndRecord: function () {}, sendToSession: function () {},
+    saveSessionFile: function () {}, broadcastSessionList: function () {},
+    modelsByVendor: {}, availableModels: [], availableVendors: [], installedVendors: [],
+  };
+  var processor = attachMessageProcessor({
+    sm: sm, send: function () {}, slug: "t", cwd: os.tmpdir(), pushModule: null,
+    getNotificationsModule: function () { return null; },
+    adapter: { vendor: "codex" }, onProcessingChanged: function () {}, onTurnDone: null,
+    opts: {
+      getAutoContinueSetting: function () { return true; },
+      scheduleRateLimitResume: function (session, at) { resumes.push([session.localId, at]); },
+    },
+    discoverSkillDirs: function () { return []; }, mergeSkills: function () { return []; },
+    discoverWorkflows: function () { return []; }, discoverSkillsWithMeta: function () { return []; },
+    mergeSkillsWithMeta: function () { return []; }, getSDK: null,
+  });
+  function run(localId, events) {
+    var session = {
+      localId: localId, cliSessionId: null, vendor: "codex", history: [], messageUUIDs: [], blocks: {},
+      sentToolResults: {}, pendingPermissions: {}, pendingElicitations: {}, pendingAskUser: {},
+      activeTaskToolIds: {}, taskIdMap: {}, streamedText: false, responsePreview: "", isProcessing: true,
+      loop: null, queryInstance: {},
+    };
+    events.forEach(function (event) { processor.processSDKMessage(session, event); });
+  }
+  return { run: run, resumes: resumes };
+}
+
+var REACHED = note("account/rateLimits/updated", { rateLimits: { primary: LIMITS.primary } });
+var HIT = { message: "limit", codexErrorInfo: "usageLimitExceeded" };
+var SCHEDULED = [[1, 1900000000000]];
+function finalError(error) { return note("error", { threadId: "thread-1", turnId: "turn-1", willRetry: false, error: error }); }
+
 var LIMIT_HIT_ROWS = [
-  { name: "during a turn", before: [], status: "rejected" },
-  { name: "while the session is idle", before: [turnEnd("completed")], status: "allowed_warning" },
+  { name: "failed turn", send: [REACHED, turnEnd("failed", HIT)], resumes: SCHEDULED },
+  { name: "cause named by the final error", send: [REACHED, finalError(HIT), turnEnd("failed")], resumes: SCHEDULED },
+  { name: "turn/failed", send: [REACHED, note("turn/failed", { threadId: "thread-1", turn: { id: "turn-1" }, error: HIT })], resumes: SCHEDULED },
+  { name: "rate limit that is not the usage limit", send: [REACHED, turnEnd("failed", { message: "slow down", codexErrorInfo: "rateLimitExceeded" })], resumes: [] },
+  { name: "no reached window known", send: [turnEnd("failed", HIT)], resumes: [] },
 ];
 
 LIMIT_HIT_ROWS.forEach(function (row) {
-  test("a limit reached " + row.name, async function () {
+  test("auto-continue follows the turn the limit stopped: " + row.name, async function () {
     var run = await startAdapter();
-    var s = await run.session();
-    await run.emit(row.before.concat(note("account/rateLimits/updated", { rateLimits: { primary: LIMITS.primary } })));
+    var sessions = [await run.session(), await run.session()];
+    await run.emit(row.send.concat(note("turn/completed", { threadId: "thread-2", turn: { id: "turn-2", status: "completed" } })));
     await run.settle();
-    assert.deepEqual(statuses(s), [row.status]);
+    var processor = processorWithResumes();
+    sessions.forEach(function (s, i) { processor.run(i + 1, s.events); });
+    assert.deepEqual(processor.resumes, row.resumes);
   });
+});
+
+// --- A session that does not know its thread yet ---
+
+test("another thread's notices are not shown while the thread is unknown", async function () {
+  var run = await startAdapter();
+  await run.server.send("test/hold", {});
+  var s = await run.session("thread/start");
+  await run.emit([
+    note("warning", { threadId: "thread-other", message: "theirs" }),
+    note("guardianWarning", { threadId: "thread-other", message: "theirs too" }),
+    note("error", { threadId: "thread-other", turnId: "t", willRetry: true, error: { message: "their retry" } }),
+    note("warning", { threadId: "thread-1", message: "mine" }),
+  ]);
+  await run.settle();
+  assert.deepEqual(s.of("diagnostic"), []);
+  await run.server.send("test/release", {});
+  await run.settle();
+  assert.deepEqual(s.of("diagnostic").map(function (e) { return e.message; }), ["mine"]);
 });
