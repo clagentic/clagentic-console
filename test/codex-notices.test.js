@@ -19,7 +19,8 @@ var FAKE_APP_SERVER = [
   'function write(o) { process.stdout.write(JSON.stringify(o) + "\\n"); }',
   'require("readline").createInterface({ input: process.stdin }).on("line", function (line) {',
   '  var msg = JSON.parse(line);',
-  '  if (msg.id === undefined || !msg.method) return;',
+  '  if (msg.id === undefined) return;',
+  '  if (!msg.method) return calls.push("response:" + msg.id);',
   '  calls.push(msg.method);',
   '  var result = {};',
   '  if (msg.method === "initialize") {',
@@ -27,6 +28,7 @@ var FAKE_APP_SERVER = [
   '    (JSON.parse(process.env.FAKE_STARTUP || "[]")).forEach(write);',
   '  }',
   '  if (msg.method === "thread/start") result = { thread: { id: "thread-" + (++threads) } };',
+  '  if (msg.method === "thread/resume") result = { thread: { id: msg.params.threadId } };',
   '  if (msg.method === "account/rateLimits/read") {',
   '    if (!process.env.FAKE_LIMITS) return write({ id: msg.id, error: { code: -32600, message: "no limits for this account" } });',
   '    result = { rateLimits: JSON.parse(process.env.FAKE_LIMITS) };',
@@ -35,7 +37,7 @@ var FAKE_APP_SERVER = [
   '  if (msg.method === "test/calls") result = { calls: calls };',
   '  if (msg.method === "test/hold") holding = true;',
   '  if (msg.method === "test/release") { holding = false; held.splice(0).forEach(write); }',
-  '  if (holding && msg.method === "thread/start") return held.push({ id: msg.id, result: result });',
+  '  if (holding && /^thread\\/(start|resume)$/.test(msg.method)) return held.push({ id: msg.id, result: result });',
   '  write({ id: msg.id, result: result });',
   '});',
 ].join("\n");
@@ -100,9 +102,9 @@ async function startAdapter(env) {
   }
 
   // Resolves once the session's first request of the awaited method is out.
-  async function session(awaited) {
+  async function session(awaited, options) {
     var method = awaited || "turn/start";
-    var handle = await adapter.createQuery({ runtimeEnv: null, cwd: dir });
+    var handle = await adapter.createQuery(Object.assign({ runtimeEnv: null, cwd: dir }, options));
     var events = [];
     (async function () { for await (var event of handle) events.push(event); })();
     var before = await called(method);
@@ -286,6 +288,8 @@ var LIMIT_HIT_ROWS = [
   { name: "failed turn", send: [REACHED, turnEnd("failed", HIT)], resumes: SCHEDULED },
   { name: "cause named by the final error", send: [REACHED, finalError(HIT), turnEnd("failed")], resumes: SCHEDULED },
   { name: "turn/failed", send: [REACHED, note("turn/failed", { threadId: "thread-1", turn: { id: "turn-1" }, error: HIT })], resumes: SCHEDULED },
+  { name: "final error's cause, null on the failed turn", send: [REACHED, finalError(HIT), turnEnd("failed", { message: "limit", codexErrorInfo: null })], resumes: SCHEDULED },
+  { name: "final error's cause, null on turn/failed", send: [REACHED, finalError(HIT), note("turn/failed", { threadId: "thread-1", turn: { id: "turn-1" }, error: { message: "limit", codexErrorInfo: null } })], resumes: SCHEDULED },
   { name: "rate limit that is not the usage limit", send: [REACHED, turnEnd("failed", { message: "slow down", codexErrorInfo: "rateLimitExceeded" })], resumes: [] },
   { name: "no reached window known", send: [turnEnd("failed", HIT)], resumes: [] },
 ];
@@ -302,21 +306,49 @@ LIMIT_HIT_ROWS.forEach(function (row) {
   });
 });
 
-// --- A session that does not know its thread yet ---
+// --- A session that is starting ---
 
-test("another thread's notices are not shown while the thread is unknown", async function () {
-  var run = await startAdapter();
-  await run.server.send("test/hold", {});
-  var s = await run.session("thread/start");
-  await run.emit([
-    note("warning", { threadId: "thread-other", message: "theirs" }),
-    note("guardianWarning", { threadId: "thread-other", message: "theirs too" }),
-    note("error", { threadId: "thread-other", turnId: "t", willRetry: true, error: { message: "their retry" } }),
-    note("warning", { threadId: "thread-1", message: "mine" }),
-  ]);
-  await run.settle();
-  assert.deepEqual(s.of("diagnostic"), []);
-  await run.server.send("test/release", {});
-  await run.settle();
-  assert.deepEqual(s.of("diagnostic").map(function (e) { return e.message; }), ["mine"]);
+function approval(id, threadId) {
+  return { id: id, method: "item/commandExecution/requestApproval", params: { threadId: threadId, turnId: "t", itemId: "c" + id, command: threadId } };
+}
+
+// Everything another thread can send that a session would show or act on.
+var THEIRS = [
+  note("thread/started", { thread: { id: "thread-other" } }),
+  note("turn/completed", { threadId: "thread-other", turn: { id: "t", status: "failed", error: { message: "their failure" } } }),
+  note("turn/failed", { threadId: "thread-other", turn: { id: "t" }, error: { message: "their failure" } }),
+  note("item/completed", { threadId: "thread-other", turnId: "t", item: { id: "e", type: "error", message: "their item" } }),
+  note("turn/completed", { threadId: "thread-other", turn: { id: "u", status: "failed", error: HIT } }),
+  note("warning", { threadId: "thread-other", message: "their warning" }),
+  approval(901, "thread-other"),
+];
+
+var STARTING_ROWS = [
+  { name: "thread/start", thread: "thread-1", resume: null },
+  { name: "thread/resume", thread: "thread-mine", resume: "thread-mine" },
+];
+
+STARTING_ROWS.forEach(function (row) {
+  test("another thread has no effect on a session during " + row.name, async function () {
+    var run = await startAdapter();
+    await run.server.send("test/hold", {});
+    var asked = [];
+    var s = await run.session(row.name, {
+      resumeSessionId: row.resume,
+      canUseTool: function (tool, input) { asked.push(input.command); return Promise.resolve({ behavior: "allow" }); },
+    });
+    await run.emit([REACHED, note("warning", { threadId: row.thread, message: "first" })]
+      .concat(THEIRS)
+      .concat(approval(902, row.thread), note("warning", { threadId: row.thread, message: "second" })));
+    await run.settle();
+    await run.server.send("test/release", {});
+    await run.settle();
+    assert.deepEqual(s.of("diagnostic").map(function (e) { return e.message; }), ["first", "second"]);
+    assert.deepEqual(s.of("result"), []);
+    // The account's own limits still arrive; the other thread's hit does not.
+    assert.equal(statuses(s).indexOf("rejected"), -1);
+    assert.deepEqual(asked, [row.thread]);
+    var answered = (await run.server.send("test/calls", {})).calls.filter(function (c) { return c.indexOf("response:") === 0; });
+    assert.deepEqual(answered, ["response:902"]);
+  });
 });

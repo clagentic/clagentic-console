@@ -164,7 +164,7 @@ This matters when the server replies to the in-flight `turn/interrupt`.
 
 ### 9. Thread ID filtering
 
-App-server is singleton but sessions can switch mid-turn. Filter events by `params.threadId !== state.threadId` to prevent old-thread events leaking into new sessions.
+The app-server is shared across sessions, which may belong to different people. A query handles what names a thread (`params.threadId`, or `params.thread.id` on `thread/started`) only when it is the query's own thread; section 17 says how that holds before a new thread has an id.
 
 ### 10. Skills
 
@@ -246,7 +246,7 @@ Read from the app-server schema of codex 0.167.2 (`codex app-server generate-jso
 
 **Warnings and errors.** `warning`, `guardianWarning`, `configWarning`, `deprecationNotice` and `error` with `willRetry: true` go to the Diagnostics panel (`source: codex`). A `configWarning` shows `summary` and `details`, never the file path. `error` with `willRetry: false` is not shown on its own: the failed turn that follows shows it once, as the chat error that ends the turn. Warnings sent before any session is listening are kept and shown at each session's first turn.
 
-**Routing.** `account/rateLimits/updated`, `configWarning`, `deprecationNotice` and `warning` without a `threadId` go to every session of the app-server. A notification with a `threadId`, and every server request, goes only to its own thread. A query that does not yet know its thread holds any `warning`, `guardianWarning` or `error` that names one, and shows it only if it turns out to be its own.
+**Routing.** `account/rateLimits/updated`, `configWarning`, `deprecationNotice` and `warning` without a `threadId` go to every session of the app-server. A notification with a `threadId`, and every server request, goes only to its own thread. A query acts on nothing that names a thread until it knows the thread is its own: a resume knows it from the start, and a new thread's query holds every notification and server request that names one (at most 200 notifications a thread; requests are always kept) until `thread/start` answers, then handles its own in order and drops the rest.
 
 ---
 
