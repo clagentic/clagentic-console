@@ -287,7 +287,7 @@ test("the project bridge sends the diagnostic to the panel for a skipped remote 
   assert.match(diagnostics[0].message, /srv\/broken/);
   var published = mcp.getMcpServers().srv;
   assert.ok(published, "the server with the readable tool is still published");
-  var registered = published.instance._registeredTools;
+  var registered = mcpToolSchema.readRegisteredTools(published).tools;
   assert.deepEqual(Object.keys(registered), ["model"]);
 });
 
@@ -334,7 +334,7 @@ function workerTools() {
     loadZod: function () { return z; },
     createHandler: function () { return function (args) { seen.push(args); return { content: [{ type: "text", text: "ran" }] }; }; },
   });
-  return { tools: servers.s.instance._registeredTools, seen: seen };
+  return { tools: mcpToolSchema.readRegisteredTools(servers.s).tools, seen: seen };
 }
 
 test("R18 worker path: a required key absent from properties is accepted, an extra key is preserved or rejected as the schema says", async function () {
@@ -373,7 +373,7 @@ test("R18 project bridge: same cases through project-mcp.js", async function () 
       { name: "open", description: "d", inputSchema: OPEN },
     ],
   }] });
-  var tools = mcp.getMcpServers().srv.instance._registeredTools;
+  var tools = mcpToolSchema.readRegisteredTools(mcp.getMcpServers().srv).tools;
 
   // The extension echoes the call back as the result, so the test sees the
   // arguments the bridge forwarded.

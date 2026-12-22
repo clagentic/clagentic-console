@@ -7,16 +7,23 @@
 var test = require("node:test");
 var assert = require("node:assert/strict");
 var z = require("zod");
-var { extractMcpDescriptors } = require("../lib/sdk-bridge");
+var { extractMcpDescriptors, callMcpToolHandler } = require("../lib/sdk-bridge");
 var mcpToolSchema = require("../lib/mcp-tool-schema");
 var workerMcp = require("../lib/yoke/adapters/worker-mcp-servers");
 
-function serverWith(tools) {
-  var registered = {};
-  Object.keys(tools).forEach(function (name) {
-    registered[name] = { description: name + " description", inputSchema: tools[name], handler: function () {} };
+var sdk = require("@anthropic-ai/claude-agent-sdk");
+
+// A real in-process server from the installed SDK, so the accessor is proved
+// against what the SDK builds and not against a copy of its private shape.
+// A tool given no schema is registered with an empty one.
+function serverWith(tools, handlers) {
+  return sdk.createSdkMcpServer({
+    name: "test",
+    tools: Object.keys(tools).map(function (name) {
+      var handler = (handlers && handlers[name]) || function () { return Promise.resolve({ content: [] }); };
+      return sdk.tool(name, name + " description", tools[name] ? tools[name].shape : {}, handler);
+    }),
   });
-  return { instance: { _registeredTools: registered } };
 }
 
 // A date cannot be represented in JSON schema, so zod refuses to convert it.
@@ -70,7 +77,9 @@ test("worker descriptors: a server whose every tool is unconvertible contributes
 test("worker descriptors: a tool declared without any schema takes no parameters and is not a failure", function () {
   var skipped = [];
   var descriptors = extractMcpDescriptors({ s: serverWith({ ping: undefined }) }, function (d) { skipped.push(d); });
-  assert.deepEqual(descriptors[0].tools[0].inputSchema, { type: "object", properties: {} });
+  assert.equal(descriptors[0].tools[0].inputSchema.type, "object");
+  assert.deepEqual(descriptors[0].tools[0].inputSchema.properties, {});
+  assert.deepEqual(mcpToolSchema.convertToolInputSchema(z.toJSONSchema, { description: "d" }), { ok: true, schema: { type: "object", properties: {} } });
   assert.equal(skipped.length, 0);
 });
 
@@ -97,11 +106,12 @@ test("in-process listing (Codex bridge): the same rule, through the shared liste
 });
 
 test("tool table: a server whose SDK private table is gone or changed shape is reported, not silently emptied", function () {
+  var field = mcpToolSchema.SDK_TOOL_TABLE_FIELD;
   [
     { instance: {} },
-    { instance: { _registeredTools: null } },
-    { instance: { _registeredTools: new Map() } },
-    { instance: { _registeredTools: [] } },
+    { instance: { [field]: null } },
+    { instance: { [field]: new Map() } },
+    { instance: { [field]: [] } },
   ].forEach(function (server) {
     assert.equal(mcpToolSchema.readRegisteredTools(server).ok, false);
     var skipped = [];
@@ -121,6 +131,104 @@ test("tool table: a plain config without an instance is not an SDK change", func
   assert.deepEqual(mcpToolSchema.listServerTools("cfg", { type: "stdio" }, z.toJSONSchema, function (d) { skipped.push(d); }), []);
   assert.equal(skipped.length, 0);
   assert.equal(mcpToolSchema.readRegisteredTools(serverWith({ a: CONVERTIBLE })).ok, true);
+});
+
+// One table for the dispatch accessor, run through the real entry point that
+// the daemon uses (callMcpToolHandler) against a real SDK server.
+test("tool dispatch: the registered handler runs with the args; unknown server or tool rejects with the existing text", async function () {
+  var seen = [];
+  var servers = {
+    files: serverWith({ search: CONVERTIBLE }, { search: function (args) { seen.push(args); return Promise.resolve({ content: [{ type: "text", text: "ran" }] }); } }),
+    cfg: { type: "stdio" },
+    broken: { instance: { [mcpToolSchema.SDK_TOOL_TABLE_FIELD]: null } },
+  };
+  var rows = [
+    { server: "files", tool: "search", args: { query: "x" }, ok: "ran" },
+    { server: "files", tool: "missing", error: /^MCP tool not found: files\/missing$/ },
+    { server: "files", tool: "toString", error: /^MCP tool not found: files\/toString$/ },
+    { server: "nope", tool: "search", error: /^MCP server not found: nope$/ },
+    { server: "cfg", tool: "search", error: /^MCP tool not found: cfg\/search$/ },
+    { server: "broken", tool: "search", error: /^MCP tool not found: broken\/search$/ },
+  ];
+  for (var row of rows) {
+    var outcome = await callMcpToolHandler(servers, row.server, row.tool, row.args).then(
+      function (r) { return { result: r }; },
+      function (e) { return { error: e.message }; }
+    );
+    if (row.ok) {
+      assert.equal(outcome.result.content[0].text, row.ok, row.tool);
+      assert.deepEqual(seen, [row.args]);
+    } else {
+      assert.match(outcome.error, row.error, row.server + "/" + row.tool);
+    }
+  }
+});
+
+// The same accessor behind the Codex bridge's call path in project.js: the
+// in-app server (local) and a server the extension offered (remote).
+test("tool dispatch through the project: local and remote servers call the handler, an unknown tool rejects", async function (t) {
+  var fs = require("fs");
+  var os = require("os");
+  var path = require("path");
+  var home = fs.mkdtempSync(path.join(os.tmpdir(), "ccon-mcpdisp-home-"));
+  var cwd = fs.mkdtempSync(path.join(os.tmpdir(), "ccon-mcpdisp-cwd-"));
+  var prevHome = process.env.CLAGENTIC_CONSOLE_HOME;
+  process.env.CLAGENTIC_CONSOLE_HOME = home;
+  ["../lib/config", "../lib/sessions", "../lib/utils", "../lib/project"].forEach(function (m) {
+    delete require.cache[require.resolve(m)];
+  });
+  // The in-app clay-browser server exists only when the project has an adapter,
+  // and the adapter exists only when its agent's CLI is installed on the host.
+  // The project builds the same adapter it would on an installed host: the
+  // install probe of the preferred agent answers yes, and nothing else is faked.
+  var yoke = require("../lib/yoke");
+  var vendor = yoke.registry.get(yoke.registry.ids()[0]);
+  var realProbe = vendor.probeInstalled;
+  vendor.probeInstalled = function () { return true; };
+  yoke.invalidateAuthCache();
+  var ctx = require("../lib/project").createProjectContext({
+    cwd: cwd, slug: "mcp-dispatch", title: "mcp-dispatch", debug: false, currentVersion: "0.0.0",
+    onGetProjectMcpServers: function () { return ["srv"]; },
+    notificationsModule: { handleNotificationMessage: function () { return false; } },
+  });
+  t.after(function () {
+    vendor.probeInstalled = realProbe;
+    yoke.invalidateAuthCache();
+    try { ctx.destroy({ reason: "test" }); } catch (e) { /* already destroyed */ }
+    if (prevHome === undefined) delete process.env.CLAGENTIC_CONSOLE_HOME;
+    else process.env.CLAGENTIC_CONSOLE_HOME = prevHome;
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(cwd, { recursive: true, force: true });
+  });
+
+  var sentToExtension = [];
+  var ext = { readyState: 1, send: function (raw) { sentToExtension.push(JSON.parse(raw)); }, on: function () {}, close: function () {} };
+  var originalLog = console.log;
+  console.log = function () {};
+  try {
+    ctx.handleMessage(ext, { type: "browser_tab_list", tabs: [{ id: 7, url: "https://example.test/" }] });
+    ctx.handleMessage(ext, { type: "mcp_servers_available", hostConnected: true, servers: [{
+      name: "srv",
+      tools: [{ name: "echo", description: "d", inputSchema: { type: "object", properties: { a: { type: "string" } } } }],
+    }] });
+    var handler = ctx.getMcpBridgeHandler();
+
+    var local = await handler.callTool("clay-browser", "browser_list_tabs", {});
+    assert.match(local.content[0].text, /example\.test/, "the local in-app handler ran");
+    await assert.rejects(handler.callTool("clay-browser", "no_such_tool", {}), /^Error: Tool not found: clay-browser\/no_such_tool$/);
+
+    var pending = handler.callTool("srv", "echo", { a: "y" });
+    await new Promise(function (resolve) { setImmediate(resolve); });
+    var call = sentToExtension.find(function (m) { return m.type === "mcp_tool_call"; });
+    assert.ok(call, "the remote handler forwarded the call to the extension");
+    assert.deepEqual(call.params.arguments, { a: "y" });
+    ctx.handleMessage(ext, { type: "mcp_tool_result", callId: call.callId, result: { content: [{ type: "text", text: "remote ok" }] } });
+    assert.equal((await pending).content[0].text, "remote ok");
+    await assert.rejects(handler.callTool("srv", "no_such_tool", {}), /^Error: Tool not found: srv\/no_such_tool$/);
+    await assert.rejects(handler.callTool("nope", "echo", {}), /^Error: Tool not found: nope\/echo$/);
+  } finally {
+    console.log = originalLog;
+  }
 });
 
 test("worker rebuild: a descriptor the worker cannot turn into a schema is skipped and reported over IPC, the rest are registered", function () {
