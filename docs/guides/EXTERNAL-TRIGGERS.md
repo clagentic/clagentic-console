@@ -59,7 +59,7 @@ above. Use the canonical path.
 | Field | Required | Description |
 |---|---|---|
 | `version` | yes | `1` or `2`. Use `2`. |
-| `id` | yes | Unique string. Used for dedup and archive filename, so it must be a plain file name: no path separator or NUL, and not `.` or `..`. Use a slug + timestamp or UUID. |
+| `id` | yes | Unique string. Used for dedup and archive filename, so it must be a plain file name: no path separator or NUL, not `.` or `..`, and at most 255 bytes (UTF-8) with `.json` appended. Use a slug + timestamp or UUID. |
 | `projectSlug` | yes | **The registered project slug** — see critical note below. |
 | `initialPrompt` | yes | The message text to send. For a spawn, this is the opening user message. For an inject, it is pushed into the live session as a new user turn. |
 | `sessionId` | v2 only, optional | The `cliSessionId` of the target session. Find it in the session's JSONL file under `~/.clagentic/console/sessions/`. When present, injects into that session instead of spawning. |
