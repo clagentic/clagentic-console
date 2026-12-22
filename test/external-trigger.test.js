@@ -307,10 +307,13 @@ var ID_ROWS = [
   { id: ".", accepted: false },
   { id: "..", accepted: false },
   { id: "nul\u0000byte", accepted: false },
+  // The archive name, ".json" included, is limited to 255 bytes.
+  { id: "a".repeat(250), label: "of 255 archive-name bytes", accepted: true },
+  { id: "\u00e9".repeat(126), label: "of 257 archive-name bytes in 131 characters", accepted: false },
 ];
 
 ID_ROWS.forEach(function (row) {
-  test("trigger id " + JSON.stringify(row.id) + (row.accepted ? " is delivered" : " is refused"), function () {
+  test("trigger id " + (row.label || JSON.stringify(row.id)) + (row.accepted ? " is delivered" : " is refused"), function () {
     var root = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-trigger-test-"));
     var tmpDir = path.join(root, "triggers");
     fs.mkdirSync(tmpDir);
@@ -331,6 +334,35 @@ ID_ROWS.forEach(function (row) {
     assert.deepStrictEqual(fs.readdirSync(root), ["triggers"]);
     assert.deepStrictEqual(fs.readdirSync(tmpDir).sort(), row.accepted ? ["expired", "processed"] : ["expired", "processed", "t.json"]);
     fs.rmSync(root, { recursive: true, force: true });
+  });
+});
+
+// A field whose value cannot be turned into a string must not end the scan:
+// the file behind it is still handled.
+var UNPRINTABLE = { toString: 1, valueOf: 1 };
+var UNPRINTABLE_ROWS = [
+  { name: "id, past its time limit", fields: { id: UNPRINTABLE, createdAt: "2000-01-01T00:00:00Z" }, expired: true },
+  { name: "version", fields: { version: UNPRINTABLE }, expired: false },
+];
+
+UNPRINTABLE_ROWS.forEach(function (row) {
+  test("a trigger with an unprintable " + row.name + " does not stop the scan", function () {
+    var tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-trigger-test-"));
+    fs.writeFileSync(path.join(tmpDir, "a-bad.json"), JSON.stringify(makeTrigger(row.fields)));
+    fs.writeFileSync(path.join(tmpDir, "b-good.json"), JSON.stringify(makeTrigger({ id: "behind-it" })));
+
+    var spawnLog = [];
+    var et = attachExternalTrigger({
+      triggersDir: tmpDir,
+      getProject: function () { return makeFakeProject(spawnLog); },
+    });
+    et.startWatcher();
+    et.stopWatcher();
+
+    assert.strictEqual(spawnLog.length, 1);
+    assert.strictEqual(fs.existsSync(path.join(tmpDir, "expired", "a-bad.json")), row.expired);
+    assert.strictEqual(fs.existsSync(path.join(tmpDir, "a-bad.json")), !row.expired);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 });
 
