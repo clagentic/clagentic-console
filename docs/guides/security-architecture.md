@@ -112,7 +112,6 @@ Each limit is stated as it is now.
 | One owner-only directory holds every user's sessions, direct messages, tokens, push subscriptions, logs and MCP configuration. | awaits the isolation design decision |
 | Direct messages and the user list are open to every signed-in user. | awaits the isolation design decision |
 | Shared environment variables reach every user's runtime. | awaits the isolation design decision |
-| The Claude worker's socket in the temp directory is world-accessible by mode. | awaits the isolation design decision |
 | The file browser's plan-file preview path check admits the daemon account's Claude directory in both modes; in shared-account mode the read is made by the daemon account. | awaits the isolation design decision |
 | A username lockout has no timeout and is held in memory: it ends at an admin unlock, at the recovery reset (for the admin account) or when the daemon restarts. | design limit |
 | `mustChangePin` is advisory: it is shown to the client and not enforced by the server. | lr-f59a7c |
