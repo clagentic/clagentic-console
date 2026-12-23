@@ -617,9 +617,9 @@ test("a session without an id that does not get one is told once that it is not 
 
   var notices = noticesOf(bob.session);
   assert.equal(notices.length, 1, "said once");
-  assert.match(notices[0].text, /not saved/);
-  assert.match(notices[0].text, /gone after a restart/);
-  assert.match(notices[0].text, /Start a new session/);
+  assert.match(notices[0].text, /not being saved/);
+  assert.match(notices[0].text, /not here after a restart/);
+  assert.match(notices[0].text, /start a new session/);
 });
 
 test("after a look that fails for a moment, the next id is taken and the session is saved", async function () {
