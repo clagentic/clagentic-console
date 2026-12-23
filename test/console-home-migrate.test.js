@@ -41,6 +41,12 @@ function makeHome(t) {
       });
       return { report: report, text: lines.join("\n") };
     },
+    // A load of the configuration, then the search a console start makes.
+    start: function () {
+      var out = h.run();
+      migrate.searchEarlierCopy({ oldDir: home, newDir: h.at("console") });
+      return out;
+    },
     notice: function () { return migrate.consoleHomeNotice({ oldDir: home, newDir: h.at("console") }); },
   };
   return h;
@@ -158,7 +164,7 @@ var ROWS = [
       h.write("daemon.log", "a log");
       h.write("sessions/s.jsonl", "same");
       h.write("console/sessions/s.jsonl", "same");
-      var out = h.run();
+      var out = h.start();
       assert.equal(out.text, "");
       assert.equal(h.notice(), null);
       assert.equal(h.has("console/otherprogram"), false);
@@ -182,7 +188,7 @@ var ROWS = [
       h.write("console/.migrated", "");
       h.write("external-triggers/a.json", "{}");
       h.write("sessions/s.jsonl", "s");
-      h.run();
+      h.start();
       assert.match(h.notice(), /Only in the old place: 1 file/);
       assert.doesNotMatch(h.notice(), /external-triggers/);
     },
@@ -211,7 +217,7 @@ var ROWS = [
       h.write("console/.migrated", "");
       fs.mkdirSync(h.at("sessions"));
       fs.symlinkSync(path.relative(h.at("sessions"), outside), h.at("sessions/projA"));
-      h.run();
+      h.start();
       h.notice().split("\n").forEach(function (line) {
         var command = /^\[config\] {3}(.*)$/.exec(line);
         if (command) spawnSync("sh", ["-c", command[1]]);
@@ -260,6 +266,39 @@ var ROWS = [
       h.write("console/.migrated", "{\"version\":2}");
       assert.equal(h.run().report.action, "none");
       assert.equal(h.notice(), null);
+    },
+  },
+  {
+    name: "a long list of failures names ten, says how many more, and all are tried again",
+    run: function (h) {
+      for (var i = 10; i < 23; i++) h.write("sessions/s" + i + ".jsonl", "s");
+      var out = h.run(Object.assign({}, fs, { copyFileSync: function () { throw new Error("injected read error"); } }));
+      assert.equal(out.text.split("injected read error").length - 1, 10);
+      assert.match(out.text, /\n\[config\] {3}and 3 more/);
+      assert.equal(h.run().report.action, "retried");
+      assert.equal(fs.readdirSync(h.at("console/sessions")).length, 13);
+    },
+  },
+  {
+    name: "an absolute link into the old home leads to the copy, also after the old files are cleaned up",
+    posix: true,
+    run: function (h) {
+      h.write("users.json", "users");
+      fs.mkdirSync(h.at("notes"));
+      fs.symlinkSync(h.at("users.json"), h.at("notes/up.json"));
+      h.run();
+      ["notes", "users.json"].forEach(function (name) { fs.rmSync(h.at(name), { recursive: true }); });
+      assert.equal(h.read("console/notes/up.json"), "users");
+    },
+  },
+  {
+    name: "a dangling link does not take the Windows form of the message with it",
+    posix: true,
+    run: function (h) {
+      h.write("console/.migrated", JSON.stringify({ version: 2, onlyOld: ["themes"] }));
+      fs.symlinkSync("nowhere", h.at("themes"));
+      var text = migrate.consoleHomeNotice({ oldDir: h.home, newDir: h.at("console"), platform: "win32" });
+      assert.match(text, /robocopy/);
     },
   },
   {
@@ -351,14 +390,14 @@ test("daemon start: the old external-triggers folder stays when a file of it cou
 });
 
 // The configuration module as the console uses it, in a process of its own with
-// the default home: loaded, the config directory made ready as at a daemon
-// start, then saved as while running.
+// the default home: loaded, then what a daemon start does, then saved as while
+// running.
 function useConfig(home) {
   var vars = homeEnv(home);
   delete vars.CLAGENTIC_CONSOLE_HOME;
   delete vars.CLAGENTIC_CONSOLE_CONFIG;
   var res = spawnSync(process.execPath, ["-e",
-    "var c = require(process.argv[1]); c.ensureConfigDir(); c.saveConfig({});",
+    "var c = require(process.argv[1]); c.searchEarlierCopy(); c.ensureConfigDir(); c.saveConfig({});",
     path.join(ROOT, "lib", "config.js")], { encoding: "utf8", timeout: 20000, env: vars });
   assert.equal(res.status, 0, res.stderr);
 }
@@ -416,6 +455,55 @@ var HANDLED_THEN_SAVED = [
     useConfig(h.home);
     assert.equal(h.has(moved + "/a.json"), false);
   });
+});
+
+// Every file and folder of a home with its size and time.
+function snapshot(dir) {
+  return fs.readdirSync(dir, { recursive: true }).sort().map(function (rel) {
+    var st = fs.lstatSync(path.join(dir, rel));
+    return rel + " " + st.size + " " + st.mtimeMs;
+  });
+}
+
+// Counts what a process reads of the folder named in CHECK_OLD.
+var COUNT_READS = [
+  "var fs = require('fs'), reads = 0;",
+  "['readdirSync', 'lstatSync', 'statSync', 'readFileSync'].forEach(function (name) {",
+  "  var real = fs[name];",
+  "  fs[name] = function (file) { if (String(file).indexOf(process.env.CHECK_OLD) === 0) reads++; return real.apply(fs, arguments); };",
+  "});",
+  "process.on('exit', function () { process.stderr.write('OLD-READS ' + reads + '\\n'); });",
+].join("\n");
+
+[
+  { name: "loading the configuration", args: ["-e", "require(process.argv[1])", path.join(ROOT, "lib", "config.js")] },
+  { name: "a command that starts no daemon", args: [path.join(ROOT, "bin", "cli.js"), "list-sessions"] },
+].forEach(function (row) {
+  test(row.name + " neither searches nor writes a home an earlier version copied", { timeout: 30000 }, function (t) {
+    var h = makeHome(t);
+    var preload = path.join(makeOutside(t, "count.js", COUNT_READS), "count.js");
+    h.write("console/.migrated", "");
+    h.write("sessions/projA/o.jsonl", "old");
+    h.write("external-triggers/a.json", "{}");
+    var before = snapshot(h.home);
+    var res = spawnSync(process.execPath, ["-r", preload].concat(row.args), {
+      encoding: "utf8", timeout: 20000, cwd: ROOT,
+      env: homeEnv(h.home, { CLAGENTIC_CONSOLE_HOME: h.home, CHECK_OLD: h.at("sessions") }),
+    });
+    assert.match(res.stderr, /OLD-READS 0\n/);
+    assert.deepEqual(snapshot(h.home), before);
+  });
+});
+
+test("daemon start: a marker an earlier build wrote while loading still gives its message", { timeout: 60000 }, async function (t) {
+  var h = makeHome(t);
+  h.write("console/.migrated", JSON.stringify({ version: 2, failed: [], kept: [], onlyOld: [path.join("sessions", "o.jsonl")], newer: [], unread: [], triggers: {} }));
+  h.write("sessions/o.jsonl", "old");
+  var log = await daemonStart(t, h, {
+    CONFIG_REL: "console/daemon.json",
+    vars: homeEnv(h.home, { CLAGENTIC_CONSOLE_HOME: h.home, CLAGENTIC_CONSOLE_CONFIG: h.at("console", "daemon.json") }),
+  });
+  assert.match(log, /Only in the old place: 1 file, in: sessions\./);
 });
 
 test("a command that prints JSON keeps its standard output when the home has something to say", { timeout: 30000 }, function (t) {
