@@ -760,7 +760,7 @@ A person who keeps the right another way (administrator, project owner, public p
 
 A reset or changed PIN ends the person's other logins, their unused connection tickets and their open pages, not their work. The device on which they changed it stays signed in.
 
-A program that a turn or a terminal has detached from itself (with `nohup` or `setsid`, for example) is not found and goes on running.
+A program that a turn or a terminal has detached from itself (with `nohup` or `setsid`, for example) is not found and goes on running. A Codex turn is stopped by a request to Codex. When Codex refuses it or does not answer, the log says so and the turn is shown as ended.
 
 ## HTML the console did not write
 
