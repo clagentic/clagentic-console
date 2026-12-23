@@ -19,6 +19,8 @@ var { createRateLimitResume } = require("../lib/scheduled-input/rate-limit-resum
 var fakes = require("./scheduled-input-fakes");
 var liveness = require("../lib/session-liveness");
 var { attachPromptResponses } = require("../lib/project-prompt-responses");
+var { attachLoop } = require("../lib/project-loop");
+var sessionEnd = require("../lib/session-end");
 var testFeed = require("./helpers/test-feed");
 
 // The activity feed every end's notice is told to.
@@ -599,6 +601,7 @@ async function limitWorld(home) {
       scheduleRateLimitResume: function (session, at) { return resume.schedule(session, at); },
       hasRateLimitResume: function (session) { return resume.has(session); },
       getAutoContinueSetting: function () { return true; },
+      cancelRateLimitResume: function (session, reason) { return resume.cancel(session, reason); },
     },
     cancelResume: function (slug, session, reason) { service.cancelResume(slug, session, reason); },
   });
@@ -637,7 +640,7 @@ async function limitWorld(home) {
     await settle();
   }
   function list(state) { return service.list("p", { state: state }).inputs; }
-  return { w: w, s: s, adapter: adapter, service: service, clock: clock, turn: turn, notice: notice, twoHours: twoHours, list: list, stop: function () { service.stop(); } };
+  return { home: home, w: w, s: s, adapter: adapter, service: service, clock: clock, turn: turn, notice: notice, twoHours: twoHours, list: list, stop: function () { service.stop(); } };
 }
 
 function assertStaysEnded(t) {
@@ -645,7 +648,98 @@ function assertStaysEnded(t) {
   assert.equal(t.s.endedBy, "user", "the end record stays");
 }
 
+function cancelledLines(s) {
+  return s.history.filter(function (m) { return /automatic resume after rate limit was cancelled/.test(m.text || ""); }).length;
+}
+
+// A loop that is running, stopped without the fallback that finishes it later.
+function stopLoopOf(t, currentSession) {
+  var loop = attachLoop({ cwd: t.home, slug: "p", sm: t.w.store, sdk: t.w.bridge, send: function () {}, sendTo: function () {},
+    sendToSession: function () {}, pushModule: null, notificationsModule: null,
+    getHubSchedules: function () { return []; }, getAllProjectSessions: function () { return []; },
+    getStatus: function () {}, getLinuxUserForSession: function () { return null; },
+    onProcessingChanged: function () {}, hydrateImageRefs: function () {} });
+  loop.stopTimer();
+  Object.assign(loop.loopState, { active: true, loopId: "loop-a", startedAt: 1, currentSessionId: currentSession.localId });
+  var real = global.setTimeout;
+  global.setTimeout = function (fn, delay) { return delay === 5000 ? 0 : real.apply(null, arguments); };
+  try { loop.stopLoop(); } finally { global.setTimeout = real; }
+}
+
 var limitRows = [
+  ...[
+    { name: "the Stop button", stop: function (t) { t.w.bridge.stopTurn(t.s, true); } },
+    { name: "Stop all", stop: function (t) { t.w.bridge.stopAllTasks(t.s); } },
+    { name: "the stop of its loop", stop: function (t) { stopLoopOf(t, t.s); } },
+  ].map(function (how) {
+    return { name: how.name + " after a notice of the limit: the resume leaves the list, the session says so once and nothing is sent", run: async function (t) {
+      var start = await t.turn("work");
+      await t.notice(start);
+      how.stop(t);
+      await settle();
+      assert.equal(t.list("armed").length, 0);
+      assert.equal(t.list("ended")[0].endReason, "the turn was stopped");
+      assert.equal(cancelledLines(t.s), 1);
+      await t.twoHours();
+      assert.equal(textsRun(t.adapter).indexOf("continue"), -1);
+    } };
+  }),
+  { name: "stopped after a second notice, and another after the Stop: none is armed again", run: async function (t) {
+    var start = await t.turn("work");
+    start.lingers = true;
+    await t.notice(start);
+    await t.notice(start);
+    t.w.bridge.stopTurn(t.s, true);
+    await t.notice(start);
+    start.finish();
+    await settle();
+    assert.equal(t.list("armed").length, 0);
+  } },
+  { name: "stopped, and a message sent afterwards: its turn starts and resumes by itself after a limit", run: async function (t) {
+    var start = await t.turn("work");
+    await t.notice(start);
+    t.w.bridge.stopTurn(t.s, true);
+    await settle();
+    start = await t.turn("on we go");
+    assert.ok(textsRun(t.adapter).indexOf("on we go") !== -1 || start.texts.indexOf("on we go") !== -1);
+    await t.notice(start);
+    start.finish();
+    await settle();
+    assert.equal(t.list("armed").length, 1);
+    await t.twoHours();
+    assert.ok(textsRun(t.adapter).indexOf("continue") !== -1);
+  } },
+  { name: "the stop of a loop removes the resume of an earlier iteration too", run: async function (t) {
+    var start = await t.turn("work");
+    await t.notice(start);
+    start.finish();
+    await settle();
+    t.s.loop = { loopId: "loop-a", startedAt: 1 };
+    stopLoopOf(t, t.w.store.createSessionRaw({}));
+    assert.equal(t.list("armed").length, 0);
+    await t.twoHours();
+    assert.equal(textsRun(t.adapter).indexOf("continue"), -1);
+  } },
+  { name: "the stop of one background task leaves the resume", run: async function (t) {
+    var start = await t.turn("work");
+    await t.notice(start);
+    await t.w.bridge.stopTask("task-1", t.s);
+    assert.equal(t.list("armed").length, 1);
+  } },
+  { name: "a resume found armed for an ended session when it is due is ended, not sent", run: async function (t) {
+    t.service.armResume("p", t.s, { at: t.clock.now() + HOUR, text: "continue", note: "n" });
+    sessionEnd.recordEnd(t.w.store, t.s, "user");
+    await t.twoHours();
+    assert.equal(t.adapter.starts.length, 0);
+    assert.equal(t.list("armed").length, 0);
+    assert.equal(t.list("ended")[0].endReason, "the session was ended");
+  } },
+  { name: "ending a session that is only in the store removes its resume", run: async function (t) {
+    fs.writeFileSync(path.join(t.w.store.sessionsDir, "sess-stored.jsonl"), JSON.stringify({ type: "meta", cliSessionId: "sess-stored" }) + "\n");
+    t.service.armResume("p", { cliSessionId: "sess-stored" }, { at: t.clock.now() + HOUR, text: "continue", note: "n" });
+    assert.equal((await t.w.input.endSession({ projectSlug: "p", sessionId: "sess-stored" })).result, "already-ended");
+    assert.equal(t.list("armed").length, 0);
+  } },
   ...[true, false].map(function (running) {
     return { name: "ended " + (running ? "while its turn runs" : "without a runtime") + ": the resume leaves the list with a reason and nothing is sent", run: async function (t) {
       var start = await t.turn("work");
