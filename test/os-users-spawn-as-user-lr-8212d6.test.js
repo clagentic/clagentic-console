@@ -116,6 +116,13 @@ function fakeExecFileSync(cmd, args, options) {
   var failure = W.failOn ? W.failOn(args || []) : null;
   if (failure) throw failure;
   if (W.onRun) W.onRun(args || [], options || {});
+  // A script of an account that a row wants really run, as whoever runs the suite.
+  if (W.runScripts && cmd === process.execPath) {
+    var plain = Object.assign({}, options);
+    delete plain.uid;
+    delete plain.gid;
+    return real.execFileSync(cmd, args, plain);
+  }
   // The config reads of a git call: nothing is set.
   if ((args || []).indexOf("config") !== -1) return "";
   var asAccount = cmd === process.execPath || isSetpriv(cmd) || (options && options.uid !== undefined);
@@ -986,6 +993,139 @@ REWIND_CASES.forEach(function (row) {
   });
 });
 
+// --- The session folder, the conversation copy and the shell file ------------
+
+function accountScripts(acct) {
+  return W.calls.filter(function (c) { return c.command === process.execPath && c.args[0] === "-e" && c.options.uid === acct.uid; });
+}
+
+function assertAccountScripts(calls, acct) {
+  calls.forEach(function (call) {
+    assert.deepEqual(problems(call, acct), []);
+    assert.equal(call.options.cwd, "/");
+    assert.equal(call.options.timeout, 10000);
+    assert.equal(call.options.killSignal, "SIGKILL");
+  });
+}
+
+function collectLog(lines) {
+  var saved = { log: console.log, error: console.error };
+  console.log = console.error = function () { lines.push(Array.prototype.join.call(arguments, " ")); };
+  return function () { Object.assign(console, saved); };
+}
+
+function failScripts(error) {
+  return function (args) { return args[0] === "-e" ? Object.assign(new Error("failed"), error) : null; };
+}
+
+// Each row asks twice. `processes` is how many processes of the account that
+// takes, `copy` what is under the copy's name afterwards (null for nothing).
+var MINE = "the console's conversation\n";
+var SESSION_ROWS = [
+  { id: "a rewind preview", ask: "rewind", copy: MINE, processes: 1 },
+  { id: "a query start", ask: "start", copy: MINE, processes: 1 },
+  { id: "the console has no conversation", ask: "rewind", source: "none", copy: null, processes: 1 },
+  { id: "a file has the copy's name", ask: "rewind", before: function (s) { fs.mkdirSync(s.dir, { recursive: true }); fs.writeFileSync(s.copy, "theirs"); }, copy: "theirs", processes: 0 },
+  { id: "a link has the copy's name", ask: "start", before: function (s) { fs.mkdirSync(s.dir, { recursive: true }); fs.symlinkSync(s.elsewhere, s.copy); }, copy: null, link: true, processes: 0 },
+  { id: "a file takes the name while the process starts", ask: "rewind", meanwhile: function (s) { fs.mkdirSync(s.dir, { recursive: true }); fs.writeFileSync(s.copy, "theirs"); }, copy: "theirs", processes: 1 },
+  { id: "the conversation cannot be read", ask: "rewind", source: "folder", copy: null, processes: 2, logs: /EISDIR/ },
+  { id: "the account's process fails", ask: "start", fail: { stderr: "no room left" }, copy: null, noFolder: true, processes: 2, logs: /no room left/ },
+  { id: "the account's process does not end in time", ask: "rewind", fail: { code: "ETIMEDOUT" }, copy: null, noFolder: true, processes: 2, logs: /it did not end in time/ },
+];
+
+SESSION_ROWS.forEach(function (row) {
+  test("session folder and conversation copy: " + row.id, async function () {
+    var config = require("../lib/config");
+    var acct = sandboxAccount("acct-session");
+    var user = userOf(acct);
+    var realHome = config.REAL_HOME;
+    config.REAL_HOME = fs.mkdtempSync(path.join(SANDBOX, "console-user-"));
+    var slug = PROJ.replace(/\//g, "-");
+    var theirs = path.join(config.REAL_HOME, ".claude", "projects", slug, "cli-41.jsonl");
+    var s = { dir: path.join(acct.home, ".claude", "projects", slug), elsewhere: path.join(acct.home, "elsewhere") };
+    s.copy = path.join(s.dir, "cli-41.jsonl");
+    fs.mkdirSync(path.dirname(theirs), { recursive: true });
+    if (row.source === "folder") fs.mkdirSync(theirs);
+    else if (row.source !== "none") fs.writeFileSync(theirs, MINE);
+    if (row.before) row.before(s);
+    W = newWorld({ accounts: [acct], users: { [user.id]: user }, runScripts: true });
+    if (row.fail) W.failOn = failScripts(row.fail);
+    if (row.meanwhile) W.onRun = function (args) { if (args[0] === "-e") row.meanwhile(s); };
+    var lines = [];
+    var restore = collectLog(lines);
+    try {
+      var b = row.ask === "start" ? makeBridge(true) : rewindBridge({ osUsers: true });
+      for (var i = 0; i < 2; i++) {
+        var session = { localId: 41, vendor: "claude", history: [], cwd: PROJ, cliSessionId: "cli-41", ownerId: user.id };
+        if (row.ask === "start") await b.bridge.startQuery(session, "hello", undefined, acct.name);
+        else await b.bridge.rewindPreview(session, "uuid-1");
+      }
+      restore();
+      assert.equal(b.created.length, 2, "the session start goes on");
+      var calls = accountScripts(acct);
+      assert.equal(calls.length, row.processes);
+      assertAccountScripts(calls, acct);
+      assert.equal(fs.existsSync(s.dir), !row.noFolder);
+      if (row.link) assert.equal(fs.readlinkSync(s.copy), s.elsewhere);
+      else assert.equal(fs.existsSync(s.copy) ? fs.readFileSync(s.copy, "utf8") : null, row.copy);
+      if (row.copy === MINE) assert.equal(fs.statSync(s.copy).mode & 0o777, 0o600);
+      if (!row.noFolder) assert.deepEqual(fs.readdirSync(s.dir), row.copy !== null || row.link ? ["cli-41.jsonl"] : [], "nothing is left beside it");
+      assert.equal(fs.existsSync(s.elsewhere), false);
+      if (row.logs) assert.match(lines.join("\n"), new RegExp("for " + acct.name + " skipped: .*" + row.logs.source));
+    } finally {
+      restore();
+      W = null;
+      config.REAL_HOME = realHome;
+    }
+  });
+});
+
+// One row per state of the account's home when Claude Code has been installed
+// for it. The set-up is run twice.
+var PATH_LINE = 'export PATH="$HOME/.local/bin:$PATH"\n';
+var SHELL_ROWS = [
+  { id: ".zshrc is there", files: { ".zshrc": "z\n", ".bashrc": "b\n" }, want: { ".zshrc": "z\n" + PATH_LINE, ".bashrc": "b\n" } },
+  { id: "only .bashrc is there", files: { ".bashrc": "b\n" }, want: { ".bashrc": "b\n" + PATH_LINE } },
+  { id: "neither is there", files: {}, want: { ".bashrc": PATH_LINE } },
+  { id: "the line is there", files: { ".bashrc": PATH_LINE + "after\n" }, want: { ".bashrc": PATH_LINE + "after\n" } },
+  { id: "no newline at the end", files: { ".bashrc": "b" }, want: { ".bashrc": "b\n" + PATH_LINE } },
+  { id: "a link into the person's own folder", files: { "settings/rc": "b\n" }, link: "settings/rc", want: { "settings/rc": "b\n" + PATH_LINE } },
+  { id: "the shell file cannot be read", files: {}, folder: ".bashrc", want: {}, logs: /EISDIR/ },
+  { id: "the account's process fails", files: { ".bashrc": "b\n" }, fail: { stderr: "no room left" }, want: { ".bashrc": "b\n" }, logs: /no room left/ },
+  { id: "the account's process does not end in time", files: { ".bashrc": "b\n" }, fail: { code: "ETIMEDOUT" }, want: { ".bashrc": "b\n" }, logs: /it did not end in time/ },
+];
+
+SHELL_ROWS.forEach(function (row) {
+  test("shell file of an account: " + row.id, function () {
+    var acct = sandboxAccount("acct-shell");
+    Object.keys(row.files).forEach(function (name) {
+      fs.mkdirSync(path.dirname(path.join(acct.home, name)), { recursive: true });
+      fs.writeFileSync(path.join(acct.home, name), row.files[name]);
+    });
+    if (row.link) fs.symlinkSync(row.link, path.join(acct.home, ".bashrc"));
+    if (row.folder) fs.mkdirSync(path.join(acct.home, row.folder));
+    W = newWorld({ accounts: [acct], runScripts: true });
+    if (row.fail) W.failOn = failScripts(row.fail);
+    var lines = [];
+    var restore = collectLog(lines);
+    try {
+      var users = { getAllUsers: function () { return [{ id: "u-shell", username: "shell", linuxUser: acct.name }]; } };
+      for (var i = 0; i < 2; i++) assert.equal(osUsers.provisionAllUsers(users).skipped.length, 1, "the set-up goes on");
+      restore();
+      assert.equal(W.calls.filter(function (c) { return c.command === "su"; }).length, 2, "the stand-in su was asked to install");
+      var calls = accountScripts(acct);
+      assert.equal(calls.length, 2);
+      assertAccountScripts(calls, acct);
+      Object.keys(row.want).forEach(function (name) { assert.equal(fs.readFileSync(path.join(acct.home, name), "utf8"), row.want[name], name); });
+      if (row.link) assert.equal(fs.readlinkSync(path.join(acct.home, ".bashrc")), row.link);
+      if (row.logs) assert.match(lines.join("\n"), new RegExp("Failed to configure PATH for " + acct.name + ": .*" + row.logs.source));
+    } finally {
+      restore();
+      W = null;
+    }
+  });
+});
+
 test("AC5 a fork by an agent that keeps its own threads is asked for as the session's person", async function () {
   var acct = sandboxAccount("acct-forker");
   var user = userOf(acct);
@@ -1562,6 +1702,17 @@ var WT_SHAPES = [
   { id: "no repository", rows: "owner", apply: function (repo) { fs.rmSync(path.join(repo, ".git"), { recursive: true }); } },
   { id: "owner lookup fails", rows: "owner", apply: function () { W.getentFailure = true; } },
   { id: "no person", rows: "person", apply: function (repo, who) { who.gone = true; } },
+  {
+    id: "the project's path is a link in a folder of another account",
+    rows: "owner",
+    apply: function (repo) {
+      var holder = path.dirname(fs.realpathSync(repo));
+      fs.renameSync(repo, repo + "-kept");
+      fs.symlinkSync(repo + "-kept", repo);
+      W.owners = {};
+      W.owners[holder] = { uid: 61002 };
+    },
+  },
 ];
 
 // The person who asks in the rows that have one.
