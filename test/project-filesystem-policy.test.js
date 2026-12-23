@@ -633,14 +633,21 @@ var OWNER_UID = 61001;
 var OTHER_UID = 61002;
 var CONSOLE_UID = 61003;
 
-// `owners` maps a real path to the uid it reads as belonging to.
+// `owners` maps a real path to the uid it reads as belonging to. A folder that
+// is only looked at is the console account's with mode 755, unless `owners`
+// says whose it is.
 function withOwners(owners, swap, fn) {
   var real = { lstatSync: fs.lstatSync, statSync: fs.statSync, fstatSync: fs.fstatSync, openSync: fs.openSync };
   var geteuid = process.geteuid;
   function give(st, at) {
     return owners[at] === undefined ? st : Object.assign(st, { uid: owners[at], gid: owners[at] });
   }
-  fs.lstatSync = function (p) { return give(real.lstatSync.apply(fs, arguments), p); };
+  fs.lstatSync = function (p) {
+    var st = real.lstatSync.apply(fs, arguments);
+    if (!st.isDirectory()) return give(st, p);
+    st.mode = (st.mode & ~0o7777) | 0o755;
+    return give(Object.assign(st, { uid: CONSOLE_UID }), p);
+  };
   fs.statSync = function (p) { return give(real.statSync.apply(fs, arguments), fs.realpathSync(p)); };
   fs.fstatSync = function (fd) { return give(real.fstatSync.apply(fs, arguments), fs.readlinkSync("/proc/self/fd/" + fd)); };
   fs.openSync = function (p) {
@@ -884,6 +891,20 @@ test("as another user: a repository shared through a group is read by an owner i
   }
 });
 
+// The folders above the sandbox are the host's own. While `fn` runs they are
+// looked at without write access for a group or for others, so that a row goes
+// by what it sets up itself.
+function belowSandbox(fn) {
+  var realLstat = fs.lstatSync;
+  var above = fs.realpathSync(SANDBOX);
+  fs.lstatSync = function (p) {
+    var st = realLstat.apply(fs, arguments);
+    if (above.indexOf(path.join(String(p), path.sep)) === 0) st.mode &= ~0o022;
+    return st;
+  };
+  try { return fn(); } finally { fs.lstatSync = realLstat; }
+}
+
 test("as another user: a link is followed or refused by who it belongs to", function (t) {
   if (typeof process.getuid !== "function" || process.getuid() !== 0) {
     t.skip("needs root to give a link to another uid");
@@ -896,7 +917,7 @@ test("as another user: a link is followed or refused by who it belongs to", func
   fs.chmodSync(SANDBOX, 0o755);
   var toTheirs = theirs.dir + "-link";
   fs.symlinkSync(theirs.dir, toTheirs);
-  assert.match(projectGit.runGit(["log", "--format=%s", "-1"], { cwd: toTheirs, osUsers: true, asOwner: true }), /second/);
+  assert.match(belowSandbox(function () { return projectGit.runGit(["log", "--format=%s", "-1"], { cwd: toTheirs, osUsers: true, asOwner: true }); }), /second/);
   var toMine = mine.dir + "-link";
   fs.symlinkSync(mine.dir, toMine);
   fs.lchownSync(toMine, OWNER, OWNER);

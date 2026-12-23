@@ -186,40 +186,50 @@ test("a session's folder and its copy of the conversation belong to the account"
   });
 });
 
-test("an entry that has the copy's name, a link included, is left as it is", { skip: SKIP }, async function () {
-  var info = account();
-  var root = rootFolder();
-  await inSandboxHome(info, async function (home) {
-    var s = await preview(info, home, function (made) {
+// Each row puts a link to something of root's where the set-up works.
+// `plant(made, home, root, info)` runs before the set-up.
+var LINK_ROWS = [
+  {
+    name: "an entry that has the copy's name, a link included, is left as it is",
+    step: "session",
+    plant: function (made, home, root, info) {
       fs.mkdirSync(made.dir, { recursive: true });
       fs.symlinkSync(root.file, made.copy);
       give(path.join(home, ".claude"), info);
-    });
-    assert.equal(fs.readlinkSync(s.copy), root.file);
-    assertStillRoots(root);
-  });
-});
-
-test("a session folder that is a link: what it leads to stays as it is", { skip: SKIP }, async function () {
-  var info = account();
-  var root = rootFolder();
-  await inSandboxHome(info, async function (home) {
-    await preview(info, home, function (made) {
+    },
+    after: function (made, root) { assert.equal(fs.readlinkSync(made.copy), root.file); },
+  },
+  {
+    name: "a session folder that is a link: what it leads to stays as it is",
+    step: "session",
+    plant: function (made, home, root, info) {
       fs.mkdirSync(path.dirname(made.dir), { recursive: true });
       give(path.join(home, ".claude"), info);
       fs.symlinkSync(root.folder, made.dir);
-    });
-    assertStillRoots(root);
-  });
-});
+    },
+  },
+  {
+    name: "a shell file that is a link: what it leads to stays as it is",
+    step: "shell",
+    plant: function (made, home, root) { fs.symlinkSync(root.file, path.join(home, ".bashrc")); },
+  },
+];
 
-test("a shell file that is a link: what it leads to stays as it is", { skip: SKIP }, async function () {
-  var info = account();
-  var root = rootFolder();
-  await inSandboxHome(info, async function (home) {
-    fs.symlinkSync(root.file, path.join(home, ".bashrc"));
-    setUpShellFile();
-    assertStillRoots(root);
+LINK_ROWS.forEach(function (row) {
+  test(row.name, { skip: SKIP }, async function () {
+    var info = account();
+    var root = rootFolder();
+    await inSandboxHome(info, async function (home) {
+      function plant(made) { row.plant(made, home, root, info); }
+      if (row.step === "shell") {
+        plant();
+        setUpShellFile();
+      } else {
+        var made = await preview(info, home, plant);
+        if (row.after) row.after(made, root);
+      }
+      assertStillRoots(root);
+    });
   });
 });
 

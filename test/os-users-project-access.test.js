@@ -171,7 +171,7 @@ var ROWS = [
   Object.assign({ name: "a link of uid 0 with a folder of another account higher up", make: linkUnderFolder, linkUid: 0, aboveUid: OTHER_UID }, refusedFor(liesInAnothers)),
   Object.assign({ name: "a link of uid 0 in a folder of uid 0 that its group may write in", make: linkInFolder, linkUid: 0, aboveUid: 0, aboveMode: 0o775 }, refusedFor(liesInWritable)),
   Object.assign({ name: "a link of uid 0 in a folder of the console's account that others may write in", make: linkInFolder, linkUid: 0, aboveUid: CONSOLE_UID, aboveMode: 0o757 }, refusedFor(liesInWritable)),
-  { name: "a link of uid 0 in a folder of uid 0 with the sticky bit", make: linkInFolder, linkUid: 0, aboveUid: 0, aboveMode: 0o1777, run: "gr", calls: GRANT.concat(REVOKE), lines: doneLines, results: allDone(2) },
+  Object.assign({ name: "a link of uid 0 in a folder of uid 0 that others may write in, with the sticky bit", make: linkInFolder, linkUid: 0, aboveUid: 0, aboveMode: 0o1777 }, refusedFor(liesInWritable)),
   { name: "a link of the folder's owner in that owner's folder that its group may write in", make: linkInFolder, linkUid: OWNER_UID, aboveUid: OWNER_UID, aboveMode: 0o775, run: "gr", calls: GRANT.concat(REVOKE), lines: doneLines, results: allDone(2) },
   { name: "a link of uid 0", make: lastPartLink, linkUid: 0, run: "gr", calls: GRANT.concat(REVOKE), lines: doneLines, results: allDone(2) },
   { name: "a link of the console's account", make: folderAboveLink, linkUid: CONSOLE_UID, run: "gr", calls: GRANT.concat(REVOKE), lines: doneLines, results: allDone(2) },
