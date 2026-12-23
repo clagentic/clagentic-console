@@ -5,8 +5,9 @@
 // One table, each row driven through grantProjectAccess() and
 // revokeProjectAccess(). A stand-in setfacl, first on PATH, writes down its
 // options and the folder its last argument names. Who a link and a folder
-// belong to is given at the fs boundary, so no row needs root or a second
-// account, and no uid used here has to exist.
+// belong to, and who may write in a folder, is given at the fs boundary, so no
+// row needs root or a second account, depends on the umask, or uses a uid that
+// has to exist.
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
@@ -47,7 +48,9 @@ var GRANT = ["-R -m u:alice:rwX", "-R -d -m u:alice:rwX"];
 var REVOKE = ["-R -x u:alice", "-R -d -x u:alice"];
 
 // `w.linkOwners` and `w.folderOwners` map a path to the uid it reads as
-// belonging to. What the console logs is collected in `w.lines`. The world
+// belonging to: the first when it is looked at, the second when it is opened. A
+// folder that is looked at is the console account's with mode 755, unless
+// `w.linkOwners` or `w.modes` say otherwise. What the console logs is collected in `w.lines`. The world
 // lasts until `fn` is over, also when it returns a promise.
 function inWorld(w, fn) {
   var real = { lstatSync: fs.lstatSync, fstatSync: fs.fstatSync, openSync: fs.openSync, readlinkSync: fs.readlinkSync };
@@ -56,7 +59,13 @@ function inWorld(w, fn) {
   var homeFds = new Set();
   function given(st, uid) { return uid === undefined ? st : Object.assign(st, { uid: uid }); }
   function at(fd) { return real.readlinkSync.call(fs, "/proc/self/fd/" + fd); }
-  fs.lstatSync = function (p) { return given(real.lstatSync.apply(fs, arguments), w.linkOwners[p]); };
+  fs.lstatSync = function (p) {
+    var st = real.lstatSync.apply(fs, arguments);
+    if (!st.isDirectory()) return given(st, w.linkOwners[p]);
+    var mode = w.modes && w.modes[p] !== undefined ? w.modes[p] : 0o755;
+    st.mode = (st.mode & ~0o7777) | mode;
+    return given(st, w.linkOwners[p] === undefined ? CONSOLE_UID : w.linkOwners[p]);
+  };
   fs.fstatSync = function (fd) { return given(real.fstatSync.apply(fs, arguments), w.folderOwners[at(fd)]); };
   fs.openSync = function (p, flags, mode) {
     if (p !== HOME_PATH) return real.openSync.apply(fs, arguments);
@@ -113,14 +122,38 @@ function homeLink(base) {
   return { project: link, folder: HOME_FOLDER, link: link };
 }
 
-function linkReason(s) { return "the link " + s.link + " belongs to another account"; }
-function refusedLines(s) {
-  return [
-    "[os-users] ACL access for alice not granted on " + s.project + ": " + linkReason(s),
-    "[os-users] ACL access for alice was not changed on " + s.project + ": " + linkReason(s),
-  ];
+function linkInFolder(base) {
+  var folder = folderIn(base);
+  var above = path.join(base, "in");
+  fs.mkdirSync(above);
+  var link = path.join(above, "project");
+  fs.symlinkSync(folder, link);
+  return { project: link, folder: folder, link: link, above: above };
 }
-function refusedResults(s) { return [{ ok: false, reason: linkReason(s) }, { ok: false, reason: linkReason(s) }]; }
+function linkUnderFolder(base) {
+  var folder = folderIn(base);
+  var above = path.join(base, "higher");
+  fs.mkdirSync(path.join(above, "in"), { recursive: true });
+  var link = path.join(above, "in", "alias");
+  fs.symlinkSync(path.join("..", "..", "area"), link);
+  return { project: path.join(link, "project"), folder: folder, link: link, above: above };
+}
+
+function linkReason(s) { return "the link " + s.link + " belongs to another account"; }
+function liesInAnothers(s) { return "the link " + s.link + " lies in " + s.above + ", which belongs to another account"; }
+function liesInWritable(s) { return "the link " + s.link + " lies in " + s.above + ", where other accounts may write"; }
+function refusedFor(reason) {
+  return {
+    run: "gr", calls: [],
+    lines: function (s) {
+      return [
+        "[os-users] ACL access for alice not granted on " + s.project + ": " + reason(s),
+        "[os-users] ACL access for alice was not changed on " + s.project + ": " + reason(s),
+      ];
+    },
+    results: function (s) { return [{ ok: false, reason: reason(s) }, { ok: false, reason: reason(s) }]; },
+  };
+}
 function granted(s) { return "[os-users] Granted ACL access for alice on " + s.project; }
 function revoked(s) { return "[os-users] Revoked ACL access for alice on " + s.project; }
 function doneLines(s) { return [granted(s), revoked(s)]; }
@@ -128,10 +161,17 @@ var OK = { ok: true };
 function allDone(n) { return function () { return new Array(n).fill(OK); }; }
 
 // `linkUid` is who the link belongs to; the folder belongs to OWNER_UID.
+// `aboveUid` and `aboveMode` are those of the folder a row names as `above`.
 // `calls` are the options setfacl got, each time in the folder of the row.
 var ROWS = [
-  { name: "a link of another account as the last part", make: lastPartLink, linkUid: OTHER_UID, run: "gr", calls: [], lines: refusedLines, results: refusedResults },
-  { name: "a link of another account above the folder", make: folderAboveLink, linkUid: OTHER_UID, run: "gr", calls: [], lines: refusedLines, results: refusedResults },
+  Object.assign({ name: "a link of another account as the last part", make: lastPartLink, linkUid: OTHER_UID }, refusedFor(linkReason)),
+  Object.assign({ name: "a link of another account above the folder", make: folderAboveLink, linkUid: OTHER_UID }, refusedFor(linkReason)),
+  Object.assign({ name: "a link of uid 0 in a folder of another account", make: linkInFolder, linkUid: 0, aboveUid: OTHER_UID }, refusedFor(liesInAnothers)),
+  Object.assign({ name: "a link of uid 0 with a folder of another account higher up", make: linkUnderFolder, linkUid: 0, aboveUid: OTHER_UID }, refusedFor(liesInAnothers)),
+  Object.assign({ name: "a link of uid 0 in a folder of uid 0 that its group may write in", make: linkInFolder, linkUid: 0, aboveUid: 0, aboveMode: 0o775 }, refusedFor(liesInWritable)),
+  Object.assign({ name: "a link of uid 0 in a folder of the console's account that others may write in", make: linkInFolder, linkUid: 0, aboveUid: CONSOLE_UID, aboveMode: 0o757 }, refusedFor(liesInWritable)),
+  { name: "a link of uid 0 in a folder of uid 0 with the sticky bit", make: linkInFolder, linkUid: 0, aboveUid: 0, aboveMode: 0o1777, run: "gr", calls: GRANT.concat(REVOKE), lines: doneLines, results: allDone(2) },
+  { name: "a link of the folder's owner in that owner's folder that its group may write in", make: linkInFolder, linkUid: OWNER_UID, aboveUid: OWNER_UID, aboveMode: 0o775, run: "gr", calls: GRANT.concat(REVOKE), lines: doneLines, results: allDone(2) },
   { name: "a link of uid 0", make: lastPartLink, linkUid: 0, run: "gr", calls: GRANT.concat(REVOKE), lines: doneLines, results: allDone(2) },
   { name: "a link of the console's account", make: folderAboveLink, linkUid: CONSOLE_UID, run: "gr", calls: GRANT.concat(REVOKE), lines: doneLines, results: allDone(2) },
   { name: "a link of the folder's owner", make: lastPartLink, linkUid: OWNER_UID, run: "gr", calls: GRANT.concat(REVOKE), lines: doneLines, results: allDone(2) },
@@ -161,8 +201,10 @@ test("setfacl for a project: where it runs, and when it is not started", async f
     await t.test(row.name, function () {
       var base = fs.mkdtempSync(path.join(SANDBOX, "row-"));
       var s = row.make(base);
-      var w = { linkOwners: {}, folderOwners: {}, lines: [] };
+      var w = { linkOwners: {}, folderOwners: {}, modes: {}, lines: [] };
       if (s.link) w.linkOwners[s.link] = row.linkUid;
+      if (s.above) w.linkOwners[s.above] = row.aboveUid;
+      if (s.above) w.modes[s.above] = row.aboveMode;
       if (s.folder) w.folderOwners[s.folder] = OWNER_UID;
       var inode = s.folder && String(fs.statSync(s.folder).ino);
       var realPath = process.env.PATH;
