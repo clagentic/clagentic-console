@@ -335,7 +335,7 @@ Scheduled input is text the console sends into one session later: **once** (at a
 
 **One firing path.** The service calls `fireScheduled()` in `lib/session-input.js`, which finds the session (in memory, or in the store, resumed on its own vendor and agent exactly as `send-input` resumes it) and delivers through `deliver()`, the function `send-input` uses. `fireScheduled` is not an IPC verb and is not reachable from a request body. What it adds to `deliver()` is an `automation` field on the request, set only there (`sendInput` and `openSession` delete it from a caller's request): `recordInjected()` then writes the console-composed history entry (`consoleTurnEntry`: initiator `scheduled` or `scheduled-now`, sender kind `automation`, the record's note), `startQuery` is given `ensureProjectAccessForSession` as the scheduled turn always was, and the clients viewing the session are told the turn started. A session that is mid-turn is skipped (`busy`) unless the firing is a person's Send now (`force`), which joins the running turn as `send-input` does. A recurring record's next time is the delivery time plus `every`; missed firings are not caught up.
 
-**Lifecycle.** `ended` is a session closed or deleted (the session manager's `onSessionRemoved` hook; a deleted session's own history is not written to). A session whose runtime was reaped is not ended: the firing resumes it by id. A once record whose time passed while the daemon was down fires once, five seconds after the project is attached; a recurring record fires at most once, then continues from that delivery, and is `done` without a firing if its end passed. A successor session arms its own records; nothing follows a session to its successor.
+**Lifecycle.** `ended` is a session closed or deleted (the session manager's `onSessionRemoved` hook; a deleted session's own history is not written to). A session whose runtime was reaped is not ended: the firing resumes it by id. A once record whose time passed while the daemon was down fires once, five seconds after the project is attached; a recurring record fires at most once, then continues from that delivery, and is `done` without a firing if its end passed. A successor session arms its own records; nothing follows a session to its successor. A record whose session may take no turn (its owner has no access to the project) is not delivered and counts neither as a firing nor as a failure: a repeat moves to its next time, and a once record stays armed with `held`, the reason, which the timer skips and Send now ignores.
 
 **Rate-limit auto-continue.** The automatic continue after a rate limit is a `once` record (`createdBy: "rate-limit"`, note `automatic resume after rate limit`, text `continue`) made by `lib/scheduled-input/rate-limit-resume.js`, the only caller that adds the 60 second buffer after the reset (5 seconds when extra usage is available). Its guard is "no armed resume on this session"; it no longer depends on, and no longer blocks, a person's own schedules. It skips mid-turn like every other record.
 
@@ -739,6 +739,28 @@ Git history, diff and file-at-commit (`lib/project-git.js`) take only hex revisi
 **WebSocket origin** (`lib/ws-origin.js`): a request with no `Origin` header (CLI, relay, MCP bridge) is accepted, since the login still applies. Otherwise the origin's host and port must equal the request's `Host` header (or `X-Forwarded-Host` when `trustedProxy` is set), or the origin must be in `allowedOrigins` in `daemon.json` (for example `["https://console.example.com", "chrome-extension://<id>"]`). Scheme is compared only where the daemon knows it: it terminates TLS itself, or `trustedProxy` reports `X-Forwarded-Proto`. Extension origins are refused unless listed.
 
 **Names that come from outside** (vendor names, tab ids, MCP server names and call ids, request ids, file names shown in the file tree) never index a plain object: tables keyed by them are prototype-less maps, vendor names are checked against the vendors the daemon can build, and a result for an extension or MCP call is accepted only from the socket the call was sent to.
+
+### When a person's rights change
+
+With several users, a change of a person's rights takes effect at once. After the change is saved (a user deleted, their permissions or Linux account changed, a project's visibility, allowed users or owner changed), one look (`lib/rights.js`, acted on per project by `lib/project-rights.js`) goes over everything that is open or running and reads the stores as they are. It does not need to know what changed, and a worktree project takes its parent's access. Nothing is deleted, and everything that was ended can be started again once the right is back. Nothing starts by itself.
+
+| What the person has | When the right it needs is gone |
+|---|---|
+| Open pages in the project | Closed. From that moment nothing is sent to them and nothing they send is carried out. The page reconnects, or goes to a project the person may use. |
+| Open pages, after a change of permissions | Stay. The next message is judged by the new permissions; file watches end with the file browser permission. |
+| Running turns, open questions and background agents of their sessions | Ended. The history stays, and the session says why in one line. |
+| Their sessions, afterwards | No turn or rewind starts, whoever asks (composer, `send-input`, `open-session`, trigger file, scheduled text, loop). Who could read them still can. |
+| Terminals and `!` commands | Closed and ended, on loss of the project or of the terminal permission. |
+| Loops and schedules | A running loop stops as with the Stop button. A schedule stays in the list, does not run, and says why. |
+| Scheduled texts in their sessions | A repeat goes on to its next time. A single one stays, marked as not sent, and is never sent late by itself; it can be sent by hand. The automatic continue after a rate limit is removed. |
+| Push notifications about the project | Not sent. A deleted person's subscriptions are removed. |
+| Codex tool bridge credential | Refused; forgotten when the person is deleted. |
+
+A person who keeps the right another way (administrator, project owner, public project, a permission that os-users mode gives) loses nothing. In os-users mode a changed or removed Linux account ends what runs as the old one. A user file or access record that cannot be read, is missing or does not parse ends nothing: the log says so, and new requests are refused until it can be read. A scheduled text or an automatic continue that falls due meanwhile is tried again shortly, and does not count as a failure.
+
+A reset or changed PIN ends the person's other logins, their unused connection tickets and their open pages, not their work. The device on which they changed it stays signed in.
+
+A program that a turn or a terminal has detached from itself (with `nohup` or `setsid`, for example) is not found and goes on running. A Codex turn is stopped by a request to Codex. When Codex refuses it or does not answer, the log says so and the turn is shown as ended.
 
 ## HTML the console did not write
 

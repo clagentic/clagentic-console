@@ -46,7 +46,14 @@ FakeAppServer.prototype.send = function (method, params) {
   if (method === "thread/resume") return Promise.resolve({ thread: { id: params.threadId } });
   if (method === "thread/read") return Promise.resolve({ thread: { id: params.threadId, turns: [{ id: "turn-a" }, { id: "turn-b" }, { id: "turn-c" }] } });
   if (method === "thread/fork") return Promise.resolve({ thread: { id: "fork-of-" + params.threadId } });
+  if (method === "turn/interrupt") {
+    if (!params.turnId) return Promise.reject(new Error("Invalid request: missing field `turnId`"));
+    if (scenario.refuseInterrupt) return Promise.reject(new Error(scenario.refuseInterrupt));
+    return Promise.resolve({});
+  }
   if (method === "turn/start") {
+    // The answer is kept back until the test gives it.
+    if (scenario.lateStart) return new Promise(function (resolve) { self.answerStart = function () { resolve({ turn: { id: "turn-x" } }); }; });
     // A held turn stays in flight until the test releases it.
     if (scenario.holdTurn) return Promise.resolve({ turn: { id: "turn-x" } });
     setImmediate(function () {
@@ -471,6 +478,82 @@ test("an abort interrupts the running turn on the thread", async function () {
   assert.equal(callsOf(run.server, "turn/interrupt").length, 0, "nothing is interrupted before the abort");
   handle.abort();
   await until(function () { return callsOf(run.server, "turn/interrupt").length > 0; }, "the interrupt");
-  assert.deepEqual(callsOf(run.server, "turn/interrupt")[0].params, { threadId: "thread-1" });
+  assert.deepEqual(callsOf(run.server, "turn/interrupt")[0].params, { threadId: "thread-1", turnId: "turn-x" });
+  await run.adapter.shutdown();
+});
+
+function tick() { return new Promise(function (resolve) { setTimeout(resolve, 10); }); }
+
+function turnEvent(server, method, status) {
+  server.emit({ method: method, params: { threadId: "thread-1", turn: { id: "turn-x", status: status } } });
+}
+
+[
+  { name: "while the turn runs", scenario: { lateStart: true }, sent: 1,
+    drive: async function (handle, server) { turnEvent(server, "turn/started", "inProgress"); handle.abort(); } },
+  { name: "before the id is known, the stream already over", scenario: { lateStart: true }, sent: 1,
+    drive: async function (handle, server) {
+      handle.abort();
+      await tick();
+      assert.equal(callsOf(server, "turn/interrupt").length, 0, "no turn to name yet");
+      server.answerStart();
+    } },
+  { name: "before the id is known, told by turn/started", scenario: { lateStart: true }, sent: 1,
+    drive: async function (handle, server) {
+      handle.abort();
+      turnEvent(server, "turn/started", "inProgress");
+      server.answerStart();
+    } },
+  { name: "after the turn ended", scenario: { namedTurn: true }, sent: 0,
+    drive: async function (handle) { await tick(); handle.abort(); } },
+  { name: "refused by Codex", scenario: { holdTurn: true, refuseInterrupt: "that turn cannot be stopped" }, sent: 1,
+    logged: /turn\/interrupt for turn turn-x failed: that turn cannot be stopped/,
+    drive: async function (handle) { await tick(); handle.abort(); } },
+].forEach(function (row) {
+  test("interrupting a model turn: " + row.name, async function () {
+    var run = await startAdapter("0.162.1", null, row.scenario);
+    var handle = await run.adapter.createQuery({ cwd: run.dir, model: "gpt-test", runtimeEnv: null });
+    var warned = [];
+    var warn = console.warn;
+    console.warn = function () { warned.push(Array.prototype.join.call(arguments, " ")); };
+    try {
+      handle.pushMessage("go");
+      await until(function () { return callsOf(run.server, "turn/start").length > 0; }, "the turn");
+      await row.drive(handle, run.server);
+      await tick();
+      handle.abort();
+      await tick();
+      var calls = callsOf(run.server, "turn/interrupt");
+      assert.equal(calls.length, row.sent);
+      if (row.sent) assert.deepEqual(calls[0].params, { threadId: "thread-1", turnId: "turn-x" });
+      var lines = warned.filter(function (l) { return l.indexOf("turn/interrupt") !== -1; });
+      if (row.logged) assert.match(lines.join("\n"), row.logged);
+      else assert.deepEqual(lines, []);
+    } finally {
+      console.warn = warn;
+      await run.adapter.shutdown();
+    }
+  });
+});
+
+test("the next turn on the same thread works after an interrupt", async function () {
+  var run = await startAdapter("0.162.1", null, { holdTurn: true });
+  var first = await run.adapter.createQuery({ cwd: run.dir, model: "gpt-test", runtimeEnv: null });
+  first.pushMessage("go");
+  await until(function () { return callsOf(run.server, "turn/start").length > 0; }, "the turn");
+  first.abort();
+  await tick();
+  turnEvent(run.server, "turn/completed", "interrupted");
+  first.close();
+  scenario.holdTurn = false;
+  scenario.namedTurn = true;
+  var next = await run.adapter.createQuery({ cwd: run.dir, model: "gpt-test", runtimeEnv: null, resumeSessionId: "thread-1" });
+  var seen = [];
+  var reader = (async function () { for await (var evt of next) { seen.push(evt); if (evt.yokeType === "result") break; } })();
+  next.pushMessage("again");
+  await reader;
+  assert.equal(seen.some(function (e) { return e.yokeType === "interrupted"; }), false);
+  assert.equal(callsOf(run.server, "turn/interrupt").length, 1, "only the first turn was stopped");
+  next.close();
   await run.adapter.shutdown();
 });

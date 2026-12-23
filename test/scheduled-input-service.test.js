@@ -881,3 +881,27 @@ test("a project with no scheduled-input service arms nothing and does not throw"
   resume.schedule({ localId: 1 }, Date.now() + MIN);
   assert.equal(resume.has({ localId: 1 }), false);
 });
+
+// The session may take no turn: a loss of access moves a repeat on, a check
+// that could not be made is tried again. Neither counts as a firing or failure.
+var REFUSALS = [
+  { name: "the owner lost access", answer: { noAccess: true }, wait: MIN, outcome: /^not sent: / },
+  { name: "access could not be checked", answer: { unchecked: true }, wait: RETRY_BUSY_MS, outcome: /^skipped: / },
+];
+
+REFUSALS.forEach(function (row) {
+  test("a repeat in a session that takes no turn: " + row.name, async function () {
+    var t = setup({ behaviour: function () { return Object.assign({ ok: false, result: "refused", reason: "no turn" }, row.answer); } });
+    try {
+      assert.equal(repeat(t, MIN).ok, true);
+      await t.clock.advance(MIN);
+      var record = armedList(t)[0];
+      assert.match(record.lastOutcome, row.outcome);
+      assert.equal(record.firedCount, 0);
+      assert.equal(record.nextAt, row.answer.noAccess ? t.clock.now() + MIN : t.clock.now());
+      for (var i = 0; i < MAX_FAILURES; i++) await t.clock.advance(row.wait);
+      assert.equal(armedList(t).length, 1, "it did not end as failing");
+      assert.equal(armedList(t)[0].firedCount, 0);
+    } finally { done(t); }
+  });
+});
