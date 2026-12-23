@@ -5,8 +5,7 @@
 // meant every user saw the daemon operator's ~/.claude/skills as their
 // "global" skills, and no user's own global skills were ever visible.
 //
-// Fix: discoverClaudeSkills / discoverSkillsWithMeta / attachSkillDiscovery's
-// discoverSkillDirs all accept an optional
+// Fix: discoverClaudeSkills, discoverSkillsWithMeta and collectSkillDirs accept an optional
 // homeOverride that callers resolve from the session's linuxUser
 // (os-users.getLinuxUserHome) and thread through per-query/per-session
 // instead of falling back to the frozen REAL_HOME constant.
@@ -26,7 +25,7 @@ var path = require("path");
 
 var codexAdapter = require("../lib/yoke/adapters/codex");
 var discoverClaudeSkills = codexAdapter._test_discoverClaudeSkills;
-var { discoverSkillsWithMeta, attachSkillDiscovery } = require("../lib/sdk-skill-discovery");
+var { discoverSkillsWithMeta, collectSkillDirs } = require("../lib/sdk-skill-discovery");
 
 function makeUserHome(skillNames) {
   var home = fs.mkdtempSync(path.join(os.tmpdir(), "lr-3ccc78-home-"));
@@ -107,20 +106,19 @@ test("lr-3ccc78: discoverSkillsWithMeta isolates two users' global skills via ho
 });
 
 // ---------------------------------------------------------------------------
-// attachSkillDiscovery's discoverSkillDirs (Claude warmup/init merge path)
+// collectSkillDirs (the directory of each skill)
 // ---------------------------------------------------------------------------
 
-test("lr-3ccc78: attachSkillDiscovery's discoverSkillDirs isolates users via homeOverride", function () {
+test("lr-3ccc78: collectSkillDirs isolates users by home", function () {
   var opHome = makeUserHome(["op-dir-skill"]);
   var carolHome = makeUserHome(["carol-dir-skill"]);
   var cwd = fs.mkdtempSync(path.join(os.tmpdir(), "lr-3ccc78-cwd3-"));
   try {
-    var skills = attachSkillDiscovery({ cwd: cwd });
-    var opDirs = skills.discoverSkillDirs(opHome);
+    var opDirs = collectSkillDirs(cwd, opHome);
     assert.ok(opDirs["op-dir-skill"]);
     assert.equal(opDirs["carol-dir-skill"], undefined);
 
-    var carolDirs = skills.discoverSkillDirs(carolHome);
+    var carolDirs = collectSkillDirs(cwd, carolHome);
     assert.ok(carolDirs["carol-dir-skill"]);
     assert.equal(carolDirs["op-dir-skill"], undefined);
   } finally {
@@ -194,12 +192,11 @@ test("lr-3ccc78: discoverSkillsWithMeta refuses a symlinked skill entry that esc
   }
 });
 
-test("lr-3ccc78: attachSkillDiscovery's discoverSkillDirs refuses a symlinked skill entry that escapes the skills base dir", function () {
+test("lr-3ccc78: collectSkillDirs refuses a symlinked skill entry that escapes the skills base dir", function () {
   var fixture = makeSymlinkEscapeFixture();
   var cwd = fs.mkdtempSync(path.join(os.tmpdir(), "lr-3ccc78-contain-cwd3-"));
   try {
-    var skills = attachSkillDiscovery({ cwd: cwd });
-    var result = skills.discoverSkillDirs(fixture.home);
+    var result = collectSkillDirs(cwd, fixture.home);
     assert.equal(result["escape-link"], undefined, "a symlinked entry escaping the skills dir must be refused, not followed");
   } finally {
     rmrf(fixture.home);

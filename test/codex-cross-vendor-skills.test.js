@@ -45,7 +45,7 @@ test("a skill present in only one agent's directory is on the one list, from eit
   assert.deepEqual(names(list), ["claude-global", "claude-project", "codex-global", "codex-project"]);
   assert.equal(list.filter(function (s) { return s.name === "codex-global"; })[0].description, "from the user's Codex directory");
 
-  var dirs = skillDiscovery.attachSkillDiscovery({ cwd: project }).discoverSkillDirs(home);
+  var dirs = skillDiscovery.collectSkillDirs(project, home);
   assert.deepEqual(Object.keys(dirs).sort(), ["claude-global", "claude-project", "codex-global", "codex-project"]);
 });
 
