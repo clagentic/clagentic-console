@@ -48,6 +48,35 @@ test("the question about a loop's files", async function (t) {
   });
 });
 
+// What the question shows of files that do not look like what they are. A yes
+// still carries the fingerprint the server sent.
+var BLANK = "\n\n\n\n\n\n";
+var SHOWN_ROWS = [
+  { name: "characters without a visible form are markers", prompt: "a\u200Bb\u202Ec\u00A0d\u3164e\u0007f\rg",
+    shows: "a<U+200B>b<U+202E>c<U+00A0>d<U+3164>e<U+0007>f<U+000D>g", found: [6, 0] },
+  { name: "tabs, spaces and line breaks of either kind are shown as they are", prompt: "a\tb c\r\nd\n\n\ne", shows: "a\tb c\r\nd\n\n\ne", found: null },
+  { name: "a long run of blank lines is one line that says how many", prompt: "a" + BLANK + "b", shows: "a\n(5 blank lines)\nb", found: [0, 5] },
+  { name: "a character outside the basic plane", prompt: "a\u{E0041}b", shows: "a<U+E0041>b", found: [1, 0] },
+  { name: "a file that cannot be read is called that", prompt: null, unreadable: ["PROMPT.md"], shows: "(cannot be read)", found: null },
+];
+
+test("the question shows what has no visible form", async function (t) {
+  await dom.setupToolsEnv(t);
+  var sent = [];
+  (await import(dom.moduleUrl("ws-ref.js"))).setWs({ readyState: 1, send: function (body) { sent.push(JSON.parse(body)); } });
+  var mod = await import(dom.moduleUrl("loop-text-confirm.js"));
+  SHOWN_ROWS.forEach(function (row) {
+    sent.length = 0;
+    mod.showLoopTextConfirm(Object.assign({}, QUESTION, { prompt: row.prompt, unreadable: row.unreadable }));
+    assert.equal(global.document.body.querySelectorAll("pre")[0].textContent, row.shows, row.name);
+    var line = global.document.body.querySelectorAll(".loop-text-found")[0];
+    assert.equal(line ? line.textContent : null, row.found && "Characters without a visible form, shown as markers: " + row.found[0] +
+      ". Blank lines folded away: " + row.found[1] + ".", row.name);
+    click(global.document.body.querySelectorAll(".confirm-ok")[0]);
+    assert.equal(sent[0].seenText, QUESTION.fingerprint, row.name);
+  });
+});
+
 function make(tag, id, className) {
   var el = new dom.FakeElement(tag);
   if (id) el.id = id;

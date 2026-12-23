@@ -107,8 +107,8 @@ var KINDS = [
   { kind: "read", target: "closed", link: "PROMPT.md", to: "PROMPT.md",
     run: function (w, as) { return loopFiles.read(w.dir, as); },
     twin: function (w, got) { assert.equal(got.value.prompt, "own"); },
-    inFolder: function (w, got) { assert.equal(got.value.prompt, null); },
-    above: function (w, got) { assert.equal(got.value.prompt, null); } },
+    inFolder: function (w, got) { assert.equal(got.value.prompt, null); assert.deepEqual(got.value.unreadable, ["PROMPT.md"]); },
+    above: function (w, got) { assert.equal(got.value.prompt, null); assert.equal(got.value.unreadable.length, 3); } },
   { kind: "write", target: "open", link: "PROMPT.md", to: "PROMPT.md",
     run: function (w, as) {
       var before = loopFiles.read(w.dir, as);

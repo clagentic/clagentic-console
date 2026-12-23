@@ -2198,6 +2198,7 @@ LOOP_PERSON_ROWS.push({ id: "a start after a preview asks", drive: function () {
       assert.equal(h.made.length, 0);
       personSocket(h, PLAIN)({ type: "loop_registry_rerun", id: "loop_rec" });
       assert.equal(asked(h)[0].judge, null);
+      assert.deepEqual(asked(h)[0].unreadable, ["JUDGE.md"], "called unreadable, not missing");
       assert.ok(Date.now() - from < 3000, "answered at once");
     } finally {
       if (release) release.kill("SIGKILL");
