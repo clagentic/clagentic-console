@@ -247,6 +247,55 @@ test("an ordinary shell file gets the PATH line", { skip: SKIP }, async function
   });
 });
 
+// A project and a home of the account's, each with a link to a file that only
+// root reads beside an ordinary file.
+function peopleFiles(home, info) {
+  var secret = path.join(fs.mkdtempSync(path.join(SANDBOX, "secret-")), "file");
+  fs.writeFileSync(secret, "---\ndescription: root's\n---\nroot's\n", { mode: 0o600 });
+  var cwd = fs.mkdtempSync(path.join(SANDBOX, "read-"));
+  fs.chmodSync(cwd, 0o755);
+  var put = function (file, content) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (content === null) fs.symlinkSync(secret, file);
+    else fs.writeFileSync(file, content);
+  };
+  put(path.join(cwd, "CLAUDE.md"), null);
+  put(path.join(cwd, "COPILOT.md"), "open notes");
+  [[cwd, "project"], [home, "home"]].forEach(function (row) {
+    var dot = path.join(row[0], ".claude");
+    put(path.join(dot, "skills", row[1] + "-skill", "SKILL.md"), "description: open\n");
+    put(path.join(dot, "skills", "hidden", "SKILL.md"), null);
+    put(path.join(dot, "workflows", "hidden.md"), null);
+    put(path.join(dot, "agents", row[1] + "-agent.md"), "open\n");
+    put(path.join(dot, "agents", "hidden.md"), null);
+  });
+  give(home, info);
+  return cwd;
+}
+
+test("the instructions of a query hold only what the account may read", { skip: SKIP }, async function () {
+  var info = account();
+  await inSandboxHome(info, async function (home) {
+    var cwd = peopleFiles(home, info);
+    var who = require("../lib/person-files").personFor(ACCOUNT);
+    var merged = await require("../lib/yoke/instructions").scanAndMergeAs(who, cwd, "codex");
+    assert.equal(merged, "--- Instructions from COPILOT.md ---\nopen notes");
+  });
+});
+
+test("the skill, workflow and agent lists hold only what the account may read", { skip: SKIP }, async function () {
+  var info = account();
+  await inSandboxHome(info, async function (home) {
+    var cwd = peopleFiles(home, info);
+    var who = require("../lib/person-files").personFor(ACCOUNT);
+    var found = await require("../lib/sdk-slash-enrichment").discoveryAs(who, cwd);
+    var names = function (list) { return list.map(function (e) { return e.name; }).sort(); };
+    assert.deepEqual(names(found.discoverSkillsWithMeta()), ["home-skill", "project-skill"]);
+    assert.deepEqual(names(found.discoverWorkflows()), []);
+    assert.deepEqual(names(await require("../lib/agents").readProjectAgentsAs(who, cwd)), ["home-agent", "project-agent"]);
+  });
+});
+
 var SKIP_CREATE = ACCOUNT && process.env.CLAGENTIC_CONSOLE_TEST_CREATE_ACCOUNTS === "1" ? false
   : "makes and removes accounts: needs CLAGENTIC_CONSOLE_TEST_CREATE_ACCOUNTS=1 and root";
 

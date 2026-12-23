@@ -50,6 +50,14 @@ var CODEX_STAND_IN = path.join(SANDBOX, "codex");
 fs.writeFileSync(CODEX_STAND_IN, "#!/bin/sh\necho 'codex-cli 0.162.1'\n", { mode: 0o755 });
 process.env.CLAGENTIC_CONSOLE_CODEX_PATH = CODEX_STAND_IN;
 
+// The reading process, and one that does not end while `hang` is set.
+var hang = false;
+var realExecFile = childProcess.execFile;
+childProcess.execFile = function (command, args, options, done) {
+  if (!hang || !args || args.indexOf("-e") === -1) return realExecFile.apply(this, arguments);
+  return realExecFile(process.execPath, ["-e", "setTimeout(function () {}, 30000)"], Object.assign({}, options, { uid: undefined, gid: undefined, timeout: 1500 }), done);
+};
+
 var harness = require("./access-harness");
 var browsers = require("./helpers/session-browser");
 
@@ -287,4 +295,27 @@ test("two people with different rights each get their own", { skip: !IS_ROOT && 
   }
   fs.unlinkSync(file);
   assert.deepEqual(seen, { one: true, two: false });
+});
+
+test("while a reading process hangs the console answers others, then goes on without what was not read", async function () {
+  var waiting = await server.connect("p", "one");
+  var other = await server.connect("p", "two");
+  var c = await newSession("one", "claude");
+  hang = true;
+  try {
+    var startsBefore = claudeStarts.length;
+    waiting.send({ type: "get_agents" });
+    c.send({ type: "message", text: "go" });
+    await harness.settle();
+    other.send({ type: "list_agents" });
+    await other.waitFor(function (m) { return m.type === "agents_list"; });
+    assert.equal(waiting.inbox.filter(function (m) { return m.type === "project_agents_list"; }).length, 0);
+    assert.equal(claudeStarts.length, startsBefore);
+    var list = await waiting.waitFor(function (m) { return m.type === "project_agents_list"; });
+    assert.deepEqual(list.agents, []);
+    var opts = await browsers.until(function () { return claudeStarts[startsBefore]; });
+    assert.equal(opts.systemPrompt, undefined);
+  } finally {
+    hang = false;
+  }
 });
