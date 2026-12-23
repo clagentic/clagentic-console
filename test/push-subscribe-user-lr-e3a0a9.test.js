@@ -59,6 +59,7 @@ function projectSubscribe(push, user, sub, replaceEndpoint) {
   req.url = "/p/p/api/push-subscribe";
   req.headers = {};
   req._clagenticUser = user;
+  req._clagenticAdmit = function () { return { user: user }; };
   var out = { status: null };
   var done = new Promise(function (resolve) {
     var res = {

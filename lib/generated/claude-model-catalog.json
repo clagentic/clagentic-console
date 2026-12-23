@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-07-31T16:37:55.539Z",
+  "generatedAt": "2026-12-23T19:00:25.642Z",
   "source": "deprecations-page",
   "models": [
     {
@@ -87,8 +87,26 @@
       "status": "active"
     },
     {
+      "id": "claude-fable-5-1",
+      "displayName": "claude-fable-5-1",
+      "createdAt": null,
+      "status": "active"
+    },
+    {
+      "id": "claude-fable-5-2",
+      "displayName": "claude-fable-5-2",
+      "createdAt": null,
+      "status": "active"
+    },
+    {
       "id": "claude-haiku-4-5-20251001",
       "displayName": "claude-haiku-4-5-20251001",
+      "createdAt": null,
+      "status": "active"
+    },
+    {
+      "id": "claude-haiku-5-5",
+      "displayName": "claude-haiku-5-5",
       "createdAt": null,
       "status": "active"
     },
@@ -114,7 +132,7 @@
       "id": "claude-opus-4-1-20250805",
       "displayName": "claude-opus-4-1-20250805",
       "createdAt": null,
-      "status": "deprecated"
+      "status": "retired"
     },
     {
       "id": "claude-opus-4-20250514",
@@ -126,7 +144,7 @@
       "id": "claude-opus-4-5-20251101",
       "displayName": "claude-opus-4-5-20251101",
       "createdAt": null,
-      "status": "active"
+      "status": "deprecated"
     },
     {
       "id": "claude-opus-4-6",
@@ -153,6 +171,18 @@
       "status": "active"
     },
     {
+      "id": "claude-opus-5-5",
+      "displayName": "claude-opus-5-5",
+      "createdAt": null,
+      "status": "active"
+    },
+    {
+      "id": "claude-opus-5-6",
+      "displayName": "claude-opus-5-6",
+      "createdAt": null,
+      "status": "active"
+    },
+    {
       "id": "claude-sonnet-4-20250514",
       "displayName": "claude-sonnet-4-20250514",
       "createdAt": null,
@@ -162,7 +192,7 @@
       "id": "claude-sonnet-4-5-20250929",
       "displayName": "claude-sonnet-4-5-20250929",
       "createdAt": null,
-      "status": "active"
+      "status": "retired"
     },
     {
       "id": "claude-sonnet-4-6",
@@ -173,6 +203,18 @@
     {
       "id": "claude-sonnet-5",
       "displayName": "claude-sonnet-5",
+      "createdAt": null,
+      "status": "active"
+    },
+    {
+      "id": "claude-sonnet-5-5",
+      "displayName": "claude-sonnet-5-5",
+      "createdAt": null,
+      "status": "active"
+    },
+    {
+      "id": "claude-sonnet-5-6",
+      "displayName": "claude-sonnet-5-6",
       "createdAt": null,
       "status": "active"
     }

@@ -223,8 +223,8 @@ async function rewind(session, uuid) {
 
 test.before(async function () {
   server = await harness.start({
-    users: [{ key: "owner", username: "owner", role: "admin" }],
-    projects: [{ slug: "alpha", ownerKey: "owner" }],
+    users: [{ key: "owner", username: "owner", role: "admin" }, { key: "member", username: "member" }],
+    projects: [{ slug: "alpha", ownerKey: "owner", allowedKeys: ["member"] }],
     serverOpts: envSettings,
     beforeServer: function () {
       var yoke = require("../lib/yoke");
@@ -403,17 +403,22 @@ test("a rewound session is one session on the new thread after a reload, with th
   assert.equal(conversationOf(matching[0].history).length, 4, "with the trimmed history");
 });
 
-// A fork at a message copies the thread through that message's turn, and the
-// history it shows is the same.
+// A fork at a message copies the thread through that message's turn, the
+// history it shows is the same, and the copy is seen by whom the session is.
 [
   { name: "the reply of the first turn", uuid: "a1", lastTurnId: "t1", shown: 4 },
   { name: "the second message", uuid: "u2", lastTurnId: "t2", shown: 8 },
+  { name: "a private session", uuid: "u2", lastTurnId: "t2", shown: 8, visibility: "private" },
   // A legacy entry without a turn id says nothing about where the turn ends.
   { name: "an entry after the target names no turn: refused, nothing forked", uuid: "u2", unnamedEntry: "a2", refused: /cannot be cut there/ },
 ].forEach(function (row, n) {
   test("a fork at a message is cut at that message's turn: " + row.name, async function () {
     var session = sessionWithTwoTurns("thread-fork-" + n);
     seedThread("thread-fork-" + n, ["t1", "t2"], "the source name");
+    if (row.visibility) {
+      session.sessionVisibility = row.visibility;
+      alpha.sm.saveSessionFile(session);
+    }
     if (row.unnamedEntry) {
       session.history.forEach(function (r) { if (r.uuid === row.unnamedEntry) delete r.turnId; });
       session.messageUUIDs.forEach(function (m) { if (m.uuid === row.unnamedEntry) delete m.turnId; });
@@ -440,6 +445,16 @@ test("a rewound session is one session on the new thread after a reload, with th
     assert.deepEqual(forks.map(cutOf), [{ threadId: "thread-fork-" + n, lastTurnId: row.lastTurnId }]);
     var forked = alpha.sm.sessions.get(done.sessionId);
     assert.equal(forked.history.length, row.shown, "the copied history ends where the thread was cut");
+    assert.equal(forked.sessionVisibility, row.visibility || "shared");
+    var againWs = await server.connect("alpha", "owner");
+    againWs.send({ type: "switch_session", id: forked.localId });
+    await againWs.waitFor(function (m) { return m.type === "session_switched" && m.id === forked.localId; });
+    againWs.ws.close();
+    var memberWs = await server.connect("alpha", "member");
+    var list = await memberWs.waitFor(function (m) { return m.type === "session_list"; });
+    var listed = list.sessions.some(function (s) { return s.id === forked.localId; });
+    assert.equal(listed, row.visibility !== "private", "what another member is shown");
+    memberWs.ws.close();
     assert.deepEqual(turnsOf(forked.cliSessionId), ["t1", "t2"].slice(0, row.lastTurnId === "t1" ? 1 : 2));
     assert.equal(threadStore.threads[forked.cliSessionId].name, "the source name", "the fork carries the source thread's name");
     assert.deepEqual(turnsOf("thread-fork-" + n), ["t1", "t2"], "the source thread is whole");

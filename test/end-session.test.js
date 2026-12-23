@@ -14,7 +14,13 @@ var { createOutboundLedger } = require("../lib/outbound-ledger");
 var { promptsFor } = require("../lib/prompt-registry");
 var { handleSessionCommand } = require("../lib/session-input-ipc");
 var { parseSessionArgs, exitCodeFor, SESSION_VERBS } = require("../lib/cli/session-subcommands");
+var { createScheduledInputService } = require("../lib/scheduled-input/service");
+var { createRateLimitResume } = require("../lib/scheduled-input/rate-limit-resume");
+var fakes = require("./scheduled-input-fakes");
 var liveness = require("../lib/session-liveness");
+var { attachPromptResponses } = require("../lib/project-prompt-responses");
+var { attachLoop } = require("../lib/project-loop");
+var sessionEnd = require("../lib/session-end");
 var testFeed = require("./helpers/test-feed");
 
 // The activity feed every end's notice is told to.
@@ -69,8 +75,9 @@ function makeWorld(sessions, opts) {
     getProject: function (slug) { return slug === "p" ? project : null; },
     outboundLedger: ledger,
     now: function () { return NOW; },
+    cancelResume: opts.cancelResume,
   });
-  return { input: input, sm: sm, sent: sent, broadcasts: broadcasts, ledger: ledger };
+  return { input: input, sm: sm, sent: sent, broadcasts: broadcasts, ledger: ledger, project: project };
 }
 
 function openPrompt(w, session, toolUseId) {
@@ -310,7 +317,7 @@ var { createSDKBridge } = require("../lib/sdk-bridge");
 
 // A real session store under a scratch home, and a bridge on it. A session of an
 // unregistered vendor lets startQuery stop at its first refusal, with no runtime.
-function storeWorld(home) {
+function storeWorld(home, adapters, extra) {
   ["../lib/config", "../lib/sessions", "../lib/utils"].forEach(function (m) {
     delete require.cache[require.resolve(m)];
   });
@@ -323,8 +330,8 @@ function storeWorld(home) {
     if (previous === undefined) delete process.env.CLAGENTIC_CONSOLE_HOME;
     else process.env.CLAGENTIC_CONSOLE_HOME = previous;
   }
-  var bridge = createSDKBridge({ cwd: home, slug: "p", sessionManager: sm, send: function () {}, adapter: { vendor: "claude" }, adapters: {} });
-  return Object.assign(makeWorld([], { sm: sm, sdk: bridge }), { store: sm, bridge: bridge });
+  var bridge = createSDKBridge({ cwd: home, slug: "p", sessionManager: sm, send: function () {}, adapter: (adapters && adapters.claude) || { vendor: "claude" }, adapters: adapters || {}, ...(extra && extra.bridge) });
+  return Object.assign(makeWorld([], { sm: sm, sdk: bridge, cancelResume: extra && extra.cancelResume }), { store: sm, bridge: bridge });
 }
 
 function storedSession(sm, cliSessionId) {
@@ -394,6 +401,470 @@ test("end record: send-input to an ended session resumes it and clears the recor
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
+});
+
+// ---- a session ended or deleted while a turn of it is being started ----
+
+// An adapter whose createQuery the row answers: each call is kept until the row
+// releases or fails it, and every query says what it was given and if it was
+// closed. With holdInit, the first start is also kept while the agent is made
+// ready, until init.release().
+function heldAdapter(holdInit) {
+  var starts = [];
+  var init = {};
+  var ready = new Promise(function (resolve) { init.release = resolve; });
+  return {
+    starts: starts,
+    held: init,
+    init: holdInit ? function () { return ready; } : undefined,
+    vendor: "claude",
+    createQuery: function () {
+      var start = { texts: [], closed: false };
+      var queued = [];
+      var waiting = null;
+      var done = false;
+      function next() {
+        if (queued.length) return Promise.resolve({ value: queued.shift(), done: false });
+        if (done) return Promise.resolve({ done: true });
+        return new Promise(function (resolve) { waiting = resolve; });
+      }
+      function wake() {
+        if (!waiting) return;
+        var resolve = waiting;
+        waiting = null;
+        next().then(resolve);
+      }
+      start.emit = function (event) { queued.push(event); wake(); };
+      start.finish = function () { done = true; wake(); };
+      var handle = {
+        _adapterState: { worker: (start.worker = { kill: function () { start.killed = true; } }), exitPromise: Promise.resolve() },
+        pushMessage: function (text) { start.texts.push(text); },
+        // A lingering query still says what it has to until the row finishes it.
+        close: function () { start.closed = true; if (!start.lingers) start.finish(); },
+        endInput: function () {},
+        [Symbol.asyncIterator]: function () { return { next: next }; },
+      };
+      starts.push(start);
+      return new Promise(function (resolve, reject) {
+        start.release = function () { resolve(handle); };
+        start.fail = function () { reject(new Error("no agent")); };
+      });
+    },
+  };
+}
+
+function settle() { return new Promise(function (resolve) { setTimeout(resolve, 50); }); }
+
+function sent(w, s, prompt) { return w.input.sendInput({ projectSlug: "p", sessionId: String(s.localId), prompt: prompt }); }
+function endIt(w, s) { return w.input.endSession({ projectSlug: "p", sessionId: String(s.localId) }); }
+function textsRun(adapter) {
+  return adapter.starts.filter(function (x) { return !x.closed; }).reduce(function (all, x) { return all.concat(x.texts); }, []);
+}
+
+// Each row begins with a first message whose start is being held.
+var heldRows = [
+  { name: "deleted: the query is closed, no turn runs and nothing is saved", run: async function (w, s, adapter, first) {
+    w.store.deleteSession(s.localId);
+    adapter.starts[0].release();
+    await first;
+    assert.equal(adapter.starts[0].closed, true);
+    assert.equal(adapter.starts[0].killed, true, "no worker is left");
+    assert.deepEqual(textsRun(adapter), []);
+    assert.equal(s.queryInstance || null, null);
+    assert.equal(s.isProcessing, false);
+    assert.equal(fs.existsSync(path.join(w.store.sessionsDir, "sess-held.jsonl")), false);
+  } },
+  { name: "ended: the turn does not run, the session is not running, history and end record stay", run: async function (w, s, adapter, first) {
+    await sent(w, s, "behind it");
+    assert.equal(endIt(w, s).result, "ended");
+    // A worker reused from an earlier turn is the session's while the start runs.
+    s.worker = adapter.starts[0].worker;
+    adapter.starts[0].release();
+    await first;
+    await settle();
+    assert.equal(adapter.starts.length, 1);
+    assert.equal(adapter.starts[0].closed, true);
+    assert.deepEqual(textsRun(adapter), []);
+    assert.equal(s.isProcessing, false);
+    assert.equal(s.queryInstance || null, null);
+    assert.equal(s.worker || null, null, "the session does not keep the worker");
+    assert.equal(metaOf(w.store, "sess-held").endedBy, "user");
+    assert.equal(s.history[0].text, "hello");
+  } },
+  ...["release", "fail"].map(function (how) {
+    return { name: "ended, then a message before the old start returns (" + how + "): it alone runs, once", run: async function (w, s, adapter, first) {
+      endIt(w, s);
+      await sent(w, s, "afterwards");
+      adapter.starts[0][how]();
+      await first;
+      await settle();
+      assert.equal(adapter.starts.length, 2);
+      adapter.starts[1].release();
+      await settle();
+      assert.deepEqual(textsRun(adapter), ["afterwards"]);
+      assert.equal(s.isProcessing, true);
+    } };
+  }),
+  { name: "ended again while the waiting message is being started: that one does not run either", run: async function (w, s, adapter, first) {
+    endIt(w, s);
+    await sent(w, s, "afterwards");
+    adapter.starts[0].release();
+    await first;
+    await settle();
+    endIt(w, s);
+    adapter.starts[1].release();
+    await settle();
+    assert.deepEqual(textsRun(adapter), []);
+    assert.equal(s.isProcessing, false);
+  } },
+  { name: "ended, a message waiting, then the session is torn down: nothing runs", run: async function (w, s, adapter, first) {
+    endIt(w, s);
+    await sent(w, s, "afterwards");
+    s.destroying = true;
+    adapter.starts[0].release();
+    await first;
+    await settle();
+    assert.equal(adapter.starts.length, 1);
+    assert.deepEqual(textsRun(adapter), []);
+    assert.equal(s.isProcessing, false);
+  } },
+  { name: "ended: whoever waits for the turn's end is told once", run: async function (w, s, adapter, first) {
+    var told = 0;
+    s.onQueryComplete = function () { told++; };
+    endIt(w, s);
+    adapter.starts[0].release();
+    await first;
+    await settle();
+    assert.equal(told, 1);
+  } },
+];
+
+// The same while the agent is still being made ready, before any query is asked for.
+var readyRows = [
+  { name: "deleted: no turn runs and nothing is saved", run: async function (w, s, adapter, first) {
+    w.store.deleteSession(s.localId);
+    adapter.held.release();
+    await settle();
+    if (adapter.starts[0]) adapter.starts[0].release();
+    await first;
+    assert.deepEqual(textsRun(adapter), []);
+    assert.equal(s.isProcessing, false);
+    assert.equal(fs.existsSync(path.join(w.store.sessionsDir, "sess-held.jsonl")), false);
+  } },
+  { name: "ended: the turn does not run", run: async function (w, s, adapter, first) {
+    endIt(w, s);
+    adapter.held.release();
+    await settle();
+    if (adapter.starts[0]) adapter.starts[0].release();
+    await first;
+    assert.deepEqual(textsRun(adapter), []);
+    assert.equal(s.isProcessing, false);
+    assert.equal(metaOf(w.store, "sess-held").endedBy, "user");
+  } },
+];
+
+readyRows.concat(heldRows).forEach(function (row) {
+  var early = readyRows.indexOf(row) !== -1;
+  test("a first message " + (early ? "with its agent being made ready, " : "being started, ") + row.name, async function () {
+    var home = fs.mkdtempSync(path.join(os.tmpdir(), "end-held-"));
+    var adapter = heldAdapter(early);
+    try {
+      var w = storeWorld(home, { claude: adapter });
+      var s = storedSession(w.store, "sess-held");
+      s.vendor = "claude";
+      s.agentName = null;
+      var first = sent(w, s, "held");
+      await settle();
+      assert.equal(adapter.starts.length, early ? 0 : 1);
+      await row.run(w, s, adapter, first);
+    } finally {
+      adapter.held.release();
+      adapter.starts.forEach(function (x) { if (x.release) x.release(); });
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+// ---- the automatic resume after a rate limit, and an ended session ----
+
+var HOUR = 3600000;
+
+// The real bridge, session input and scheduling service of one project, with a
+// stand-in agent; the service's clock is the row's.
+async function limitWorld(home) {
+  var clock = fakes.makeClock(Date.now() + 5000);
+  var adapter = heldAdapter();
+  var service;
+  var resume;
+  var w = storeWorld(home, { claude: adapter }, {
+    bridge: {
+      scheduleRateLimitResume: function (session, at) { return resume.schedule(session, at); },
+      hasRateLimitResume: function (session) { return resume.has(session); },
+      getAutoContinueSetting: function () { return true; },
+      cancelRateLimitResume: function (session, reason) { return resume.cancel(session, reason); },
+    },
+    cancelResume: function (slug, session, reason) { service.cancelResume(slug, session, reason); },
+  });
+  service = createScheduledInputService({
+    dir: path.join(home, "scheduled"),
+    getProject: function (slug) { return slug === "p" ? { cwd: home, sm: w.store } : null; },
+    sessionInput: w.input,
+    now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer,
+  });
+  service.attachProject("p");
+  resume = createRateLimitResume({ service: service, slug: "p", now: clock.now });
+  var s = storedSession(w.store, "sess-limit");
+  s.vendor = "claude";
+  s.agentName = null;
+
+  // A message, and its turn under way.
+  async function turn(prompt) {
+    var count = adapter.starts.length;
+    var delivered = sent(w, s, prompt);
+    await settle();
+    if (adapter.starts.length > count) adapter.starts[count].release();
+    await delivered;
+    await settle();
+    return adapter.starts[adapter.starts.length - 1];
+  }
+  async function notice(start) {
+    start.emit({ yokeType: "rate_limit", rateLimitInfo: { status: "rejected", resetsAt: Math.floor((clock.now() + HOUR) / 1000), rateLimitType: "five_hour" } });
+    await settle();
+  }
+  // Everything that is due in the next two hours, with any start it asks for.
+  async function twoHours() {
+    var count = adapter.starts.length;
+    await clock.advance(2 * HOUR);
+    await settle();
+    if (adapter.starts.length > count) adapter.starts[count].release();
+    await settle();
+  }
+  function list(state) { return service.list("p", { state: state }).inputs; }
+  return { home: home, w: w, s: s, adapter: adapter, service: service, clock: clock, turn: turn, notice: notice, twoHours: twoHours, list: list, stop: function () { service.stop(); } };
+}
+
+function assertStaysEnded(t) {
+  assert.deepEqual(textsRun(t.adapter).filter(function (x) { return x === "continue"; }), []);
+  assert.equal(t.s.endedBy, "user", "the end record stays");
+}
+
+function cancelledLines(s) {
+  return s.history.filter(function (m) { return /automatic resume after rate limit was cancelled/.test(m.text || ""); }).length;
+}
+
+// A loop that is running, stopped without the fallback that finishes it later.
+function stopLoopOf(t, currentSession) {
+  var loop = attachLoop({ cwd: t.home, slug: "p", sm: t.w.store, sdk: t.w.bridge, send: function () {}, sendTo: function () {},
+    sendToSession: function () {}, pushModule: null, notificationsModule: null,
+    getHubSchedules: function () { return []; }, getAllProjectSessions: function () { return []; },
+    getStatus: function () {}, getLinuxUserForSession: function () { return null; },
+    onProcessingChanged: function () {}, hydrateImageRefs: function () {} });
+  loop.stopTimer();
+  Object.assign(loop.loopState, { active: true, loopId: "loop-a", startedAt: 1, currentSessionId: currentSession.localId });
+  var real = global.setTimeout;
+  global.setTimeout = function (fn, delay) { return delay === 5000 ? 0 : real.apply(null, arguments); };
+  try { loop.stopLoop(); } finally { global.setTimeout = real; }
+}
+
+var limitRows = [
+  ...[
+    { name: "the Stop button", stop: function (t) { t.w.bridge.stopTurn(t.s, true); } },
+    { name: "Stop all", stop: function (t) { t.w.bridge.stopAllTasks(t.s); } },
+    { name: "the stop of its loop", stop: function (t) { stopLoopOf(t, t.s); } },
+  ].map(function (how) {
+    return { name: how.name + " after a notice of the limit: the resume leaves the list, the session says so once and nothing is sent", run: async function (t) {
+      var start = await t.turn("work");
+      await t.notice(start);
+      how.stop(t);
+      await settle();
+      assert.equal(t.list("armed").length, 0);
+      assert.equal(t.list("ended")[0].endReason, "the turn was stopped");
+      assert.equal(cancelledLines(t.s), 1);
+      await t.twoHours();
+      assert.equal(textsRun(t.adapter).indexOf("continue"), -1);
+    } };
+  }),
+  { name: "stopped after a second notice, and another after the Stop: none is armed again", run: async function (t) {
+    var start = await t.turn("work");
+    start.lingers = true;
+    await t.notice(start);
+    await t.notice(start);
+    t.w.bridge.stopTurn(t.s, true);
+    await t.notice(start);
+    start.finish();
+    await settle();
+    assert.equal(t.list("armed").length, 0);
+  } },
+  { name: "stopped, and a message sent afterwards: its turn starts and resumes by itself after a limit", run: async function (t) {
+    var start = await t.turn("work");
+    await t.notice(start);
+    t.w.bridge.stopTurn(t.s, true);
+    await settle();
+    start = await t.turn("on we go");
+    assert.ok(textsRun(t.adapter).indexOf("on we go") !== -1 || start.texts.indexOf("on we go") !== -1);
+    await t.notice(start);
+    start.finish();
+    await settle();
+    assert.equal(t.list("armed").length, 1);
+    await t.twoHours();
+    assert.ok(textsRun(t.adapter).indexOf("continue") !== -1);
+  } },
+  { name: "the stop of a loop removes the resume of an earlier iteration too", run: async function (t) {
+    var start = await t.turn("work");
+    await t.notice(start);
+    start.finish();
+    await settle();
+    t.s.loop = { loopId: "loop-a", startedAt: 1 };
+    stopLoopOf(t, t.w.store.createSessionRaw({}));
+    assert.equal(t.list("armed").length, 0);
+    await t.twoHours();
+    assert.equal(textsRun(t.adapter).indexOf("continue"), -1);
+  } },
+  { name: "the stop of one background task leaves the resume", run: async function (t) {
+    var start = await t.turn("work");
+    await t.notice(start);
+    await t.w.bridge.stopTask("task-1", t.s);
+    assert.equal(t.list("armed").length, 1);
+  } },
+  { name: "a resume found armed for an ended session when it is due is ended, not sent", run: async function (t) {
+    t.service.armResume("p", t.s, { at: t.clock.now() + HOUR, text: "continue", note: "n" });
+    sessionEnd.recordEnd(t.w.store, t.s, "user");
+    await t.twoHours();
+    assert.equal(t.adapter.starts.length, 0);
+    assert.equal(t.list("armed").length, 0);
+    assert.equal(t.list("ended")[0].endReason, "the session was ended");
+  } },
+  { name: "ending a session that is only in the store removes its resume", run: async function (t) {
+    fs.writeFileSync(path.join(t.w.store.sessionsDir, "sess-stored.jsonl"), JSON.stringify({ type: "meta", cliSessionId: "sess-stored" }) + "\n");
+    t.service.armResume("p", { cliSessionId: "sess-stored" }, { at: t.clock.now() + HOUR, text: "continue", note: "n" });
+    assert.equal((await t.w.input.endSession({ projectSlug: "p", sessionId: "sess-stored" })).result, "already-ended");
+    assert.equal(t.list("armed").length, 0);
+  } },
+  ...[true, false].map(function (running) {
+    return { name: "ended " + (running ? "while its turn runs" : "without a runtime") + ": the resume leaves the list with a reason and nothing is sent", run: async function (t) {
+      var start = await t.turn("work");
+      await t.notice(start);
+      if (!running) { start.finish(); await settle(); }
+      assert.equal(t.list("armed").length, 1);
+      assert.equal(endIt(t.w, t.s).result, running ? "ended" : "already-ended");
+      await settle();
+      assert.equal(t.list("armed").length, 0);
+      assert.match(t.list("ended")[0].endReason, /session was ended/);
+      await t.twoHours();
+      assertStaysEnded(t);
+    } };
+  }),
+  { name: "ended while a turn has hit its limit: no resume is armed and whoever waits for the turn's end is told", run: async function (t) {
+    var told = 0;
+    var start = await t.turn("work");
+    t.s.onQueryComplete = function () { told++; };
+    await t.notice(start);
+    await t.notice(start);
+    endIt(t.w, t.s);
+    await settle();
+    assert.equal(t.list("armed").length, 0);
+    assert.equal(told, 1);
+    await t.twoHours();
+    assertStaysEnded(t);
+  } },
+  { name: "ended with one notice of the limit: whoever waits for the turn's end is told", run: async function (t) {
+    var told = 0;
+    var start = await t.turn("work");
+    t.s.onQueryComplete = function () { told++; };
+    await t.notice(start);
+    endIt(t.w, t.s);
+    await settle();
+    assert.equal(told, 1);
+  } },
+  { name: "a notice of the limit that comes after the end arms nothing", run: async function (t) {
+    var start = await t.turn("work");
+    start.lingers = true;
+    endIt(t.w, t.s);
+    await t.notice(start);
+    start.finish();
+    await settle();
+    assert.equal(t.list("armed").length, 0);
+    await t.twoHours();
+    assertStaysEnded(t);
+  } },
+  { name: "a text a person scheduled stays and is sent", run: async function (t) {
+    var start = await t.turn("work");
+    await t.notice(start);
+    start.finish();
+    await settle();
+    t.service.create("p", { target: { sessionId: "sess-limit", sessionIdKind: "vendor" }, session: t.s, kind: "once", text: "mine", createdBy: "browser", at: t.clock.now() + HOUR });
+    endIt(t.w, t.s);
+    assert.deepEqual(t.list("armed").map(function (r) { return r.preview; }), ["mine"]);
+    await t.twoHours();
+    assert.ok(textsRun(t.adapter).some(function (x) { return x === "mine"; }));
+    assert.equal(textsRun(t.adapter).indexOf("continue"), -1);
+  } },
+  { name: "a message sent after the end that hits a limit resumes by itself", run: async function (t) {
+    var start = await t.turn("work");
+    endIt(t.w, t.s);
+    await settle();
+    start = await t.turn("back to work");
+    await t.notice(start);
+    start.finish();
+    await settle();
+    assert.equal(t.list("armed").length, 1);
+    await t.twoHours();
+    assert.ok(textsRun(t.adapter).indexOf("continue") !== -1);
+  } },
+];
+
+limitRows.forEach(function (row) {
+  test("an ended session and the automatic resume, " + row.name, async function () {
+    var home = fs.mkdtempSync(path.join(os.tmpdir(), "end-limit-"));
+    var t;
+    try {
+      t = await limitWorld(home);
+      await row.run(t);
+    } finally {
+      if (t) {
+        t.stop();
+        t.adapter.starts.forEach(function (x) { x.release(); x.finish(); });
+      }
+      await settle();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+// ---- a plan approved with a cleared context ----
+
+[
+  { name: "ended", close: function (w, s) { endIt(w, s); }, opened: 0 },
+  { name: "deleted", close: function (w, s) { w.store.deleteSession(s.localId); }, opened: 0 },
+  { name: "left as it is", close: function () {}, opened: 1 },
+].forEach(function (row) {
+  test("a plan approved with a cleared context, its session " + row.name + " before the new one is opened", async function () {
+    var home = fs.mkdtempSync(path.join(os.tmpdir(), "end-plan-"));
+    try {
+      var w = storeWorld(home);
+      var s = storedSession(w.store, "sess-plan");
+      var release;
+      s.streamPromise = new Promise(function (resolve) { release = resolve; });
+      var started = [];
+      var told = [];
+      var ws = {};
+      var responses = attachPromptResponses({
+        sm: w.store, sdk: { startQuery: function (x) { started.push(x); } },
+        send: function () {}, sendTo: function (to, m) { told.push(m); }, sendToSession: function () {},
+        getSessionForWs: function () { return s; }, ensureProjectAccessForSession: function () { return null; },
+      });
+      var prompt = promptsFor(w.store).open(s, "plan", { toolName: "ExitPlanMode", toolInput: { plan: "p" } }, { toolUseId: "tu-plan" });
+      responses.handlePromptMessage(ws, { type: "prompt_response", kind: "plan", requestId: prompt.requestId, decision: "allow_clear_context", planContent: "step one" });
+      row.close(w, s);
+      release();
+      await settle();
+      assert.equal(started.length, row.opened);
+      var why = told.filter(function (m) { return m.type === "error" && /plan was not started/.test(m.text); });
+      assert.equal(why.length, row.opened ? 0 : 1);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
 });
 
 test("the IPC handler passes the end_session fields through", function () {

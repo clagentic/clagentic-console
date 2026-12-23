@@ -168,19 +168,11 @@ A file-drop trigger cannot name a mode; it takes the server setting. The setting
 
 ### Session settings file
 
-`--settings <path>` names a settings file passed to the agent runtime as an additional settings source for that session. It is additive: it adds to the user, project and local settings, and cannot remove a rule they set. The console does not read or interpret the file, except that when a loop's `disableAllHooks` is also in force the two are merged into one settings object (the loop's keys win) so both take effect.
+`--settings <path>` names a settings file passed to the agent runtime as an additional settings source for that session. It is additive: it adds to the user, project and local settings, and cannot remove a rule they set. A settings file can set the permission mode, permission rules and hooks for that session. The console does not read or interpret the file, except that when a loop's `disableAllHooks` is also in force the two are merged into one settings object (the loop's keys win) so both take effect.
 
 The path must be absolute once resolved, exist, be a regular file and be readable by the console daemon; otherwise the call is `refused` with a reason naming the path and no session is created. An agent without the capability (for example Codex) is refused the same way. A session running as another OS user is not checked as that user: its runtime fails the turn if it cannot read the file.
 
 The path is saved with the session and passed on every turn, including a resume and a turn after a daemon restart. If the file has since gone missing or become unreadable, the turn fails with an error naming the path; it never runs without the file. A trigger cannot name a settings file.
-
-#### In the web UI
-
-The sidebar's New Session actions carry an optional "Settings file path" field, the UI twin of `--settings`. It is empty by default, is never remembered or pre-filled (a send clears it), and applies to the next session started from the New Session button, the preferred-agent quick start or the agent picker. Leave it empty and the session is started exactly as before. A relative path is refused, because the browser has no calling directory.
-
-The path goes through the same check and the same agent-capability check as `--settings`. A path that fails either is answered to the requesting browser with a message naming the path and the reason, and no session is created. The saved session is the same as one opened with `--settings` and the same file, and the path is passed on every turn, including a resume and a turn after a daemon restart.
-
-A settings file can set the permission mode, permission rules and hooks for that session. In multi-user mode any user who can start a session can name one: the console does not check the user's role for this field.
 
 ## send-input
 
@@ -286,6 +278,7 @@ The call needs no grant: it has the same trust as every other verb, the OS user 
 2. Settles every pending prompt of the session, its own and its background agents', as cancelled with reason `ended` and the source above.
 3. Aborts the running turn.
 4. Closes the session's query, as the idle reaper does.
+5. Removes the session's automatic continue after a rate limit, if one is armed; the schedule list shows it as ended. What a person scheduled for the session stays and is sent.
 
 The call is recorded in the outbound ledger as `end_session`.
 
@@ -307,7 +300,7 @@ The call is recorded in the outbound ledger as `end_session`.
 | `result` | Meaning | Exit code |
 |---|---|---|
 | `ended` | The session was live and was stood down. `agents` lists the background agents named. | 0 |
-| `already-ended` | The session has no runtime (reaped, or only in the store). Nothing changed, and it is not resumed to be ended. | 0 |
+| `already-ended` | The session has no runtime (reaped, or only in the store). It is not resumed to be ended; only an armed automatic continue after a rate limit is removed. | 0 |
 | `ambiguous` | An address matched several sessions; `candidates` lists them. Nothing was ended. | 3 |
 | `not-found` | No such session. Nothing changed. | 4 for `--to`, 1 for `--session` |
 
@@ -724,7 +717,7 @@ The `result` field of the JSON, and the process exit code:
 | `resumed-and-delivered` | A reaped session was resumed and took the input. | 0 |
 | `listed` | `list-sessions` answered. | 0 |
 | `ended` | `end-session` stood a live session down. | 0 |
-| `already-ended` | `end-session` found the session without a runtime; nothing changed. | 0 |
+| `already-ended` | `end-session` found the session without a runtime; only an armed automatic continue after a rate limit is removed. | 0 |
 | `answered` | `answer-prompt` resolved the prompt. | 0 |
 | `already-settled` | `answer-prompt` found the request already settled; nothing changed. | 1 |
 | `invalid` | `answer-prompt`: the prompt's kind does not accept the decision; the prompt stays pending. | 1 |

@@ -300,6 +300,7 @@ async function createServer(opts) {
     httpRespond: function (requestId, decision) {
       var req = new EventEmitter();
       req.method = "POST";
+      req._clagenticAdmit = function () { return { user: null }; };
       return new Promise(function (resolve) {
         var res = {
           statusCode: 0,

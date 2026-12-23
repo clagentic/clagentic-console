@@ -392,20 +392,11 @@ jobs:
         run: npm ci
 
       - name: Generate Claude model catalog (lr-f22787)
-        # Release-time only, never at install/runtime. ANTHROPIC_API_KEY is
-        # a repo secret scoped to this workflow step alone — it is never
-        # written to a file, never exported beyond this step's env, and is
-        # not used for any LLM call (workspace CLAUDE.md rule 17 governs the
-        # `claude` CLI invocation path for inference; GET /v1/models is a
-        # metadata lookup, not an LLM call). If the secret is absent or the
-        # call fails, generate-model-catalog.js exits 0 and leaves the
-        # previously committed lib/generated/claude-model-catalog.json
-        # untouched — this step is intentionally never allowed to fail the
-        # release (see the script's own header comment for the full
-        # missing-secret / fetch-failure design).
+        # Release-time only, never at install/runtime. Reads the vendor's
+        # public model page, which needs no key. If the page cannot be read,
+        # the script warns on the run, exits 0 and leaves the committed
+        # lib/generated/claude-model-catalog.json as it is.
         run: node scripts/generate-model-catalog.js
-        env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 
       - name: Commit regenerated model catalog
         run: |

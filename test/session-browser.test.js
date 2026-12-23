@@ -347,7 +347,8 @@ test("a credential is refused when its session is gone, its person may not open 
   var ctx = contextOf(H, "priv");
   var session = openSession(H, "priv", "bob", "codex");
   var own = (await codexTurn(H, "priv", session)).credential;
-  var carols = (await codexTurn(H, "priv", openSession(H, "priv", "carol", "codex"))).credential;
+  // No turn starts for a person without access, so this one is given directly.
+  var carols = require("../lib/mcp-bridge-credential").credentialFor("priv", openSession(H, "priv", "carol", "codex"));
   var gone = openSession(H, "priv", "alice", "codex");
   var goneCredential = (await codexTurn(H, "priv", gone)).credential;
   ctx.sm.deleteSessionQuiet(gone.localId);

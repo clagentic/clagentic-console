@@ -96,6 +96,13 @@ test("labels are plain, and the automatic resume is named only for the auto-cont
   assert.equal(t.countdownText({ kind: "once", createdBy: "browser", nextAt: NOW - 1 }, NOW), "Sending...");
 });
 
+test("a text held back says so, with its reason, instead of a time", async function () {
+  var t = await timeModule();
+  var held = { kind: "once", createdBy: "browser", nextAt: NOW - 1, notSent: "no access when it was due" };
+  assert.equal(t.countdownText(held, NOW), "Not sent: no access when it was due");
+  assert.deepEqual(t.fireTimeParts(held, NOW), { text: "Not sent", title: "Not sent: no access when it was due", label: "Not sent: no access when it was due" });
+});
+
 // --- the panel and the bubbles, over the fake DOM ---
 
 async function boot() {

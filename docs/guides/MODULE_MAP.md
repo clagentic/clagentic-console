@@ -59,6 +59,8 @@ Wires all modules, sets up session manager and SDK bridge, dispatches messages.
 | `upload-folders.js` | Uploaded files: one private (0700) temp folder per upload, a 0600 file, handed to the account that runs the session in os-users mode; removed with the project, each account's folders by a process of that account (`removeFolders` in `os-users.js`) |
 | `project-image.js` | `hydrateImageRefs`, `saveImageFile`, image directory setup |
 | `project-file-watch.js` | File and directory fs.watch wrappers; watches belong to one connection and read as that connection's user |
+| `rights.js` | Whether a person may still have what is open or running in their name (yes, no, unknown), the question asked at a turn, loop and terminal start, and the look over every project after a change of rights |
+| `project-rights.js` | What one project ends when that look answers no: connections, sessions, `!` commands, terminals, loops |
 | `project-access.js` | The mode-aware principal resolver: "no user" is the implicit owner in single-user mode and a stranger in multi-user mode; project access (fails closed), admin check, the per-user project-list filter, and the session-read rule |
 | `project-message-gate.js` | The per-message access gate at the entry of `handleMessage`: authorizes the current project and any `targetSlug`, strips the slug before handlers run |
 | `project-file-scope.js` | File policy shared by the WS file handlers, `GET /api/file` and the watchers: fileBrowser permission, OS-identity requirement, one path resolver, reads and listings as the caller |
@@ -202,6 +204,7 @@ Bootstraps UI, initializes store, wires remaining Tier 3 modules. All business l
 | `sidebar.js` | Sidebar coordinator: init, open/close, page title, panel switching, collapse/expand, resize handle, dust particles |
 | `sidebar-sessions.js` | Session list rendering, search/filter, loop groups, inline rename, context menus, presence avatars, countdown timers, CLI session picker, unread badges |
 | `sidebar-projects.js` | Project icon strip, project badges; hands the project access popover to the project menus |
+| `rights-questions.js` | The questions asked before a change takes something away from somebody (user list, permissions, Linux account, project owner, visibility and allowed users), and `askBeforeTaking` |
 | `sidebar-project-access.js` | Project access popover (visibility and allowed users) and the `canManageProjectAccess` gate; imports neither `sidebar-projects.js` nor `sidebar.js`, and `sidebar-mobile.js` imports it directly |
 | `sidebar-projects-menus.js` | Project, icon and folder context menus, emoji picker, project and folder rename; reads the project list and folder meta through one access object that `sidebar-projects.js` configures |
 | `sidebar-worktree-modal.js` | Add Worktree dialog and its `create_worktree_result` reader; receives `switchProject` through one configure call from `sidebar-projects.js` |

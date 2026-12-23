@@ -722,6 +722,7 @@ function postJson(handleHTTP, urlPath, body, user) {
   var req = new EventEmitter();
   req.method = "POST";
   req._clagenticUser = user || null;
+  req._clagenticAdmit = function () { return { user: user || null }; };
   var res = {
     status: null, body: null,
     writeHead: function (code) { this.status = code; },
