@@ -66,6 +66,14 @@ var store = null;
 var registry = null;
 var sent = [];
 var socket = null;
+// The page's socket, as the panel reads and writes it.
+var link = {
+  readyState: 1,
+  send: function (frame) {
+    sent.push(JSON.parse(frame));
+    if (socket) socket.ws.send(frame);
+  },
+};
 var discard = true;
 var asked = 0;
 
@@ -131,6 +139,26 @@ function readAnswer(content) {
 }
 
 function editor() { return q(".instr-editor"); }
+
+var DENIED = "Project not found or access denied";
+var NOT_PERMITTED = "Project settings access is not permitted";
+
+// The error the server sends for a message it refuses.
+function refuse(type, slug, error, rid) {
+  route({ type: "error", text: error, refused: { type: type, slug: slug, rid: rid } });
+}
+
+// How often the page has said `words`.
+function told(words) { return doc.body.textContent.split(words).length - 1; }
+
+function saveInstructions() {
+  type(editor(), "new rules");
+  q(".instr-review").click();
+  q(".instr-save").click();
+  return last("instructions_write").rid;
+}
+
+function showAgain() { q('#project-settings .settings-nav-item[data-section="environment"]').click(); }
 
 // Beta's environment with one variable, the page on alpha.
 function betaEnv() {
@@ -212,20 +240,94 @@ var ROWS = [
     betaEnv();
     typeValue("typed");
     open("delta", "environment");
-    route({ type: "error", text: "Project settings access is not permitted" });
+    refuse("set_project_env", "beta", NOT_PERMITTED);
     assert.equal(text("ps-env-save-status"), "");
-    assert.ok(doc.body.textContent.indexOf("Variables of Beta not saved: Project settings access is not permitted") !== -1);
+    assert.ok(told("Variables of Beta not saved: " + NOT_PERMITTED));
   } },
   { name: "a refused request is said in the section that asked", run: function () {
     on("alpha", "beta", "environment");
-    route({ type: "error", text: "Project not found or access denied" });
-    assert.equal(text("ps-env-save-status"), "Error: Project not found or access denied");
+    refuse("get_project_env", "beta", DENIED);
+    assert.equal(text("ps-env-save-status"), "Error: " + DENIED);
     open("beta", "lite");
-    route({ type: "error", text: "Project settings access is not permitted" });
-    assert.equal(text("ps-lite-error"), "Project settings access is not permitted");
+    refuse("get_lite_project_status", "beta", DENIED);
+    assert.equal(text("ps-lite-error"), DENIED);
     open("gamma", "instructions");
-    route({ type: "error", text: "Project not found or access denied" });
-    assert.equal(q(".instr-status").textContent, "Project not found or access denied");
+    refuse("instructions_list", "gamma", DENIED, last("instructions_list").rid);
+    assert.equal(q(".instr-status").textContent, DENIED);
+  } },
+  { name: "a refused request that answers late is not said under the next project", run: function () {
+    on("alpha", "beta", "environment");
+    open("gamma", "environment");
+    refuse("get_project_env", "beta", DENIED);
+    assert.equal(text("ps-env-save-status"), "");
+    open("gamma", "lite");
+    refuse("get_lite_project_status", "beta", DENIED);
+    assert.equal(text("ps-lite-error"), "");
+  } },
+  { name: "a refused instructions save that answers late leaves the next project's request alone", run: function () {
+    betaFile();
+    var rid = saveInstructions();
+    open("gamma", "instructions");
+    refuse("instructions_write", "beta", DENIED, rid);
+    assert.equal(q(".instr-status").textContent, "Loading...");
+    listed();
+    readAnswer("gamma rules");
+    assert.equal(editor().value, "gamma rules");
+    assert.ok(told("Instructions of Beta not saved: " + DENIED));
+  } },
+  { name: "of two saves under way, the refused one is told for its own project", run: function () {
+    on("alpha", "nu", "environment");
+    envAnswer("nu", "N=1");
+    typeValue("2");
+    open("xi", "environment");
+    envAnswer("xi", "X=3");
+    typeValue("4");
+    showAgain();
+    refuse("set_project_env", "nu", NOT_PERMITTED);
+    route({ type: "set_project_env_result", ok: true, slug: "xi" });
+    assert.equal(text("ps-env-save-status"), "Saved");
+    assert.ok(told("Variables of Nu not saved: " + NOT_PERMITTED));
+    assert.equal(told("Variables of Xi"), 0);
+  } },
+  { name: "a lost connection tells each unanswered save once, with the name of its project", run: function () {
+    on("alpha", "eta", "instructions");
+    listed();
+    readAnswer("eta rules");
+    saveInstructions();
+    on("alpha", "theta", "instructions");
+    listed();
+    readAnswer("theta rules");
+    saveInstructions();
+    open("iota", "environment");
+    envAnswer("iota", "I=1");
+    typeValue("2");
+    open("kappa", "environment");
+    envAnswer("kappa", "K=1");
+    typeValue("2");
+    showAgain();
+    var words = ["Instructions of Eta may not", "Instructions of Theta may not", "Variables of Iota may not", "Variables of Kappa may not"];
+    var before = words.map(told);
+    settings.projectSettingsConnectionLost();
+    settings.projectSettingsConnectionLost();
+    assert.deepEqual(words.map(function (w, i) { return told(w) - before[i]; }), [1, 1, 1, 1]);
+    assert.equal(text("ps-env-save-status"), "");
+    open("lambda", "environment");
+    refuse("set_project_env", "lambda", DENIED);
+    assert.equal(text("ps-env-save-status"), "Error: " + DENIED);
+    assert.equal(told("Variables of Iota not saved"), 0);
+  } },
+  { name: "between two connections nothing is sent, and the page says so", run: function () {
+    on("alpha", "beta", "environment");
+    envAnswer("beta", "A=1");
+    link.readyState = 0;
+    var before = told("Not connected");
+    typeValue("typed");
+    settings.closeProjectSettings();
+    open("mu", "environment");
+    open("mu", "lite");
+    assert.deepEqual(sent.map(function (m) { return m.type; }), ["get_project_env"]);
+    assert.ok(told("Not connected. The variables of Beta were not saved."));
+    assert.equal(told("Not connected") - before, 3);
   } },
   { name: "Instructions are listed, read and saved for the project the panel names", run: function () {
     betaFile();
@@ -309,7 +411,11 @@ var envStore = Object.create(null);
 
 test.before(async function () {
   SERVER = await harness.start({
-    users: [{ key: "root", username: "root", role: "admin" }, { key: "member", username: "member", permissions: { projectSettings: true } }],
+    users: [
+      { key: "root", username: "root", role: "admin" },
+      { key: "member", username: "member", permissions: { projectSettings: true } },
+      { key: "plain", username: "plain" },
+    ],
     projects: [
       { slug: "alpha", visibility: "public" },
       { slug: "beta", visibility: "public" },
@@ -328,13 +434,7 @@ test.before(async function () {
   (await load("filebrowser.js")).initFileBrowser({ fileViewerEl: doc.getElementById("file-viewer"), connected: false });
   settings.initProjectSettings({
     multiUser: false, connected: true, currentModels: [], savedDefaults: {},
-    ws: {
-      readyState: 1,
-      send: function (frame) {
-        sent.push(JSON.parse(frame));
-        if (socket) socket.ws.send(frame);
-      },
-    },
+    ws: link,
   });
   settings.initLiteButtons();
 });
@@ -345,6 +445,7 @@ test.after(async function () {
 
 async function reset() {
   discard = true;
+  link.readyState = 1;
   settings.closeProjectSettings();
   on("alpha", "zero", "profile");
   settings.closeProjectSettings();
@@ -405,6 +506,27 @@ test("over a real server, a person without the right to another project is told 
     await until(function () { return text("ps-env-save-status") !== ""; }, "the refusal");
     assert.equal(text("ps-env-save-status"), "Error: Project not found or access denied");
     assert.deepEqual(envValues(), []);
+  } finally {
+    await disconnect();
+  }
+});
+
+test("over a real server, a refusal names the message it refuses", async function () {
+  await connect("plain");
+  try {
+    var errors = [];
+    socket.ws.on("message", function (raw) {
+      var msg = JSON.parse(raw.toString());
+      if (msg.type === "error") errors.push(msg);
+    });
+    on("alpha", "beta", "environment");
+    await until(function () { return errors.length === 1; }, "the settings gate");
+    assert.deepEqual(errors[0], { type: "error", text: NOT_PERMITTED, refused: { type: "get_project_env", slug: "beta" } });
+    assert.equal(text("ps-env-save-status"), "Error: " + NOT_PERMITTED);
+    open("gamma", "instructions");
+    await until(function () { return errors.length === 2; }, "the message gate");
+    assert.deepEqual(errors[1], { type: "error", text: DENIED, refused: { type: "instructions_list", slug: "gamma", rid: last("instructions_list").rid } });
+    assert.equal(q(".instr-status").textContent, DENIED);
   } finally {
     await disconnect();
   }
