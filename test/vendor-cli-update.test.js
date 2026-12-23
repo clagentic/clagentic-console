@@ -22,6 +22,11 @@ function tmp(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+// Every fake, in the order made, with what the in-process version reads returned
+// for it and how its `update` child ended.
+var fakes = [];
+var fakesByBin = new Map();
+
 // The fake lives in a directory whose name holds shell metacharacters: the
 // update only runs when the path reaches the OS without a shell.
 function makeFake(opts) {
@@ -43,7 +48,57 @@ function makeFake(opts) {
   ].join("\n"), { mode: 0o755 });
   fs.writeFileSync(path.join(dir, "version"), (opts.version || "2.0.0") + " (Claude Code)\n");
   fs.writeFileSync(path.join(dir, "next-version"), (opts.next || "2.0.1") + " (Claude Code)\n");
-  return { dir: dir, bin: bin };
+  var fake = { dir: dir, bin: bin, reads: [], update: null };
+  fakes.push(fake);
+  fakesByBin.set(bin, fake);
+  return fake;
+}
+
+function fileState(file) {
+  try {
+    var st = fs.statSync(file);
+    return JSON.stringify({ size: st.size, mtimeMs: st.mtimeMs, ino: st.ino, hex: fs.readFileSync(file).toString("hex") });
+  } catch (e) {
+    return "unreadable: " + e.message;
+  }
+}
+
+function describeFake(fake) {
+  var lines = fake.reads.map(function (r, i) {
+    return "read " + (i + 1) + ": length " + r.text.length + ", json " + JSON.stringify(r.text) +
+      ", hex " + Buffer.from(r.text, "utf8").toString("hex") + (r.failed ? " (failure given by the row)" : "");
+  });
+  ["version", "next-version", "argv.log"].forEach(function (name) {
+    lines.push(name + ": " + fileState(path.join(fake.dir, name)));
+  });
+  var u = fake.update;
+  lines.push("update child: " + (u ? JSON.stringify({
+    error: u.error && { message: u.error.message, code: u.error.code, signal: u.error.signal, killed: u.error.killed },
+    stdout: u.stdout,
+    stderr: u.stderr,
+  }) : "no end seen"));
+  return lines.join("\n");
+}
+
+// Wraps a test body that reads a version after the fake's `update`: when the
+// body fails, the failure also shows, per fake it made (newest first), the text
+// each version read returned, its length, what the files hold then, and what
+// the version file holds one second later.
+function showingReads(body) {
+  return async function () {
+    var from = fakes.length;
+    try {
+      await body();
+    } catch (e) {
+      var made = fakes.slice(from).reverse();
+      var shown = made.map(describeFake);
+      await sleep(1000);
+      var report = made.map(function (fake, i) {
+        return "stand-in " + (made.length - i) + "\n" + shown[i] + "\nversion 1 s later: " + fileState(path.join(fake.dir, "version"));
+      });
+      throw new Error([e.message].concat(report).join("\n"), { cause: e });
+    }
+  };
 }
 
 function updateCalls(fake) {
@@ -59,10 +114,17 @@ function updateCalls(fake) {
 function stubVersionReads(failReads) {
   var reads = 0;
   return function (command, args, options, cb) {
-    if (args[0] !== "--version") return childProcess.execFile(command, args, options, cb);
+    var fake = fakesByBin.get(command);
+    if (args[0] !== "--version") {
+      return childProcess.execFile(command, args, options, function (err, stdout, stderr) {
+        if (fake) fake.update = { error: err, stdout: stdout, stderr: stderr };
+        cb(err, stdout, stderr);
+      });
+    }
     var failure = failReads && failReads[++reads];
-    if (failure) cb(failure, "", "");
-    else cb(null, fs.readFileSync(path.join(path.dirname(command), "version"), "utf8"), "");
+    var text = failure ? "" : fs.readFileSync(path.join(path.dirname(command), "version"), "utf8");
+    if (fake) fake.reads.push({ text: text, failed: !!failure });
+    cb(failure || null, text, "");
     return null;
   };
 }
@@ -153,7 +215,7 @@ test("an unreadable settings file is reported as a problem, not taken for off", 
   assert.strictEqual(d.problems.length, 1);
 });
 
-test("AC1/AC5/AC7: concurrent triggers run `update` once, without a shell, and record old and new version", async function () {
+test("AC1/AC5/AC7: concurrent triggers run `update` once, without a shell, and record old and new version", showingReads(async function () {
   var fake = makeFake({ version: "2.0.0", next: "2.0.1" });
   var h = makeUpdater(fake);
   var results = await Promise.all([h.updater.run("start"), h.updater.run("schedule"), h.updater.run("manual")]);
@@ -172,7 +234,7 @@ test("AC1/AC5/AC7: concurrent triggers run `update` once, without a shell, and r
   // The path the console resolved runs the new build for the next spawn.
   assert.strictEqual(await h.updater.readVersion(fake.bin), "2.0.1");
   assert.strictEqual(h.updater.status().version, "2.0.1");
-});
+}));
 
 test("AC5: a failing update is recorded with its reason and the version is unchanged", async function () {
   var fake = makeFake({});
@@ -195,7 +257,7 @@ var VERSION_READ_ROWS = [
   { name: "update fails and a read fails: the update failure comes first", fail: { 2: new Error("b") }, fakeFails: true, outcome: "failed", reason: /^network down; new version read failed: b/, oldVersion: "2.0.0", newVersion: null, version: "2.0.0" },
 ];
 
-test("a version that cannot be read is recorded as unknown with its reason, never as current", async function () {
+test("a version that cannot be read is recorded as unknown with its reason, never as current", showingReads(async function () {
   for (var i = 0; i < VERSION_READ_ROWS.length; i++) {
     var row = VERSION_READ_ROWS[i];
     var fake = makeFake({});
@@ -209,9 +271,23 @@ test("a version that cannot be read is recorded as unknown with its reason, neve
     assert.strictEqual(h.updater.status().version, row.version, row.name);
     assert.ok(h.logs.some(function (l) { return l.indexOf("update " + row.outcome + ":") !== -1; }), row.name);
   }
+}));
+
+test("a failure after the stand-in's update shows the text each version read returned", async function () {
+  var failing = showingReads(async function () {
+    var h = makeUpdater(makeFake({ next: "none" }));
+    assert.strictEqual((await h.updater.run("manual")).newVersion, "2.0.1");
+  });
+  await assert.rejects(failing, function (e) {
+    assert.ok(e.message.includes('read 2: length 19, json "none (Claude Code)\\n"'), e.message);
+    assert.ok(e.message.includes('read 1: length 20, json "2.0.0 (Claude Code)\\n"'), e.message);
+    assert.match(e.message, /^version: .*"hex":"6e6f6e65/m);
+    assert.match(e.message, /^next-version: .*"hex":"6e6f6e65/m);
+    return true;
+  });
 });
 
-test("AC2/AC3: off sources run nothing and report why; native-protected runs", async function () {
+test("AC2/AC3: off sources run nothing and report why; native-protected runs", showingReads(async function () {
   var off = makeFake({});
   var h = makeUpdater(off, { env: { DISABLE_UPDATES: "1", PATH: process.env.PATH } });
   var rec = await h.updater.run("schedule");
@@ -226,9 +302,9 @@ test("AC2/AC3: off sources run nothing and report why; native-protected runs", a
   writeJson(path.join(h2.home, ".claude.json"), { autoUpdates: false, installMethod: "native", autoUpdatesProtectedForNative: true });
   assert.strictEqual((await h2.updater.run("schedule")).outcome, "updated");
   assert.strictEqual(updateCalls(on), 1);
-});
+}));
 
-test("AC4: no update runs while a session is running a turn; it runs once at the next idle point", async function () {
+test("AC4: no update runs while a session is running a turn; it runs once at the next idle point", showingReads(async function () {
   var fake = makeFake({});
   var session = { localId: 1, queryInstance: {}, isProcessing: true };
   var projects = [{ slug: "p", sm: { sessions: new Map([[1, session]]) } }];
@@ -254,7 +330,7 @@ test("AC4: no update runs while a session is running a turn; it runs once at the
   assert.strictEqual(updateCalls(fake), 1);
   assert.strictEqual(h.updater.status().pending.deferred, false);
   assert.strictEqual(h.updater.status().lastRecord.outcome, "updated");
-});
+}));
 
 test("AC6: the registry message carries Claude's version, on/off reason and pending state, and Codex's version, and no host path", async function () {
   var fake = makeFake({});
@@ -324,7 +400,7 @@ test("AC4: with no installed claude the updater finds no binary and runs no upda
 // Per-user OS isolation: two mapped accounts, each with its own home, install
 // and sessions. asUser is the seam: the fake records which account each child
 // was started as and hands back the command unchanged, so the fake claude runs.
-test("mapped accounts: each account's decision, run, idle gate, record and status are its own", async function () {
+test("mapped accounts: each account's decision, run, idle gate, record and status are its own", showingReads(async function () {
   var fakeA = makeFake({ version: "2.0.0", next: "2.0.1" });
   var fakeB = makeFake({ version: "2.0.0", next: "2.0.1" });
   var infos = {
@@ -394,4 +470,4 @@ test("mapped accounts: each account's decision, run, idle gate, record and statu
   assert.strictEqual(service.statusFor("claude", "mallory"), null);
   assert.strictEqual(service.report().claude.length, 3, "the daemon account and both mapped accounts");
   service.stop();
-});
+}));
