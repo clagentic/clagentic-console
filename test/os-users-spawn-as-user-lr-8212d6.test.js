@@ -2330,7 +2330,8 @@ LOOP_PERSON_ROWS.push(
       assertAs(filesCalls().slice(from), GROUPED);
       delete W.users[U_GROUPED];
       var before = filesCalls().length;
-      await until(function () { return sentTypes(h).indexOf("loop_error") !== -1; }, "the reason");
+      // The account of what is only shown is looked up again after a few seconds.
+      await until(function () { return sentTypes(h).indexOf("loop_error") !== -1; }, "the reason", 8000);
       await new Promise(function (resolve) { setTimeout(resolve, 1200); });
       assert.equal(filesCalls().length, before);
       assert.equal(sentTypes(h).filter(function (t) { return t === "loop_error"; }).length, 1, "said once");
@@ -2424,6 +2425,7 @@ LOOP_PERSON_ROWS.push(
 [
   { id: "does not end", run: function (script, opts) { return real.execFileSync(process.execPath, ["-e", "setTimeout(function () {}, 30000)"], Object.assign({}, opts, { timeout: 200 })); }, says: /did not end in time/ },
   { id: "reports an error", run: function (script, opts) { return real.execFileSync(process.execPath, ["-e", "console.error('no such luck'); process.exit(1)"], opts); }, says: /no such luck/ },
+  { id: "ends without a word", run: function (script, opts) { return real.execFileSync(process.execPath, ["-e", "process.exit(3)"], opts); }, says: /could not be handled: it ended with status 3\./ },
   { id: "answers with too much", run: function (script, opts) { return real.execFileSync(process.execPath, ["-e", "process.stdout.write('x'.repeat(" + (opts.maxBuffer + 1) + "))"], opts); }, says: /answered with too much/ },
   { id: "meets a file that is too large", prepare: put("PROMPT.md", "x".repeat(1024 * 1024 + 1)), says: /PROMPT\.md is too large/ },
 ].forEach(function (row) {
@@ -2435,6 +2437,7 @@ LOOP_PERSON_ROWS.push(
     personSocket(h, GROUPED)({ type: "loop_registry_files", id: "loop_rec" });
     var told = h.sent.filter(function (m) { return m.type === "loop_registry_error"; });
     assert.match(told[0].text, row.says);
+    assert.ok(told[0].text.indexOf(process.execPath) === -1 && told[0].text.indexOf("Command failed") === -1, "nothing of the command line");
     tickWithSetpriv(h);
     assert.equal(h.made.length, 0);
     assert.match(h.record().lastRunResult, row.says);
@@ -2476,6 +2479,82 @@ LOOP_PERSON_ROWS.push(
       assert.equal(h.made.length, fails ? 0 : 1);
     } });
   });
+});
+
+// What is kept of the files for what is only shown.
+function laterBy(ms, fn) {
+  var now = Date.now;
+  Date.now = function () { return now() + ms; };
+  try { return fn(); } finally { Date.now = now; }
+}
+
+LOOP_PERSON_ROWS.push(
+  { id: "a file that could not be read is asked about again after a minute", drive: function () {
+    var h = loopCase(U_GROUPED, true, put("LOOP.json", "{}"));
+    var real_ = W.files;
+    // The person's process cannot read one file while its stat values stay.
+    W.files = function (script, opts) {
+      var out = JSON.parse(real.execFileSync(process.execPath, ["-e", script], Object.assign({}, opts, { uid: undefined, gid: undefined })));
+      out.states.forEach(function (s) { s.unreadable = true; s.fingerprint = "other"; });
+      return JSON.stringify(out);
+    };
+    put("LOOP.json", "{}")(path.dirname(loopPath(h, "x")));
+    assert.match(h.engine.getSchedules()[0].notRunning, FILES_CHANGED);
+    W.files = real_;
+    var from = filesCalls().length;
+    assert.match(h.engine.getSchedules()[0].notRunning, FILES_CHANGED);
+    assert.equal(filesCalls().length, from, "no process for each look");
+    assert.equal(laterBy(61000, function () { return h.engine.getSchedules()[0].notRunning; }), undefined);
+    assert.equal(filesCalls().length, from + 1);
+  } },
+  { id: "a very large value in one LOOP.json leaves the other loops of the list as they are", drive: function () {
+    var h = loopCase(U_GROUPED);
+    var big = JSON.stringify({ loopMode: "x".repeat(200000), maxIterations: "y".repeat(200000) });
+    var dir = path.join(h.repo, ".claude", "loops", "loop_two");
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, "PROMPT.md"), "p");
+    fs.writeFileSync(path.join(dir, "LOOP.json"), big);
+    h.engine.loopRegistry.register({ id: "loop_two", name: "two", cron: "0 0 1 1 *", source: "task", personId: U_GROUPED,
+      textPrint: require("../lib/loop-files").read(dir, null).fingerprint });
+    put("PROMPT.md", "Do the task.")(path.dirname(loopPath(h, "x")));
+    assert.deepEqual(h.engine.getSchedules().map(function (r) { return r.notRunning; }), [undefined, undefined]);
+  } },
+  { id: "the account for what is only shown is looked up at most every few seconds, and an act looks it up fresh", drive: function () {
+    var h = loopCase(U_GROUPED);
+    var looked = 0;
+    var users = W.users;
+    W.users = new Proxy(users, { get: function (all, id) { if (id === U_GROUPED) looked++; return all[id]; } });
+    h.engine.getSchedules();
+    var first = looked;
+    assert.ok(first > 0);
+    h.engine.getSchedules();
+    assert.equal(looked, first, "not again at once");
+    laterBy(6000, function () { h.engine.getSchedules(); });
+    assert.equal(looked, 2 * first);
+    tickWithSetpriv(h);
+    assert.ok(looked > 2 * first, "a due schedule");
+  } }
+);
+
+// A LOOP.json that is not JSON, through every read that parses it.
+[true, false].forEach(function (on) {
+  LOOP_PERSON_ROWS.push({ id: "a LOOP.json that is not JSON is logged without any of its text" + (on ? "" : ", without os-users mode"), drive: function () {
+    var logged = [];
+    var error = console.error;
+    console.error = function () { logged.push(Array.prototype.join.call(arguments, " ")); };
+    try {
+      var h = loopCase(U_GROUPED, on, put("LOOP.json", "quiet-words"));
+      put("LOOP.json", "quiet-words")(path.dirname(loopPath(h, "x")));
+      h.engine.getSchedules();
+      personSocket(h, GROUPED)({ type: "loop_registry_files", id: "loop_rec" });
+      fs.rmSync(stateFile(h.repo), { force: true });
+      withSetpriv(function () { loopHarness(h.repo, on, true); });
+    } finally {
+      console.error = error;
+    }
+    assert.ok(logged.some(function (l) { return /LOOP\.json parse failed: it is not JSON/.test(l); }), "it is logged");
+    assert.deepEqual(logged.filter(function (l) { return l.indexOf("quiet") !== -1; }), []);
+  } });
 });
 
 LOOP_PERSON_ROWS.forEach(function (row) {

@@ -72,6 +72,9 @@ function fire(el) {
   (el._listeners.click || []).slice().forEach(function (fn) { fn({ stopPropagation: function () {}, target: el }); });
 }
 
+// Set by a row to hold back what waits for the skill check.
+var held = null;
+
 // A browser with the real scheduler open on the calendar; `sent` is every frame
 // the page put on the socket since it opened.
 async function scheduler(t, view, records) {
@@ -100,7 +103,7 @@ async function scheduler(t, view, records) {
   mod.initScheduler({
     currentSlug: "proj-a",
     ws: { readyState: 1, send: function (body) { sent.push(JSON.parse(body)); } },
-    requireClayRalph: function (fn) { fn(); },
+    requireClayRalph: function (fn) { if (held) held.push(fn); else fn(); },
     getProjects: function () { return [{ slug: "proj-a", title: "A" }, { slug: "proj-b", title: "B" }]; },
   });
   mod.openSchedulerToTab("calendar");
@@ -224,6 +227,21 @@ var ACTIONS = [
       assert.equal(s.sent.length, 2, "and is not sent twice");
       s.config.handleScheduleFormResult(answerTo(s.sent[1], { ok: true }));
       assert.equal(form.classList.contains("hidden"), true, "its own answer closes it");
+      return s.sent.slice();
+    } },
+  { name: "a form submitted twice at once is sent once",
+    run: function (s) {
+      fire(popoverButton(s, "edit"));
+      ["sched-create-date", "sched-create-date-picker"].forEach(function (id) { s.byId[id].value = "2999-01-01"; });
+      s.byId["sched-create-task"].value = "loop_a";
+      held = [];
+      fire(s.byId["sched-create-submit"]);
+      fire(s.byId["sched-create-submit"]);
+      var waiting = held;
+      held = null;
+      assert.equal(waiting.length, 2);
+      waiting.forEach(function (fn) { fn(); });
+      assert.equal(s.sent.length, 1);
       return s.sent.slice();
     } },
   { name: "Pause sends loop_registry_toggle",
