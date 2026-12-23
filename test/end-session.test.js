@@ -310,7 +310,7 @@ var { createSDKBridge } = require("../lib/sdk-bridge");
 
 // A real session store under a scratch home, and a bridge on it. A session of an
 // unregistered vendor lets startQuery stop at its first refusal, with no runtime.
-function storeWorld(home) {
+function storeWorld(home, adapters) {
   ["../lib/config", "../lib/sessions", "../lib/utils"].forEach(function (m) {
     delete require.cache[require.resolve(m)];
   });
@@ -323,7 +323,7 @@ function storeWorld(home) {
     if (previous === undefined) delete process.env.CLAGENTIC_CONSOLE_HOME;
     else process.env.CLAGENTIC_CONSOLE_HOME = previous;
   }
-  var bridge = createSDKBridge({ cwd: home, slug: "p", sessionManager: sm, send: function () {}, adapter: { vendor: "claude" }, adapters: {} });
+  var bridge = createSDKBridge({ cwd: home, slug: "p", sessionManager: sm, send: function () {}, adapter: (adapters && adapters.claude) || { vendor: "claude" }, adapters: adapters || {} });
   return Object.assign(makeWorld([], { sm: sm, sdk: bridge }), { store: sm, bridge: bridge });
 }
 
@@ -394,6 +394,159 @@ test("end record: send-input to an ended session resumes it and clears the recor
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
+});
+
+// ---- a session ended or deleted while a turn of it is being started ----
+
+// An adapter whose createQuery the row answers: each call is kept until the row
+// releases or fails it, and every query says what it was given and if it was
+// closed. With holdInit, the first start is also kept while the agent is made
+// ready, until init.release().
+function heldAdapter(holdInit) {
+  var starts = [];
+  var init = {};
+  var ready = new Promise(function (resolve) { init.release = resolve; });
+  return {
+    starts: starts,
+    held: init,
+    init: holdInit ? function () { return ready; } : undefined,
+    vendor: "claude",
+    createQuery: function () {
+      var start = { texts: [], closed: false };
+      var finish;
+      var over = new Promise(function (resolve) { finish = resolve; });
+      var handle = {
+        _adapterState: { worker: { kill: function () { start.killed = true; } }, exitPromise: Promise.resolve() },
+        pushMessage: function (text) { start.texts.push(text); },
+        close: function () { start.closed = true; finish({ done: true }); },
+        endInput: function () {},
+        [Symbol.asyncIterator]: function () { return { next: function () { return over; } }; },
+      };
+      starts.push(start);
+      return new Promise(function (resolve, reject) {
+        start.release = function () { resolve(handle); };
+        start.fail = function () { reject(new Error("no agent")); };
+      });
+    },
+  };
+}
+
+function settle() { return new Promise(function (resolve) { setTimeout(resolve, 50); }); }
+
+function sent(w, s, prompt) { return w.input.sendInput({ projectSlug: "p", sessionId: String(s.localId), prompt: prompt }); }
+function endIt(w, s) { return w.input.endSession({ projectSlug: "p", sessionId: String(s.localId) }); }
+function textsRun(adapter) {
+  return adapter.starts.filter(function (x) { return !x.closed; }).reduce(function (all, x) { return all.concat(x.texts); }, []);
+}
+
+// Each row begins with a first message whose start is being held.
+var heldRows = [
+  { name: "deleted: the query is closed, no turn runs and nothing is saved", run: async function (w, s, adapter, first) {
+    w.store.deleteSession(s.localId);
+    adapter.starts[0].release();
+    await first;
+    assert.equal(adapter.starts[0].closed, true);
+    assert.equal(adapter.starts[0].killed, true, "no worker is left");
+    assert.deepEqual(textsRun(adapter), []);
+    assert.equal(s.queryInstance || null, null);
+    assert.equal(s.isProcessing, false);
+    assert.equal(fs.existsSync(path.join(w.store.sessionsDir, "sess-held.jsonl")), false);
+  } },
+  { name: "ended: the turn does not run, the session is not running, history and end record stay", run: async function (w, s, adapter, first) {
+    await sent(w, s, "behind it");
+    assert.equal(endIt(w, s).result, "ended");
+    adapter.starts[0].release();
+    await first;
+    await settle();
+    assert.equal(adapter.starts.length, 1);
+    assert.equal(adapter.starts[0].closed, true);
+    assert.deepEqual(textsRun(adapter), []);
+    assert.equal(s.isProcessing, false);
+    assert.equal(s.queryInstance || null, null);
+    assert.equal(metaOf(w.store, "sess-held").endedBy, "user");
+    assert.equal(s.history[0].text, "hello");
+  } },
+  ...["release", "fail"].map(function (how) {
+    return { name: "ended, then a message before the old start returns (" + how + "): it alone runs, once", run: async function (w, s, adapter, first) {
+      endIt(w, s);
+      await sent(w, s, "afterwards");
+      adapter.starts[0][how]();
+      await first;
+      await settle();
+      assert.equal(adapter.starts.length, 2);
+      adapter.starts[1].release();
+      await settle();
+      assert.deepEqual(textsRun(adapter), ["afterwards"]);
+      assert.equal(s.isProcessing, true);
+    } };
+  }),
+  { name: "ended again while the waiting message is being started: that one does not run either", run: async function (w, s, adapter, first) {
+    endIt(w, s);
+    await sent(w, s, "afterwards");
+    adapter.starts[0].release();
+    await first;
+    await settle();
+    endIt(w, s);
+    adapter.starts[1].release();
+    await settle();
+    assert.deepEqual(textsRun(adapter), []);
+    assert.equal(s.isProcessing, false);
+  } },
+  { name: "ended: whoever waits for the turn's end is told once", run: async function (w, s, adapter, first) {
+    var told = 0;
+    s.onQueryComplete = function () { told++; };
+    endIt(w, s);
+    adapter.starts[0].release();
+    await first;
+    await settle();
+    assert.equal(told, 1);
+  } },
+];
+
+// The same while the agent is still being made ready, before any query is asked for.
+var readyRows = [
+  { name: "deleted: no turn runs and nothing is saved", run: async function (w, s, adapter, first) {
+    w.store.deleteSession(s.localId);
+    adapter.held.release();
+    await settle();
+    if (adapter.starts[0]) adapter.starts[0].release();
+    await first;
+    assert.deepEqual(textsRun(adapter), []);
+    assert.equal(s.isProcessing, false);
+    assert.equal(fs.existsSync(path.join(w.store.sessionsDir, "sess-held.jsonl")), false);
+  } },
+  { name: "ended: the turn does not run", run: async function (w, s, adapter, first) {
+    endIt(w, s);
+    adapter.held.release();
+    await settle();
+    if (adapter.starts[0]) adapter.starts[0].release();
+    await first;
+    assert.deepEqual(textsRun(adapter), []);
+    assert.equal(s.isProcessing, false);
+    assert.equal(metaOf(w.store, "sess-held").endedBy, "user");
+  } },
+];
+
+readyRows.concat(heldRows).forEach(function (row) {
+  var early = readyRows.indexOf(row) !== -1;
+  test("a first message " + (early ? "with its agent being made ready, " : "being started, ") + row.name, async function () {
+    var home = fs.mkdtempSync(path.join(os.tmpdir(), "end-held-"));
+    var adapter = heldAdapter(early);
+    try {
+      var w = storeWorld(home, { claude: adapter });
+      var s = storedSession(w.store, "sess-held");
+      s.vendor = "claude";
+      s.agentName = null;
+      var first = sent(w, s, "held");
+      await settle();
+      assert.equal(adapter.starts.length, early ? 0 : 1);
+      await row.run(w, s, adapter, first);
+    } finally {
+      adapter.held.release();
+      adapter.starts.forEach(function (x) { if (x.release) x.release(); });
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
 });
 
 test("the IPC handler passes the end_session fields through", function () {

@@ -242,6 +242,84 @@ function assertStillRunning(session) {
   assert.equal(unconfirmed(session), 1, "one line");
 }
 
+// A turn that is being started and has no query yet: the first message of a
+// new session, or one that waited for a's stopped turn.
+var STARTS = {
+  "a first message": async function (w, a, point) {
+    var session = w.create();
+    var gate = w.holdStart(point);
+    var sent = w.send(session, "held");
+    await until(function () { return gate.reached; }, "the start");
+    return { session: session, gate: gate, sent: sent };
+  },
+  "a waiting message": async function (w, a, point) {
+    w.bridge.stopAllTasks(a);
+    w.bridge.pushMessage(a, "held");
+    var gate = w.holdStart(point);
+    await until(function () { return gate.reached; }, "the start of the waiting message");
+    return { session: a, gate: gate };
+  },
+};
+var POINTS = { init: "while the agent is made ready", createQuery: "while the query is made" };
+
+function assertNotStarted(w, start) {
+  assert.equal(w.texts().indexOf("held"), -1, "no turn runs");
+  assert.ok(!start.gate.made || start.gate.closed, "no query stays open");
+  assert.equal(start.session.isProcessing, false, "not shown as running");
+  assert.equal(start.session.queryInstance || null, null);
+}
+
+var startRows = [];
+Object.keys(STARTS).forEach(function (kind) {
+  Object.keys(POINTS).forEach(function (point) {
+    var when = kind + " is being started (" + POINTS[point] + ")";
+    startRows.push({ name: "deleted while " + when + ": no turn runs and nothing is saved", interrupt: "take", stored: true, run: async function (w, a) {
+      var live = getActiveLiveCount();
+      var start = await STARTS[kind](w, a, point);
+      var s = start.session;
+      var file = s.cliSessionId ? path.join(w.sm.sessionsDir, s.cliSessionId + ".jsonl") : null;
+      if (file) w.sm.saveSessionFile(s);
+      var files = fs.readdirSync(w.sm.sessionsDir).length;
+      w.sm.deleteSession(s.localId);
+      start.gate.release();
+      await start.sent;
+      await pause();
+      assertNotStarted(w, start);
+      assert.equal(getActiveLiveCount(), kind === "a first message" ? live : live - 1, "the slot is given back");
+      assert.equal(fs.readdirSync(w.sm.sessionsDir).length, file ? files - 1 : files, "no file comes");
+    } });
+    startRows.push({ name: "ended while " + when + ": it does not run", interrupt: "take", stored: true, run: async function (w, a) {
+      var start = await STARTS[kind](w, a, point);
+      var s = start.session;
+      if (kind === "a waiting message") w.bridge.pushMessage(s, "behind it");
+      assert.equal(w.end(s).result, "ended");
+      var history = s.history.length;
+      start.gate.release();
+      await start.sent;
+      await pause();
+      assertNotStarted(w, start);
+      assert.equal(w.texts().indexOf("behind it"), -1);
+      assert.equal((s.pendingMessages || []).length, 0);
+      assert.equal(s.endedBy, "user", "the end record stays");
+      assert.ok(s.history.length >= history, "the history stays");
+    } });
+    [["has not returned", "release"], ["is about to fail", "fail"]].forEach(function (how) {
+      startRows.push({ name: "a message sent after the end of " + when + ", as the old start " + how[0] + ": it alone starts, once", interrupt: "take", stored: true, run: async function (w, a) {
+        var start = await STARTS[kind](w, a, point);
+        var s = start.session;
+        w.end(s);
+        await w.send(s, "afterwards");
+        start.gate[how[1]](new Error("no Codex"));
+        await until(function () { return w.texts().indexOf("afterwards") !== -1; }, "the later message");
+        await pause();
+        assert.equal(w.texts().filter(function (t) { return t === "afterwards"; }).length, 1, "once");
+        assert.equal(w.texts().indexOf("held"), -1, "nothing from before the end");
+        assert.equal(s.isProcessing, true);
+      } });
+    });
+  });
+});
+
 var rows = [
   { name: "a waiting message cannot be started, then end-session: the others are never sent", interrupt: "take", stored: true, run: async function (w, a) {
     w.bridge.stopAllTasks(a);
@@ -259,6 +337,7 @@ var rows = [
     await pause();
     assert.equal(w.texts().indexOf("second waiting"), -1);
   } },
+  ...startRows,
   { name: "a stop Codex takes ends the turn with nothing added", interrupt: "take", run: async function (w, a) {
     w.bridge.stopAllTasks(a);
     await ended(a);
