@@ -504,6 +504,23 @@ test("a session is given an id by what lies in the folders cut short for a long 
   }
 });
 
+test("a session is given a free id when an older naming of the project path is too long for a folder", function () {
+  // Under 255 characters and over 255 bytes: only the older namings keep them.
+  var cwd = "/srv/" + "\u6f22".repeat(100);
+  var manager = require("../lib/sessions").createSessionManager({
+    cwd: cwd, send: function () {}, agentUsesConsoleHome: function () { return false; },
+  });
+  function given(id) { return manager.takeConversationId(manager.createSessionRaw({}), id).ok; }
+  try {
+    writeFile(consoleConversation("wide-held", cwd), "{}\n");
+    assert.equal(given("wide-free"), true, "a free id");
+    assert.equal(given("wide-held"), false, "a conversation in the console's home");
+    assert.equal(given("w".repeat(300)), false, "an id too long to name a file");
+  } finally {
+    manager.destroy();
+  }
+});
+
 // --- Fork and rewind ---
 
 async function askingBob(name) {
