@@ -905,3 +905,17 @@ REFUSALS.forEach(function (row) {
     } finally { done(t); }
   });
 });
+
+test("a resume that is cancelled while it is being sent is not armed again when the send does not happen", async function () {
+  var answer;
+  var t = setup({ behaviour: function () { return new Promise(function (resolve) { answer = resolve; }); } });
+  try {
+    t.service.armResume(SLUG, t.session, { at: t.clock.now() + MIN, text: "continue", note: RATE_LIMIT_RESUME_NOTE });
+    await t.clock.advance(MIN);
+    t.service.cancelResume(SLUG, t.session, "the session was ended");
+    answer({ ok: false, result: "busy", retryable: true });
+    await fakes.flush();
+    assert.equal(armedList(t).length, 0);
+    assert.equal(t.service.list(SLUG, { state: "ended" }).inputs[0].endReason, "the session was ended");
+  } finally { done(t); }
+});
