@@ -749,14 +749,14 @@ With several users, a change of a person's rights takes effect at once. After th
 | Open pages in the project | Closed. From that moment nothing is sent to them and nothing they send is carried out. The page reconnects, or goes to a project the person may use. |
 | Open pages, after a change of permissions | Stay. The next message is judged by the new permissions; file watches end with the file browser permission. |
 | Running turns, open questions and background agents of their sessions | Ended. The history stays, and the session says why in one line. |
-| Their sessions, afterwards | No turn starts, whoever asks (composer, `send-input`, `open-session`, trigger file, scheduled text, loop). Who could read them still can. |
+| Their sessions, afterwards | No turn or rewind starts, whoever asks (composer, `send-input`, `open-session`, trigger file, scheduled text, loop). Who could read them still can. |
 | Terminals and `!` commands | Closed and ended, on loss of the project or of the terminal permission. |
 | Loops and schedules | A running loop stops as with the Stop button. A schedule stays in the list, does not run, and says why. |
 | Scheduled texts in their sessions | A repeat goes on to its next time. A single one stays, marked as not sent, and is never sent late by itself; it can be sent by hand. The automatic continue after a rate limit is removed. |
 | Push notifications about the project | Not sent. A deleted person's subscriptions are removed. |
 | Codex tool bridge credential | Refused; forgotten when the person is deleted. |
 
-A person who keeps the right another way (administrator, project owner, public project, a permission that os-users mode gives) loses nothing. In os-users mode a changed or removed Linux account ends what runs as the old one. A user file or access record that cannot be read, is missing or does not parse ends nothing: the log says so, and new requests are refused until it can be read.
+A person who keeps the right another way (administrator, project owner, public project, a permission that os-users mode gives) loses nothing. In os-users mode a changed or removed Linux account ends what runs as the old one. A user file or access record that cannot be read, is missing or does not parse ends nothing: the log says so, and new requests are refused until it can be read. A scheduled text or an automatic continue that falls due meanwhile is tried again shortly, and does not count as a failure.
 
 A reset or changed PIN ends the person's other logins, their unused connection tickets and their open pages, not their work. The device on which they changed it stays signed in.
 
