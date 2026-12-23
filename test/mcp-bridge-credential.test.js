@@ -35,6 +35,7 @@ FakeAppServer.prototype.send = function (method, params) {
   if (method === "initialize") return Promise.resolve({ userAgent: "clagentic-console/0.162.1 (Ubuntu 24.4.0; x86_64) test", codexHome: "/h/.codex", platformFamily: "unix", platformOs: "linux" });
   if (method === "model/list") return Promise.resolve({ data: [{ model: "m", displayName: "M", isDefault: true }] });
   if (method === "skills/list") return Promise.resolve({ data: [] });
+  if (method === "turn/start") return Promise.resolve({ turn: { id: "turn-2" } });
   return Promise.resolve({});
 };
 FakeAppServer.prototype.addEventHandler = function () { return {}; };

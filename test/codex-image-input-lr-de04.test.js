@@ -53,7 +53,7 @@ function buildFakeAppServer(opts) {
             dispatch({ method: "turn/completed", params: { usage: null } });
           });
         }
-        return Promise.resolve({});
+        return Promise.resolve({ turn: { id: "test-turn-" + sentTurnStarts.length } });
       }
       if (method === "turn/steer" && opts.deferSteer) {
         // The test settles the steer by hand, after the loop has ended.
