@@ -1432,3 +1432,87 @@ test("AC7: a repeated cancel does not move an unconfirmed message's idle deadlin
     assert.deepEqual(droppedReplies(h).map(function (m) { return m.messageId; }), [ID_A, ID_B]);
   } finally { timers.reset(); h.done(); }
 });
+
+// ---- a turn that is being started, and what was typed meanwhile ----
+
+var ID_C = "33333333-3333-4333-8333-333333333333";
+
+// A real bridge whose queries are held until the row releases them.
+function heldStarts(h) {
+  var starts = [];
+  var modPath = require.resolve("../lib/sdk-bridge");
+  delete require.cache[modPath];
+  var adapter = {
+    vendor: "claude",
+    createQuery: function () {
+      var query = fakeQuery();
+      return new Promise(function (resolve) { starts.push({ query: query, release: function () { resolve(query); } }); });
+    },
+    init: function () { return Promise.resolve({ models: [], skills: [] }); },
+    supportedModels: function () { return Promise.resolve([]); },
+  };
+  var bridge = require("../lib/sdk-bridge").createSDKBridge({
+    cwd: h.tmpHome, slug: "p", sessionManager: h.sm, send: function () {},
+    adapter: adapter, adapters: { claude: adapter }, onProcessingChanged: function () {}, getConfig: null,
+  });
+  return { starts: starts, bridge: bridge };
+}
+
+function endOf(h) {
+  require("../lib/session-end").endLiveSession({ session: h.session, sm: h.sm, slug: "p", source: "user" });
+  require("../lib/session-end").recordEnd(h.sm, h.session, "user");
+}
+
+[
+  { name: "Stop", cause: "stopped", drop: function (h, bridge) { bridge.stopTurn(h.session, true); } },
+  { name: "end-session", cause: "closed", drop: function (h) { endOf(h); } },
+  { name: "lost access", cause: "closed", drop: function (h) {
+    h.session.ownerId = "u1";
+    require("../lib/project-rights").createProjectRights({
+      slug: "p", osUsers: false, clients: new Set(), users: require("../lib/users"), sm: h.sm,
+      tm: { closeWhere: function () { return 0; } }, loop: { loopState: {}, dropQueued: function () {} },
+      userShell: { stopWhere: function () {} }, sendTermLists: function () {}, sendSchedules: function () {},
+    }).cutRights(function () { return { may: "no" }; })();
+  } },
+].forEach(function (row) {
+  test("a message typed while a turn is being started is handed back after " + row.name, async function () {
+    var held = null;
+    var h = await harness({ pushMessage: function () { return held.bridge.pushMessage.apply(null, arguments); } });
+    try {
+      held = heldStarts(h);
+      var started = held.bridge.startQuery(h.session, "first", null, null);
+      await settle();
+      h.send({ type: "message", text: "typed meanwhile", messageId: ID_A });
+      assert.equal(queuedChat.has(h.session, ID_A), true);
+      row.drop(h, held.bridge);
+      assert.equal(queuedChat.has(h.session, ID_A), false, "no longer drawn as queued");
+      assert.deepEqual(droppedReplies(h).map(function (m) { return [m.messageId, m.cause, m.text]; }), [[ID_A, row.cause, "typed meanwhile"]]);
+      held.starts[0].release();
+      await started;
+    } finally { h.done(); }
+  });
+});
+
+test("a message typed after the Stop stays queued, and a second Stop during its own start hands it back", async function () {
+  var held = null;
+  var h = await harness({ pushMessage: function () { return held.bridge.pushMessage.apply(null, arguments); } });
+  try {
+    held = heldStarts(h);
+    var started = held.bridge.startQuery(h.session, "first", null, null);
+    await settle();
+    held.bridge.stopTurn(h.session, true);
+    h.session.isProcessing = true;
+    h.send({ type: "message", text: "after the stop", messageId: ID_C });
+    assert.equal(queuedChat.has(h.session, ID_C), true);
+    assert.equal(droppedReplies(h).length, 0);
+    held.starts[0].release();
+    await started;
+    await settle();
+    assert.equal(held.starts.length, 2, "its turn is being started");
+    held.bridge.stopTurn(h.session, true);
+    held.starts[1].release();
+    await settle();
+    assert.equal(queuedChat.has(h.session, ID_C), false);
+    assert.deepEqual(droppedReplies(h).map(function (m) { return [m.messageId, m.cause]; }), [[ID_C, "stopped"]]);
+  } finally { h.done(); }
+});

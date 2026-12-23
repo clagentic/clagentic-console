@@ -878,7 +878,8 @@ test("a rejection with auto-continue off arms nothing", function () {
 
 test("a project with no scheduled-input service arms nothing and does not throw", function () {
   var resume = createRateLimitResume({ service: null, slug: RL_SLUG });
-  resume.schedule({ localId: 1 }, Date.now() + MIN);
+  assert.equal(resume.schedule({ localId: 1 }, Date.now() + MIN), false, "nothing will continue the turn");
+  assert.equal(resume.schedule({ localId: 1, destroying: true }, Date.now() + MIN), undefined);
   assert.equal(resume.has({ localId: 1 }), false);
 });
 
@@ -904,4 +905,20 @@ REFUSALS.forEach(function (row) {
       assert.equal(armedList(t)[0].firedCount, 0);
     } finally { done(t); }
   });
+});
+
+test("an ended session's resume that was put back after a send that did not happen is ended at its next time", async function () {
+  var answer;
+  var t = setup({ behaviour: function () { return new Promise(function (resolve) { answer = resolve; }); } });
+  try {
+    t.service.armResume(SLUG, t.session, { at: t.clock.now() + MIN, text: "continue", note: RATE_LIMIT_RESUME_NOTE });
+    await t.clock.advance(MIN);
+    t.session.endedAt = new Date(t.clock.now()).toISOString();
+    answer({ ok: false, result: "busy", retryable: true });
+    await fakes.flush();
+    await t.clock.advance(RETRY_BUSY_MS);
+    assert.equal(t.sessionInput.calls.length, 1, "not sent a second time");
+    assert.equal(armedList(t).length, 0);
+    assert.equal(t.service.list(SLUG, { state: "ended" }).inputs[0].endReason, "the session was ended");
+  } finally { done(t); }
 });

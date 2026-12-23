@@ -278,6 +278,7 @@ The call needs no grant: it has the same trust as every other verb, the OS user 
 2. Settles every pending prompt of the session, its own and its background agents', as cancelled with reason `ended` and the source above.
 3. Aborts the running turn.
 4. Closes the session's query, as the idle reaper does.
+5. Removes the session's automatic continue after a rate limit, if one is armed; the schedule list shows it as ended. What a person scheduled for the session stays and is sent.
 
 The call is recorded in the outbound ledger as `end_session`.
 
@@ -299,7 +300,7 @@ The call is recorded in the outbound ledger as `end_session`.
 | `result` | Meaning | Exit code |
 |---|---|---|
 | `ended` | The session was live and was stood down. `agents` lists the background agents named. | 0 |
-| `already-ended` | The session has no runtime (reaped, or only in the store). Nothing changed, and it is not resumed to be ended. | 0 |
+| `already-ended` | The session has no runtime (reaped, or only in the store). It is not resumed to be ended; only an armed automatic continue after a rate limit is removed. | 0 |
 | `ambiguous` | An address matched several sessions; `candidates` lists them. Nothing was ended. | 3 |
 | `not-found` | No such session. Nothing changed. | 4 for `--to`, 1 for `--session` |
 
@@ -716,7 +717,7 @@ The `result` field of the JSON, and the process exit code:
 | `resumed-and-delivered` | A reaped session was resumed and took the input. | 0 |
 | `listed` | `list-sessions` answered. | 0 |
 | `ended` | `end-session` stood a live session down. | 0 |
-| `already-ended` | `end-session` found the session without a runtime; nothing changed. | 0 |
+| `already-ended` | `end-session` found the session without a runtime; only an armed automatic continue after a rate limit is removed. | 0 |
 | `answered` | `answer-prompt` resolved the prompt. | 0 |
 | `already-settled` | `answer-prompt` found the request already settled; nothing changed. | 1 |
 | `invalid` | `answer-prompt`: the prompt's kind does not accept the decision; the prompt stays pending. | 1 |
