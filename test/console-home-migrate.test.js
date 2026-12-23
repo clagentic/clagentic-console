@@ -64,6 +64,15 @@ function failingCopyOf(name) {
   });
 }
 
+// A folder outside the home, such as one on another disk.
+function makeOutside(t, rel, text) {
+  var dir = fs.mkdtempSync(path.join(os.tmpdir(), "cc-outside-"));
+  t.after(function () { fs.rmSync(dir, { recursive: true, force: true }); });
+  fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+  fs.writeFileSync(path.join(dir, rel), text);
+  return dir;
+}
+
 var ROWS = [
   {
     name: "a folder in both places is merged file by file, times and modes kept",
@@ -179,6 +188,81 @@ var ROWS = [
     },
   },
   {
+    name: "relative links lead where they led, also after the old files are cleaned up",
+    posix: true,
+    run: function (h, t) {
+      var outside = makeOutside(t, "projA/s.jsonl", "a session");
+      fs.symlinkSync(path.relative(h.home, outside), h.at("sessions"));
+      h.write("users.json", "users");
+      h.write("notes/real.txt", "a note");
+      fs.symlinkSync("../users.json", h.at("notes/up.json"));
+      h.run();
+      assert.equal(fs.readlinkSync(h.at("console/notes/up.json")), "../users.json");
+      ["sessions", "notes", "users.json"].forEach(function (name) { fs.rmSync(h.at(name), { recursive: true }); });
+      assert.equal(h.read("console/sessions/projA/s.jsonl"), "a session");
+      assert.equal(h.read("console/notes/up.json"), "users");
+    },
+  },
+  {
+    name: "the printed commands keep a relative link that leads out of the home",
+    posix: true,
+    run: function (h, t) {
+      var outside = makeOutside(t, "s.jsonl", "a session");
+      h.write("console/.migrated", "");
+      fs.mkdirSync(h.at("sessions"));
+      fs.symlinkSync(path.relative(h.at("sessions"), outside), h.at("sessions/projA"));
+      h.run();
+      h.notice().split("\n").forEach(function (line) {
+        var command = /^\[config\] {3}(.*)$/.exec(line);
+        if (command) spawnSync("sh", ["-c", command[1]]);
+      });
+      assert.equal(h.read("console/sessions/projA/s.jsonl"), "a session");
+      assert.equal(h.notice(), null);
+    },
+  },
+  {
+    name: "a failed file that cannot be looked at stops neither the other one nor the marker",
+    run: function (h) {
+      h.write("sessions/shut.jsonl", "shut");
+      h.write("sessions/open.jsonl", "open");
+      h.run(Object.assign({}, fs, { copyFileSync: function () { throw new Error("injected read error"); } }));
+      var shut = h.at("sessions/shut.jsonl");
+      var second = h.run(Object.assign({}, fs, {
+        lstatSync: function (file) {
+          if (file === shut) throw Object.assign(new Error("injected EACCES"), { code: "EACCES" });
+          return fs.lstatSync.apply(fs, arguments);
+        },
+      }));
+      assert.equal(h.read("console/sessions/open.jsonl"), "open");
+      assert.match(second.text, /shut\.jsonl: injected EACCES/);
+      assert.deepEqual(JSON.parse(h.read("console/.migrated")).failed, [path.join("sessions", "shut.jsonl")]);
+    },
+  },
+  {
+    name: "a folder whose times cannot be set is no failed copy",
+    run: function (h) {
+      h.write("sessions/projA/s.jsonl", "s");
+      var first = h.run(Object.assign({}, fs, {
+        utimesSync: function (file) {
+          if (path.basename(file) === "projA") throw new Error("injected EPERM");
+          return fs.utimesSync.apply(fs, arguments);
+        },
+      }));
+      assert.deepEqual(first.report.failed, []);
+      fs.unlinkSync(h.at("console/sessions/projA/s.jsonl"));
+      h.run();
+      assert.equal(h.has("console/sessions/projA/s.jsonl"), false);
+    },
+  },
+  {
+    name: "a marker without its lists reads as one with empty lists",
+    run: function (h) {
+      h.write("console/.migrated", "{\"version\":2}");
+      assert.equal(h.run().report.action, "none");
+      assert.equal(h.notice(), null);
+    },
+  },
+  {
     name: "a link is copied as a link; a socket and a pipe are left out",
     posix: true,
     run: async function (h) {
@@ -201,7 +285,7 @@ var ROWS = [
 
 ROWS.forEach(function (row) {
   test("console home: " + row.name, { skip: row.posix && !POSIX }, async function (t) {
-    await row.run(makeHome(t));
+    await row.run(makeHome(t), t);
   });
 });
 
@@ -266,18 +350,17 @@ test("daemon start: the old external-triggers folder stays when a file of it cou
   assert.equal(h.read(".clagentic/external-triggers/sub/a.json"), "{}");
 });
 
-// The configuration module as the console uses it: loaded in a process of its
-// own, then saved while running. Returns what the old folder keeps and what
-// waits under console/.
-function useConfig(home, save) {
+// The configuration module as the console uses it, in a process of its own with
+// the default home: loaded, the config directory made ready as at a daemon
+// start, then saved as while running.
+function useConfig(home) {
   var vars = homeEnv(home);
   delete vars.CLAGENTIC_CONSOLE_HOME;
   delete vars.CLAGENTIC_CONSOLE_CONFIG;
   var res = spawnSync(process.execPath, ["-e",
-    "var c = require(process.argv[1]); c.ensureConfigDir(); if (process.argv[2]) c.saveConfig({});",
-    path.join(ROOT, "lib", "config.js"), save ? "save" : ""], { encoding: "utf8", timeout: 20000, env: vars });
+    "var c = require(process.argv[1]); c.ensureConfigDir(); c.saveConfig({});",
+    path.join(ROOT, "lib", "config.js")], { encoding: "utf8", timeout: 20000, env: vars });
   assert.equal(res.status, 0, res.stderr);
-  return res.stderr;
 }
 
 // The trigger has run: the console puts it away under the trigger's own id.
@@ -311,11 +394,27 @@ var HANDLED_THEN_SAVED = [
       { encoding: "utf8", timeout: 20000, env: vars });
     assert.equal(res.status, 0, res.stderr);
     assert.equal(res.stderr.split("is left as it is").length, 2, "said once: " + res.stderr);
-    useConfig(h.home, true);
+    useConfig(h.home);
 
     assert.deepEqual(fs.readdirSync(h.at(moved)).filter(function (n) { return n.endsWith(".json"); }), row.waiting);
     assert.deepEqual(fs.readdirSync(h.at(old)).sort(), ["a.json"].concat(row.added || [], "sub").sort());
     assert.equal(h.read(old + "/a.json"), "{}");
+  });
+});
+
+[
+  { name: "put away, in a home an earlier version copied", archive: "processed/the-id.json", marker: "" },
+  { name: "expired, in a home an earlier version copied", archive: "expired/a.json", marker: "" },
+  { name: "put away, in a home never copied", archive: "processed/the-id.json" },
+].forEach(function (row) {
+  test("a trigger the console has " + row.name + ", does not come over again", { skip: !POSIX, timeout: 60000 }, function (t) {
+    var h = makeHome(t);
+    var moved = ".clagentic/console/external-triggers";
+    h.write(".clagentic/external-triggers/a.json", "{\"id\":\"the-id\"}");
+    h.write(moved + "/" + row.archive, "{\"id\":\"the-id\",\"result\":{}}");
+    if (row.marker !== undefined) h.write(".clagentic/console/.migrated", row.marker);
+    useConfig(h.home);
+    assert.equal(h.has(moved + "/a.json"), false);
   });
 });
 

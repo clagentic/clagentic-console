@@ -148,7 +148,8 @@ LOAD_ROWS.forEach(function (row) {
     assert.ok(fs.existsSync(path.join(home, "console", ".migrated")), "the marker should exist");
 
     fs.writeFileSync(path.join(home, "later.json"), "later");
-    await loadConfigIn(home);
+    var again = await loadConfigIn(home);
+    assert.equal(again.status, 0, again.stderr);
     assert.ok(!fs.existsSync(path.join(home, "console", "later.json")), "a marked home must not be copied again");
   });
 });
