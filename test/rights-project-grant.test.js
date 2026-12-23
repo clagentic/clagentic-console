@@ -35,12 +35,14 @@ osUsers.getLinuxUserHome = function () { return process.env.HOME; };
 
 var queries = 0;
 var openQueries = [];
+var accounts = [];
 var agent = {
   vendor: "claude",
   supportedModels: function () { return Promise.resolve([]); },
   createToolServer: function () { return null; },
-  createQuery: function () {
+  createQuery: function (opts) {
     queries++;
+    accounts.push(opts.adapterOptions && opts.adapterOptions.CLAUDE && opts.adapterOptions.CLAUDE.linuxUser);
     var end;
     var ended = new Promise(function (resolve) { end = resolve; });
     var handle = {
@@ -85,9 +87,16 @@ var ctx = require("../lib/project").createProjectContext({
 var sessionInput = require("../lib/session-input").createSessionInput({ getProject: function () { return ctx; } });
 var { promptsFor } = require("../lib/prompt-registry");
 
+// A console with one user: no user system, so nobody to ask about.
+var alone = require("../lib/project").createProjectContext({
+  cwd: PROJ, slug: "alone", title: "alone", currentVersion: "0.0.0",
+  notificationsModule: { handleNotificationMessage: function () { return false; } },
+});
+
 test.after(async function () {
   openQueries.forEach(function (q) { q.close(); });
   await ctx.destroy({ reason: "test" });
+  await alone.destroy({ reason: "test" });
   fs.rmSync(SANDBOX, { recursive: true, force: true });
 });
 
@@ -112,12 +121,31 @@ function settled(session, before) {
   }, "the turn or its refusal");
 }
 
-function askPlan(session) {
-  return promptsFor(ctx.sm).open(session, "plan", { toolName: "ExitPlanMode", toolInput: {}, vendor: "claude" }, { toolUseId: "plan-" + session.localId }).requestId;
+function askPlan(session, project) {
+  return promptsFor((project || ctx).sm).open(session, "plan", { toolName: "ExitPlanMode", toolInput: {}, vendor: "claude" }, { toolUseId: "plan-" + session.localId }).requestId;
 }
 
-function decide(ws, requestId, extra) {
-  ctx.handleMessage(ws, Object.assign({ type: "prompt_response", kind: "plan", requestId: requestId }, extra));
+function decide(ws, requestId, extra, project) {
+  (project || ctx).handleMessage(ws, Object.assign({ type: "prompt_response", kind: "plan", requestId: requestId }, extra));
+}
+
+// Carries the session's plan out in a fresh context, answered from `ws`, and
+// resolves the session that was opened for it. `change` comes between the
+// answer and the start.
+async function carryOut(session, ws, change, project) {
+  var sm = (project || ctx).sm;
+  var release;
+  session.streamPromise = new Promise(function (resolve) { release = resolve; });
+  var known = new Set(sm.sessions.keys());
+  decide(ws, askPlan(session, project), { decision: "allow_clear_context", planContent: "the plan" }, project);
+  if (change) change();
+  release();
+  var fresh;
+  await until(function () {
+    fresh = Array.from(sm.sessions.values()).find(function (s) { return !known.has(s.localId); });
+    return !!fresh;
+  }, "the fresh session");
+  return fresh;
 }
 
 // Each caller makes the change at the last moment it can still reach the grant,
@@ -138,6 +166,12 @@ var CALLERS = [
     await settled(session, before);
     return session;
   } },
+  { name: "a plan carried out in a fresh context", run: async function (session, change) {
+    var before = queries;
+    var fresh = await carryOut(session, page("owner", session), change);
+    await settled(fresh, before);
+    return fresh;
+  } },
   { name: "an automation", run: async function (session, change) {
     change();
     var out = await sessionInput.fireScheduled({ projectSlug: "grant", sessionId: String(session.localId), prompt: "carry on", recordId: "r1", createdBy: "test" });
@@ -157,8 +191,8 @@ var CALLERS = [
 
 var readStoredUsers = users.readStoredUsers;
 var STATES = [
-  { name: "its owner is removed from the project", may: false, change: function () { allowed = [PEOPLE.colleague.id]; } },
-  { name: "its owner's access cannot be checked", may: false, change: function () {
+  { name: "its owner is removed from the project", may: false, reason: /owner no longer has access/, change: function () { allowed = [PEOPLE.colleague.id]; } },
+  { name: "its owner's access cannot be checked", may: false, reason: /could not be checked/, change: function () {
     users.readStoredUsers = function () { throw new Error("the user file cannot be read"); };
   } },
   { name: "its owner has access", may: true, change: function () {} },
@@ -178,11 +212,39 @@ CALLERS.forEach(function (caller) {
         var refused = result.history
           ? result.history.filter(function (e) { return e.type === "error"; }).map(function (e) { return e.text; }).join(" ")
           : "";
-        assert.doesNotMatch(refused, /no Linux account mapped/);
+        if (result.history && !state.may) assert.match(refused, state.reason);
+        if (state.may) assert.equal(accounts[accounts.length - 1], PEOPLE.owner.linuxUser, "the account the turn starts as");
         if (result.started !== undefined) assert.equal(result.started, state.may, result.reason);
       } finally {
         users.readStoredUsers = readStoredUsers;
       }
     });
+  });
+});
+
+// Who the session opened for a plan belongs to, and who can read it.
+var FRESH = [
+  { name: "a colleague who answers leaves it with the owner", visibility: "shared", owner: "owner", by: "colleague" },
+  { name: "the plan of a private session stays private to its owner", visibility: "private", owner: "owner", by: "owner" },
+  { name: "the plan of a session without an owner opens one without an owner", visibility: "shared", owner: null, by: "admin" },
+  { name: "a console with one user opens it as before", visibility: "shared", owner: null, by: null },
+];
+
+FRESH.forEach(function (row) {
+  test("a plan carried out in a fresh context: " + row.name, async function () {
+    allowed = [PEOPLE.owner.id, PEOPLE.colleague.id];
+    var project = row.by ? ctx : alone;
+    var ownerId = row.owner ? PEOPLE[row.owner].id : null;
+    var session = project.sm.createSessionRaw({ ownerId: ownerId, sessionVisibility: row.visibility, vendor: "claude" });
+    var ws = page(row.by || "owner", session);
+    if (!row.by) delete ws._clagenticUser;
+    var before = queries;
+    var fresh = await carryOut(session, ws, null, project);
+    await settled(fresh, before);
+    assert.equal(fresh.ownerId, ownerId);
+    assert.equal(fresh.sessionVisibility, row.visibility);
+    if (!row.owner) return;
+    assert.equal(projectAccess.canReadSession(PEOPLE.owner, fresh), true, "its owner reads it");
+    assert.equal(projectAccess.canReadSession(PEOPLE.colleague, fresh), row.visibility === "shared", "a colleague reads it");
   });
 });
