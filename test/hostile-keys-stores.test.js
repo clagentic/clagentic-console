@@ -190,3 +190,125 @@ test("removing or calling a server named like an inherited property does not thr
   assert.equal({}.polluted, undefined);
   local.shutdown();
 });
+
+// --- lists kept by a name from a folder or a browser --------------------------
+
+var EventEmitter = require("events");
+var { attachHTTP } = require("../lib/project-http");
+
+var PROJECT = path.join(SANDBOX, "listed-project");
+var FOLDERS = NAMES.concat(["plain"]);
+
+function skillFolders(base, description, version) {
+  FOLDERS.forEach(function (name) {
+    var dir = path.join(base, ".claude", "skills", name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "SKILL.md"),
+      "---\ndescription: " + description + "\nversion: " + version + "\n---\n");
+  });
+}
+skillFolders(process.env.HOME, "from home", "1.0.0");
+skillFolders(PROJECT, "from project", "2.0.0");
+
+// The built-in objects of the process. What a case adds to them is removed
+// again, so that one case cannot answer for the next.
+var SHARED = [Object.prototype, Object, Function.prototype].concat(
+  Object.getOwnPropertyNames(Object.prototype)
+    .map(function (name) { return Object.getOwnPropertyDescriptor(Object.prototype, name).value; })
+    .filter(function (value) { return typeof value === "function" && value !== Object; }));
+
+async function addedToShared(run) {
+  var before = SHARED.map(function (o) { return Object.getOwnPropertyNames(o); });
+  var result;
+  var added = [];
+  try {
+    result = await run();
+  } finally {
+    SHARED.forEach(function (o, i) {
+      Object.getOwnPropertyNames(o).forEach(function (key) {
+        if (before[i].indexOf(key) !== -1) return;
+        added.push(key);
+        delete o[key];
+      });
+    });
+  }
+  return { added: added, result: result };
+}
+
+function route(method, url, body) {
+  var routes = attachHTTP({
+    cwd: PROJECT, slug: "listed", sm: { sessions: new Map() },
+    getOsUserInfoForReq: function () { return null; },
+  });
+  var req = new EventEmitter();
+  req.method = method;
+  req._clagenticAdmit = function () { return { user: null }; };
+  return new Promise(function (resolve) {
+    routes.handleHTTP(req, {
+      writeHead: function () {},
+      end: function (text) { resolve(JSON.parse(text)); },
+    }, url);
+    if (body) {
+      req.emit("data", JSON.stringify(body));
+      req.emit("end");
+    }
+  });
+}
+
+var LISTS = [
+  {
+    name: "the installed skills list holds each folder by its name",
+    run: function () { return route("GET", "/api/installed-skills"); },
+    check: function (answer) {
+      assert.deepEqual(answer.installed.plain, {
+        scope: "both", description: "from home", version: "1.0.0",
+        path: path.join(process.env.HOME, ".claude", "skills", "plain"),
+      });
+      assert.deepEqual(Object.keys(answer.installed).sort(), FOLDERS.slice().sort());
+    },
+  },
+  {
+    name: "a skill update check answers for each name it is asked about",
+    run: function () {
+      return route("POST", "/api/check-skill-updates", {
+        skills: FOLDERS.map(function (name) { return { name: name, url: "none", scope: "project" }; }),
+      });
+    },
+    check: function (answer) {
+      assert.deepEqual(answer.results, FOLDERS.map(function (name) {
+        return { name: name, installed: true, installedVersion: "1.0.0", remoteVersion: "", status: "ok" };
+      }));
+    },
+  },
+  {
+    name: "presence is kept per project name",
+    run: function () {
+      var presence = require("../lib/user-presence");
+      return FOLDERS.map(function (slug) {
+        presence.setPresence(slug, "person", 1, null);
+        return presence.getPresence(slug, "person");
+      });
+    },
+    check: function (kept) {
+      kept.forEach(function (entry) { assert.deepEqual(entry, { sessionId: 1, mateDm: null }); });
+    },
+  },
+  {
+    name: "a sign-in code is looked up per address",
+    run: function () {
+      var smtp = require("../lib/smtp");
+      return NAMES.map(function (email) { return smtp.verifyOtp(email, "000000"); });
+    },
+    check: function (answers) {
+      answers.forEach(function (answer) { assert.deepEqual(answer, { valid: false, error: "No code requested" }); });
+    },
+  },
+];
+
+LISTS.forEach(function (row) {
+  test(row.name, async function () {
+    var got = await addedToShared(row.run);
+    assert.deepEqual(got.added, [], "shared objects are unchanged");
+    row.check(got.result);
+  });
+});
