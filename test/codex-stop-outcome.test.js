@@ -1,18 +1,22 @@
 "use strict";
-// What a stopped Codex turn does until it has ended, through the real bridge and
-// the real Codex adapter. The app-server is a stand-in that takes, refuses or
-// does not answer turn/interrupt and can end; no Codex is run.
+// What a stopped Codex turn does until it has ended, and which process a
+// conversation resumes on, through the real bridge and the real Codex adapter.
+// The app-server is a stand-in that takes, refuses or does not answer
+// turn/interrupt, can end, and refuses to resume a thread another living one has
+// loaded, as Codex does; no Codex is run.
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
 var fs = require("fs");
 var os = require("os");
 var path = require("path");
+var { EventEmitter } = require("events");
 
 var codexAppServerModule = require("../lib/yoke/codex-app-server");
 var servers = [];
 // What turn/interrupt does: "take", "refuse", "silent" or "completes".
 var interrupt = "take";
+var threadCount = 0;
 
 function FakeAppServer() {
   this.resolution = { path: "/usr/local/bin/codex", version: "0.162.1", source: "path" };
@@ -22,20 +26,27 @@ function FakeAppServer() {
   this.answers = [];
   this.handlers = [];
   this.exitListeners = [];
-  this.threads = 0;
+  this.loaded = new Set();
   this.turns = 0;
+  this.alive = true;
+  this.proc = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null, kill: function () {} });
   servers.push(this);
 }
 FakeAppServer.prototype.start = function () { this.started = true; return Promise.resolve(); };
+// The process takes a moment to go, and keeps its threads until it has.
 FakeAppServer.prototype.stop = function () {
   var self = this;
   this.started = false;
   this.stopped = true;
-  setImmediate(function () { self.die(); });
+  setTimeout(function () { self.die(); }, 30);
 };
 FakeAppServer.prototype.die = function () {
+  if (!this.alive) return;
   this.started = false;
+  this.alive = false;
+  this.proc.exitCode = 0;
   this.exitListeners.slice().forEach(function (fn) { fn(); });
+  this.proc.emit("exit");
 };
 FakeAppServer.prototype.onExit = function (fn) {
   var self = this;
@@ -50,8 +61,17 @@ FakeAppServer.prototype.send = function (method, params, timeoutMs) {
   if (method === "initialize") return Promise.resolve({ userAgent: "clagentic-console/0.162.1 (test)" });
   if (method === "model/list") return Promise.resolve({ data: [{ model: "gpt-test", isDefault: true }] });
   if (method === "skills/list") return Promise.resolve({ data: [] });
-  if (method === "thread/start") return Promise.resolve({ thread: { id: "thread-" + (++this.threads) } });
-  if (method === "thread/resume") return Promise.resolve({ thread: { id: params.threadId } });
+  if (method === "thread/start") {
+    var started = "thread-" + (++threadCount);
+    this.loaded.add(started);
+    return Promise.resolve({ thread: { id: started } });
+  }
+  if (method === "thread/resume") {
+    var held = servers.some(function (s) { return s !== self && s.alive && s.loaded.has(params.threadId); });
+    if (held) return Promise.reject(new Error("thread " + params.threadId + " already has an active writer"));
+    this.loaded.add(params.threadId);
+    return Promise.resolve({ thread: { id: params.threadId } });
+  }
   if (method === "turn/start") return Promise.resolve({ turn: { id: params.threadId + "/turn-" + (++this.turns) } });
   if (method === "turn/interrupt") {
     if (interrupt === "take") return Promise.resolve({});
@@ -95,7 +115,12 @@ function pause() { return new Promise(function (resolve) { setTimeout(resolve, 6
 
 async function world() {
   servers.length = 0;
-  var adapter = codexModule.createCodexAdapter({ cwd: tmp, slug: "p", stopTimeoutMs: 20 });
+  var binary = { path: "/usr/local/bin/codex", fileId: "1", version: "0.162.1" };
+  var adapter = codexModule.createCodexAdapter({ cwd: tmp, slug: "p", stopTimeoutMs: 20, binaryProbe: {
+    locate: function () { return binary.path; },
+    fileId: function () { return binary.fileId; },
+    resolve: function () { return { path: binary.path, version: binary.version }; },
+  } });
   var sm = {
     sessions: new Map(), modelsByVendor: {}, availableVendors: [], installedVendors: [], defaultVendor: "codex",
     currentBetas: [],
@@ -113,7 +138,7 @@ async function world() {
   async function running(text) {
     var session = {
       localId: ++localIds, vendor: "codex", isProcessing: true, history: [], blocks: {}, sentToolResults: {},
-      pendingPermissions: {}, pendingAskUser: {}, pendingElicitations: {}, activeTaskToolIds: {},
+      pendingPermissions: {}, pendingAskUser: {}, pendingElicitations: {}, activeTaskToolIds: {}, messageUUIDs: [],
       told: [], _isCountedLive: false,
     };
     sm.sessions.set(session.localId, session);
@@ -124,13 +149,31 @@ async function world() {
     session.threadId = call.params.threadId;
     session.server = servers[servers.length - 1];
     session.turnId = session.threadId + "/turn-" + session.server.turns;
+    session.cliSessionId = session.threadId;
     return session;
+  }
+
+  // A further message, delivered as one from the page is.
+  function say(session, text) {
+    var queried = !!session.queryInstance;
+    session.isProcessing = true;
+    if (queried) bridge.pushMessage(session, text);
+    else bridge.startQuery(session, text, null, null);
+  }
+
+  // The process and the turn that took a message, once one has.
+  async function taken(text) {
+    await until(function () { return texts().indexOf(text) !== -1; }, "the turn of " + text);
+    var server = servers.filter(function (s) {
+      return s.calls.some(function (c) { return c.method === "turn/start" && c.params.input[0].text === text; });
+    })[0];
+    return { server: server, turnId: function (session) { return session.threadId + "/turn-" + server.turns; } };
   }
   function turnsOf() {
     return servers.reduce(function (all, s) { return all.concat(s.calls.filter(function (c) { return c.method === "turn/start"; })); }, []);
   }
   function texts() { return turnsOf().map(function (c) { return c.params.input[0].text; }); }
-  return { bridge: bridge, sm: sm, adapter: adapter, running: running, texts: texts };
+  return { bridge: bridge, sm: sm, adapter: adapter, running: running, say: say, taken: taken, texts: texts, binary: binary };
 }
 
 function count(session, type) { return session.told.filter(function (m) { return m.type === type; }).length; }
@@ -246,16 +289,70 @@ var rows = [
     assert.equal(a.isProcessing, true);
     assert.notEqual(servers[servers.length - 1], a.server);
   } },
-  { name: "a message queued in a conversation that leaves the process is sent from a new one", interrupt: "refuse", run: async function (w, a) {
+  { name: "a second stop Codex takes: the waiting message runs on the process that holds the conversation", interrupt: "refuse", run: async function (w, a) {
     var b = await w.running("other");
-    w.bridge.pushMessage(b, "queued");
     w.bridge.stopAllTasks(a);
     await pause();
+    w.say(a, "waiting");
+    interrupt = "take";
+    w.bridge.stopAllTasks(a);
+    assert.equal((await w.taken("waiting")).server, a.server);
+    await pause();
+    assert.equal(count(a, "error"), 0, JSON.stringify(a.told));
+    assert.equal(b.isProcessing, true);
+  } },
+  { name: "conversations without a turn stay until the process ends, then resume on a new one", interrupt: "refuse", run: async function (w, a) {
+    var b = await w.running("other");
+    var c = await w.running("third");
+    c.server.complete(c.threadId, c.turnId);
+    await ended(c);
+    w.bridge.stopAllTasks(a);
+    await pause();
+    w.say(c, "while it waits");
+    var more = await w.taken("while it waits");
+    assert.equal(more.server, a.server);
     b.server.complete(b.threadId, b.turnId);
-    await until(function () { return w.texts().indexOf("queued") !== -1; }, "the queued message");
-    var sent = servers[servers.length - 1];
-    assert.notEqual(sent, a.server);
-    assert.equal(sent.calls.filter(function (c) { return c.method === "thread/resume"; })[0].params.threadId, b.threadId);
+    await pause();
+    assert.equal(a.server.stopped, false, "a further turn postpones the end");
+    more.server.complete(c.threadId, more.turnId(c));
+    await ended(a);
+    await until(function () { return !c.queryInstance; }, "the query to end with the process");
+    var told = c.told.length;
+    w.say(c, "afterwards");
+    var after = await w.taken("afterwards");
+    assert.notEqual(after.server, a.server);
+    assert.equal(after.server.calls.filter(function (x) { return x.method === "thread/resume"; })[0].params.threadId, c.threadId);
+    await pause();
+    assert.equal(c.told.slice(told).filter(function (m) { return m.type === "error"; }).length, 0, JSON.stringify(c.told));
+  } },
+  { name: "a message that arrives while the process is being ended waits and then starts", interrupt: "refuse", run: async function (w, a) {
+    var c = await w.running("third");
+    c.server.complete(c.threadId, c.turnId);
+    await ended(c);
+    w.bridge.stopAllTasks(a);
+    await until(function () { return a.server.stopped; }, "the process to be ended");
+    assert.equal(a.server.alive, true, "not gone yet");
+    w.say(c, "late");
+    w.say(a, "late too");
+    assert.notEqual((await w.taken("late")).server, a.server);
+    assert.notEqual((await w.taken("late too")).server, a.server);
+    await pause();
+    assert.equal(count(c, "error") + count(a, "error"), 0, JSON.stringify(c.told.concat(a.told)));
+  } },
+  { name: "a changed Codex binary: an idle conversation resumes on the old process while it lives", interrupt: "take", run: async function (w, a) {
+    var b = await w.running("other");
+    a.server.complete(a.threadId, a.turnId);
+    await ended(a);
+    a.queryInstance.close();
+    w.bridge.detachQuery(a, "idle reap");
+    w.binary.fileId = "2";
+    w.binary.version = "0.163.0";
+    var c = await w.running("new conversation");
+    assert.notEqual(c.server, a.server);
+    w.say(a, "again");
+    assert.equal((await w.taken("again")).server, b.server);
+    await pause();
+    assert.equal(count(a, "error"), 0, JSON.stringify(a.told));
   } },
   { name: "the process ending by itself ends a turn nobody stopped, with a line", interrupt: "take", run: async function (w, a) {
     a.server.die();
