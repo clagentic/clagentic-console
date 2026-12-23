@@ -98,6 +98,8 @@ var codexModule = require("../lib/yoke/adapters/codex");
 var { createSDKBridge, getActiveLiveCount } = require("../lib/sdk-bridge");
 var { createSessionManager } = require("../lib/sessions");
 var sessionEnd = require("../lib/session-end");
+var { createSessionInput } = require("../lib/session-input");
+var { createOutboundLedger } = require("../lib/outbound-ledger");
 
 var tmp = fs.mkdtempSync(path.join(os.tmpdir(), "codex-stop-"));
 var localIds = 0;
@@ -138,15 +140,20 @@ async function world(stored) {
     onProcessingChanged: function () {}, getConfig: null, getRightsRefusal: function () { return rights.refusal; },
   });
 
-  // A session with a turn under way, as a message from the page starts it.
-  async function running(text) {
+  function create() {
     var session = stored ? sm.createSession({ vendor: "codex", activate: false }) : {
       localId: ++localIds, vendor: "codex", history: [], blocks: {}, sentToolResults: {},
       pendingPermissions: {}, pendingAskUser: {}, pendingElicitations: {}, activeTaskToolIds: {}, messageUUIDs: [],
       told: [], _isCountedLive: false,
     };
-    session.isProcessing = true;
     if (!stored) sm.sessions.set(session.localId, session);
+    return session;
+  }
+
+  // A session with a turn under way, as a message from the page starts it.
+  async function running(text) {
+    var session = create();
+    session.isProcessing = true;
     var before = turnsOf().length;
     await bridge.startQuery(session, text, null, null);
     await until(function () { return turnsOf().length > before; }, "the turn of " + text);
@@ -178,7 +185,46 @@ async function world(stored) {
     return servers.reduce(function (all, s) { return all.concat(s.calls.filter(function (c) { return c.method === "turn/start"; })); }, []);
   }
   function texts() { return turnsOf().map(function (c) { return c.params.input[0].text; }); }
-  return { bridge: bridge, sm: sm, adapter: adapter, running: running, say: say, taken: taken, texts: texts, binary: binary, rights: rights };
+  // end-session and send-input, as the daemon's socket calls them.
+  var input = createSessionInput({
+    getProject: function () {
+      return { cwd: tmp, sm: sm, sdk: bridge, send: function () {}, onProcessingChanged: function () {},
+        getLinuxUserForSession: function () { return null; } };
+    },
+    outboundLedger: createOutboundLedger({ getBaseDir: function () { return tmp; }, now: Date.now,
+      log: { error: function () {}, warn: function () {}, log: function () {} } }),
+    now: Date.now,
+  });
+  function end(session) { return input.endSession({ projectSlug: "p", sessionId: String(session.localId) }); }
+  function send(session, prompt) { return input.sendInput({ projectSlug: "p", sessionId: String(session.localId), prompt: prompt }); }
+
+  // Keeps a start back until the row lets it go: at the adapter's createQuery,
+  // or earlier, at its init, while the agent is being made ready and the start
+  // has no abort signal yet.
+  function holdStart(point) {
+    var gate = { reached: false, made: false, closed: false };
+    var held = new Promise(function (resolve, reject) { gate.release = resolve; gate.fail = reject; });
+    var create = adapter.createQuery;
+    adapter.createQuery = function (queryOpts) {
+      adapter.createQuery = create;
+      return create.call(adapter, queryOpts).then(function (handle) {
+        gate.made = true;
+        var close = handle.close;
+        handle.close = function () { gate.closed = true; return close.apply(this, arguments); };
+        return handle;
+      });
+    };
+    var real = adapter[point];
+    if (point === "init") sm.modelsByVendor = {};
+    adapter[point] = function (arg) {
+      adapter[point] = real;
+      gate.reached = true;
+      return held.then(function () { return real.call(adapter, arg); });
+    };
+    return gate;
+  }
+
+  return { create: create, end: end, send: send, holdStart: holdStart, bridge: bridge, sm: sm, adapter: adapter, running: running, say: say, taken: taken, texts: texts, binary: binary, rights: rights };
 }
 
 function count(session, type) { return session.told.filter(function (m) { return m.type === type; }).length; }
@@ -197,6 +243,22 @@ function assertStillRunning(session) {
 }
 
 var rows = [
+  { name: "a waiting message cannot be started, then end-session: the others are never sent", interrupt: "take", stored: true, run: async function (w, a) {
+    w.bridge.stopAllTasks(a);
+    w.bridge.pushMessage(a, "first waiting");
+    w.bridge.pushMessage(a, "second waiting");
+    var gate = w.holdStart("createQuery");
+    await until(function () { return gate.reached; }, "the start of the waiting message");
+    gate.fail(new Error("no Codex"));
+    await ended(a);
+    await pause();
+    assert.equal(w.end(a).result, "already-ended");
+    await w.send(a, "afterwards");
+    var later = await w.taken("afterwards");
+    later.server.complete(a.cliSessionId, later.turnId({ threadId: a.cliSessionId }));
+    await pause();
+    assert.equal(w.texts().indexOf("second waiting"), -1);
+  } },
   { name: "a stop Codex takes ends the turn with nothing added", interrupt: "take", run: async function (w, a) {
     w.bridge.stopAllTasks(a);
     await ended(a);
