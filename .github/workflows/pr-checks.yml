@@ -95,6 +95,14 @@ jobs:
       - name: Run test suite
         run: npm test
 
+      # The rows that need a second Linux account run here, as root. The variable
+      # that names the account makes them required: with it set, none is skipped.
+      - name: Run the rows that need a second account
+        run: |
+          sudo useradd --create-home console-test-account
+          sudo env "PATH=$PATH" "HOME=$(sudo mktemp -d)" CLAGENTIC_CONSOLE_TEST_ACCOUNT=console-test-account \
+            "$(command -v node)" --require ./test/helpers/per-process-tmpdir.js --test test/os-users-real-account.test.js
+
   test-gate:
     # Fail-closed aggregation: `needs: test` + `if: always()` means this job
     # still runs (and fails) when `test` fails or is cancelled, turning that
