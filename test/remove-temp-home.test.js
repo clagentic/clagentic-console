@@ -107,19 +107,48 @@ test("removeTempHome fails naming the pid of a child that outlives the bound", a
 // A launcher that starts a detached writer and exits at once: the writer is
 // re-parented, as the claude process a daemon started is when the daemon exits
 // first, so the test has no handle to it. Only its environment ties it back.
+// A removal can land between its two steps; it then goes on at the next tick,
+// as a program does that makes its folder again.
+var ORPHAN_WRITER = [
+  "var fs = require('fs'); var home = process.argv[1];",
+  "setInterval(function () {",
+  "  try {",
+  "    fs.mkdirSync(home + '/console', { recursive: true });",
+  "    fs.writeFileSync(home + '/console/state.json', String(Date.now()));",
+  "  } catch (e) {",
+  "    if (e.code !== 'ENOENT') throw e;",
+  "  }",
+  "}, 10);",
+].join("\n");
+
 var ORPHAN_LAUNCHER = [
   "var cp = require('child_process');",
-  "var writer = [",
-  "  \"var fs = require('fs'); var home = process.argv[1];\",",
-  "  \"setInterval(function () {\",",
-  "  \"  fs.mkdirSync(home + '/console', { recursive: true });\",",
-  "  \"  fs.writeFileSync(home + '/console/state.json', String(Date.now()));\",",
-  "  \"}, 10);\",",
-  "].join('\\n');",
+  "var writer = " + JSON.stringify(ORPHAN_WRITER) + ";",
   "var w = cp.spawn(process.execPath, ['-e', writer, process.argv[1]], { detached: true, stdio: 'ignore' });",
   "w.unref();",
   "process.stdout.write(String(w.pid));",
 ].join("\n");
+
+test("the stand-in writer goes on when its folder is removed between its two steps", async function () {
+  var home = makeHome();
+  var forced = [
+    "var real = require('fs').mkdirSync; var once = true;",
+    "require('fs').mkdirSync = function (dir, opts) {",
+    "  real(dir, opts);",
+    "  if (once) { once = false; require('fs').rmSync(dir, { recursive: true, force: true }); }",
+    "};",
+  ].join("\n");
+  var child = spawn(process.execPath, ["-e", forced + "\n" + ORPHAN_WRITER, home], { stdio: "ignore" });
+  var exited = new Promise(function (resolve) { child.once("exit", resolve); });
+  try {
+    assert.equal(await waitFor(function () { return fs.existsSync(path.join(home, "console", "state.json")); }, 15000), true,
+      "it wrote after the removal");
+  } finally {
+    child.kill("SIGKILL");
+    await exited;
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
 
 test("removeTempHome stops an orphaned writer that carries the harness token", { skip: NO_PROC }, async function () {
   var home = makeHome();

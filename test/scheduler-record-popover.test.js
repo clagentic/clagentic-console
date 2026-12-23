@@ -72,6 +72,9 @@ function fire(el) {
   (el._listeners.click || []).slice().forEach(function (fn) { fn({ stopPropagation: function () {}, target: el }); });
 }
 
+// Set by a row to hold back what waits for the skill check.
+var held = null;
+
 // A browser with the real scheduler open on the calendar; `sent` is every frame
 // the page put on the socket since it opened.
 async function scheduler(t, view, records) {
@@ -100,6 +103,7 @@ async function scheduler(t, view, records) {
   mod.initScheduler({
     currentSlug: "proj-a",
     ws: { readyState: 1, send: function (body) { sent.push(JSON.parse(body)); } },
+    requireClayRalph: function (fn) { if (held) held.push(fn); else fn(); },
     getProjects: function () { return [{ slug: "proj-a", title: "A" }, { slug: "proj-b", title: "B" }]; },
   });
   mod.openSchedulerToTab("calendar");
@@ -107,7 +111,9 @@ async function scheduler(t, view, records) {
   var panel = byId["app"].children[0];
   if (view === "week") fire(panel.querySelector('.scheduler-view-btn[data-view="week"]'));
   sent.length = 0;
-  return { mod: mod, sent: sent, byId: byId, panel: panel, popover: byId["schedule-popover"] };
+  var config = await import(dom.moduleUrl("scheduler-config.js"));
+  var store = (await import(dom.moduleUrl("store.js"))).store;
+  return { store: store, config: config, mod: mod, sent: sent, byId: byId, panel: panel, popover: byId["schedule-popover"] };
 }
 
 var SCHEDULE = { id: "s1", name: "Nightly", source: "schedule", cron: "0 9 * * *", enabled: true, projectSlug: "proj-a" };
@@ -128,6 +134,11 @@ function popoverOpen(s) { return !s.popover.classList.contains("hidden"); }
 
 var VIEWS = ["month", "week"];
 
+// The server's answer to a form request.
+function answerTo(request, result) {
+  return Object.assign({ request: request.type, formId: request.formId }, result);
+}
+
 var ACTIONS = [
   { name: "Edit opens the edit modal for the record",
     run: function (s) {
@@ -136,6 +147,102 @@ var ACTIONS = [
       assert.equal(s.byId["schedule-create-popover"].classList.contains("hidden"), false, "the edit modal is shown");
       assert.equal(popoverOpen(s), false, "the record popover closed");
       return [];
+    } },
+  { name: "an edit saved keeps the form open until the server has taken it",
+    run: function (s) {
+      fire(popoverButton(s, "edit"));
+      var form = s.byId["schedule-create-popover"];
+      var submit = s.byId["sched-create-submit"];
+      s.byId["sched-create-task"].value = "loop_a";
+      s.byId["sched-create-date"].value = "2999-01-01";
+      s.byId["sched-create-date-picker"].value = "2999-01-01";
+      fire(submit);
+      assert.equal(form.classList.contains("hidden"), false, "open while the answer is to come");
+      fire(submit);
+      assert.equal(s.sent.length, 1, "not sent twice meanwhile");
+      s.config.handleScheduleFormAsked(s.sent[0]);
+      assert.equal(form.classList.contains("hidden"), false, "open through a question");
+      s.config.handleScheduleFormResult(answerTo(s.sent[0], { ok: true }));
+      assert.equal(form.classList.contains("hidden"), true, "closed once taken");
+      return [s.sent[0]];
+    } },
+  { name: "an error answer or a lost connection keeps the form, says why and lets it be sent again",
+    run: function (s) {
+      fire(popoverButton(s, "edit"));
+      var form = s.byId["schedule-create-popover"];
+      var submit = s.byId["sched-create-submit"];
+      ["sched-create-date", "sched-create-date-picker"].forEach(function (id) { s.byId[id].value = "2999-01-01"; });
+      s.byId["sched-create-task"].value = "loop_a";
+      fire(submit);
+      s.config.handleScheduleFormResult(answerTo(s.sent[0], { ok: false, text: "Record not found" }));
+      assert.equal(s.byId["sched-create-error"].textContent, "Record not found");
+      assert.equal(form.classList.contains("hidden"), false);
+      fire(submit);
+      s.store.set({ connected: false });
+      assert.match(s.byId["sched-create-error"].textContent, /connection was lost/);
+      s.store.set({ connected: true });
+      fire(submit);
+      assert.equal(s.sent.length, 3);
+      assert.equal(s.byId["sched-create-title"].value, "Nightly");
+      return s.sent.slice();
+    } },
+  { name: "a yes to the question sends the form again, so a second click does not; after a cancel it does",
+    run: function (s) {
+      fire(popoverButton(s, "edit"));
+      var submit = s.byId["sched-create-submit"];
+      ["sched-create-date", "sched-create-date-picker"].forEach(function (id) { s.byId[id].value = "2999-01-01"; });
+      s.byId["sched-create-task"].value = "loop_a";
+      fire(submit);
+      s.config.handleScheduleFormAsked(s.sent[0]);
+      s.config.handleScheduleFormResent(s.sent[0]);
+      fire(submit);
+      assert.equal(s.sent.length, 1, "not sent again after a yes");
+      s.config.handleScheduleFormAsked(s.sent[0]);
+      fire(submit);
+      assert.equal(s.sent.length, 2, "sent again after a cancel");
+      return s.sent.slice();
+    } },
+  { name: "a form closed and opened again takes neither the answer nor the question of the one before",
+    run: function (s) {
+      var form = s.byId["schedule-create-popover"];
+      var submit = s.byId["sched-create-submit"];
+      function open() {
+        fire(eventFor(s, "s1"));
+        fire(popoverButton(s, "edit"));
+        ["sched-create-date", "sched-create-date-picker"].forEach(function (id) { s.byId[id].value = "2999-01-01"; });
+        s.byId["sched-create-task"].value = "loop_a";
+        fire(submit);
+      }
+      fire(popoverButton(s, "edit"));
+      ["sched-create-date", "sched-create-date-picker"].forEach(function (id) { s.byId[id].value = "2999-01-01"; });
+      s.byId["sched-create-task"].value = "loop_a";
+      fire(submit);
+      s.config.closeCreateModal();
+      open();
+      assert.notEqual(s.sent[0].formId, s.sent[1].formId, "each request has its own id");
+      s.config.handleScheduleFormAsked(s.sent[0]);
+      s.config.handleScheduleFormResult(answerTo(s.sent[0], { ok: true }));
+      assert.equal(form.classList.contains("hidden"), false, "the open form stays");
+      fire(submit);
+      assert.equal(s.sent.length, 2, "and is not sent twice");
+      s.config.handleScheduleFormResult(answerTo(s.sent[1], { ok: true }));
+      assert.equal(form.classList.contains("hidden"), true, "its own answer closes it");
+      return s.sent.slice();
+    } },
+  { name: "a form submitted twice at once is sent once",
+    run: function (s) {
+      fire(popoverButton(s, "edit"));
+      ["sched-create-date", "sched-create-date-picker"].forEach(function (id) { s.byId[id].value = "2999-01-01"; });
+      s.byId["sched-create-task"].value = "loop_a";
+      held = [];
+      fire(s.byId["sched-create-submit"]);
+      fire(s.byId["sched-create-submit"]);
+      var waiting = held;
+      held = null;
+      assert.equal(waiting.length, 2);
+      waiting.forEach(function (fn) { fn(); });
+      assert.equal(s.sent.length, 1);
+      return s.sent.slice();
     } },
   { name: "Pause sends loop_registry_toggle",
     run: function (s) { fire(popoverButton(s, "toggle")); return [{ type: "loop_registry_toggle", id: "s1" }]; } },

@@ -144,6 +144,8 @@ var ORIGINAL_CASE_LABELS = [
   "instructions_list_result", "instructions_read_result", "instructions_write_result",
   // The live context occupancy a Codex turn reports while it runs.
   "context_live",
+  // The question before a loop's files are taken on, and the answer to a loop form.
+  "loop_text_confirm", "loop_form_result",
 ];
 
 var REGISTRY_FILES = [

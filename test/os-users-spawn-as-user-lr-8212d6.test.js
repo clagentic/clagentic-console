@@ -108,6 +108,9 @@ function fakeExecFileSync(cmd, args, options) {
   if (answered !== undefined) return answered;
   if (cmd === CODEX_STAND_IN) return "codex-cli 0.162.1\n";
   record(cmd, args, options);
+  // The process of an account that handles a loop's files is really run, as
+  // whoever runs the suite: what it was to run as is read from the record.
+  if (isFilesCall({ args: args || [] })) return runFilesCall(args, options);
   var failure = W.failOn ? W.failOn(args || []) : null;
   if (failure) throw failure;
   if (W.onRun) W.onRun(args || [], options || {});
@@ -115,6 +118,22 @@ function fakeExecFileSync(cmd, args, options) {
   if ((args || []).indexOf("config") !== -1) return "";
   var asAccount = cmd === process.execPath || isSetpriv(cmd) || (options && options.uid !== undefined);
   return asAccount ? W.output : "";
+}
+
+// loop-files.js is loaded only after the recorder is in place.
+function isFilesCall(call) {
+  var script = require("../lib/loop-files").SCRIPT;
+  return !!script && call.args.indexOf(script) !== -1;
+}
+
+// `W.files`, when a row sets it, changes how that process behaves.
+function runFilesCall(args, options) {
+  var opts = Object.assign({}, options);
+  delete opts.uid;
+  delete opts.gid;
+  var script = args[args.length - 1];
+  if (W.files) return W.files(script, opts);
+  return real.execFileSync(process.execPath, ["-e", script], opts);
 }
 
 function fakeChild() {
@@ -1027,6 +1046,7 @@ GIT_ROUTES.forEach(function (route) {
       calls.forEach(function (call, i) {
         var argv = projectGit.buildArgs(route.argvs[i], []);
         assert.deepEqual(call.args.slice(-argv.length), argv);
+        assert.deepEqual(call.args.filter(function (a) { return a.indexOf("--ignore-submodules") === 0; }), route.extra || []);
       });
     } finally {
       W = null;
@@ -1105,9 +1125,10 @@ function fakeRelay() {
 
 // A loop attached to `repo` with a prompt and a judge on disk, its sessions and
 // messages recorded. The ten-minute watchdogs are never armed, so none outlives the test.
-function loopHarness(repo, osUsersOn) {
+// `restarted`: a second engine on the saved state, which the harness leaves as loaded.
+function loopHarness(repo, osUsersOn, restarted) {
   var noop = function () {};
-  var h = { sent: [], started: [], sessions: new Map(), next: 1, made: [] };
+  var h = { sent: [], broadcast: [], direct: [], started: [], sessions: new Map(), next: 1, made: [] };
   var ctx = {
     cwd: repo, slug: "loop-git", osUsers: osUsersOn,
     sm: {
@@ -1124,13 +1145,16 @@ function loopHarness(repo, osUsersOn) {
       recordHistoryEntry: function (sess, obj) { sess.history.push(obj); },
     },
     sdk: { startQuery: function (session, text) { h.started.push({ session: session, text: text }); } },
-    send: function (msg) { h.sent.push(msg); }, sendTo: function (ws, msg) { h.sent.push(msg); }, sendToSession: noop,
+    send: function (msg) { h.sent.push(msg); h.broadcast.push(msg); },
+    sendTo: function (ws, msg) { h.sent.push(msg); h.direct.push({ ws: ws, msg: msg }); }, sendToSession: noop,
     pushModule: null, notificationsModule: null,
     getHubSchedules: function () { return []; }, getAllProjectSessions: function () { return []; },
     getStatus: noop, getLinuxUserForSession: function () { return null; }, onProcessingChanged: noop, hydrateImageRefs: noop,
   };
+  h.sm = ctx.sm;
   h.engine = require("../lib/project-loop").attachLoop(ctx);
   h.engine.stopTimer();
+  if (restarted) return h;
   var dir = path.join(repo, ".claude", "loops", "loop-git");
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, "PROMPT.md"), "Do the task.");
@@ -1426,12 +1450,39 @@ function personSocket(h, acct) {
 function loopWorld(fn) {
   W = newWorld({ accounts: [GROUPED, PLAIN], output: "abc123\n", users: {} });
   [GROUPED, PLAIN].forEach(function (a) { W.users["u-" + a.name] = userOf(a); });
-  try { return fn(); } finally { W = null; }
+  // The stand-in setpriv is found first, for the accounts with groups.
+  var path0 = process.env.PATH;
+  process.env.PATH = BIN_WITH + path.delimiter + path0;
+  function restore() { W = null; process.env.PATH = path0; }
+  var out;
+  try { out = fn(); } catch (e) { restore(); throw e; }
+  return Promise.resolve(out).finally(restore);
 }
+
+function asked(h, from) {
+  return h.sent.slice(from || 0).filter(function (m) { return m.type === "loop_text_confirm"; });
+}
+
+// The person's page: sends a request and, when asked to take the files on,
+// says yes. Returns the question, if there was one.
+function answering(h, acct) {
+  var send = personSocket(h, acct);
+  return function (msg) {
+    var from = h.sent.length;
+    send(msg);
+    var ask = asked(h, from)[0];
+    if (ask) send(Object.assign({}, ask.request, { seenText: ask.fingerprint }));
+    return ask;
+  };
+}
+
+function loopPath(h, name) { return path.join(h.repo, ".claude", "loops", "loop_rec", name); }
 
 function toasts(h) { return h.sent.filter(function (m) { return m.type === "toast"; }).map(function (m) { return m.message; }); }
 
-function loopCase(personId, osUsersOn) {
+// A loop with a yearly schedule; with a person, one who has taken its text on.
+// `before` changes the files first.
+function loopCase(personId, osUsersOn, before) {
   var repo = gitRepo("person-repo-");
   var h = loopHarness(repo, osUsersOn !== false);
   var dir = path.join(repo, ".claude", "loops", "loop_rec");
@@ -1443,6 +1494,12 @@ function loopCase(personId, osUsersOn) {
   h.engine.loopRegistry.register({ id: "loop_rec", name: "rec", cron: "0 0 1 1 *", source: "task", personId: personId });
   h.record = function () { return h.engine.loopRegistry.getById("loop_rec"); };
   h.repo = repo;
+  if (before) before(dir);
+  var person = [GROUPED, PLAIN].filter(function (a) { return "u-" + a.name === personId; })[0];
+  if (person && osUsersOn !== false) {
+    answering(h, person)({ type: "loop_registry_update", id: "loop_rec", data: { cron: "0 0 1 1 *" } });
+    h.sent.length = 0;
+  }
   return h;
 }
 
@@ -1459,21 +1516,21 @@ var U_GROUPED = "u-" + GROUPED.name;
 var LOOP_PERSON_ROWS = [
   { id: "a loop started by a person runs as that person", drive: function () {
     var h = loopCase(null);
-    personSocket(h, PLAIN)({ type: "loop_start", maxIterations: 1 });
+    answering(h, PLAIN)({ type: "loop_start", maxIterations: 1 });
     ran(h, PLAIN);
     assert.equal(h.record().personId, "u-" + PLAIN.name);
   } },
   { id: "a loop run again runs as the person who ran it again", drive: function () {
     var h = loopCase(U_GROUPED);
-    personSocket(h, PLAIN)({ type: "loop_registry_rerun", id: "loop_rec" });
+    answering(h, PLAIN)({ type: "loop_registry_rerun", id: "loop_rec" });
     ran(h, PLAIN);
     assert.deepEqual(toasts(h), [NOW_YOURS]);
   } },
-  { id: "a loop resumed after a restart runs as the person recorded for it", drive: function () {
+  { id: "a loop resumed after a restart goes on as the run's own person", drive: function () {
     var h = loopCase(U_GROUPED);
-    Object.assign(h.engine.loopState, { active: true, phase: "executing", iteration: 1, maxIterations: 3, personId: "u-" + PLAIN.name });
+    Object.assign(h.engine.loopState, { active: true, phase: "executing", iteration: 1, maxIterations: 3, personId: "u-" + PLAIN.name, promptText: "Do the task.", judgeText: "Done." });
     withSetpriv(function () { withoutWatchdogs(function () { h.engine.resumeLoop(); }); });
-    assert.equal(h.made[0].ownerId, U_GROUPED);
+    assert.equal(h.made[0].ownerId, "u-" + PLAIN.name);
   } },
   { id: "a loop started by its schedule runs as the person recorded for it", drive: function () {
     var h = loopCase(U_GROUPED);
@@ -1495,9 +1552,12 @@ var LOOP_PERSON_ROWS = [
     assert.match(said, NOT_RUN);
     assert.equal(h.record().lastRunResult, said);
     assert.equal(h.engine.getSchedules()[0].notRunning, said);
-    personSocket(h, PLAIN)({ type: "loop_registry_update", id: "loop_rec", data: { cron: "0 0 1 1 *" } });
+    answering(h, PLAIN)({ type: "loop_registry_update", id: "loop_rec", data: { cron: "0 0 1 1 *" } });
     assert.equal(h.engine.getSchedules()[0].notRunning, undefined);
     assert.equal(h.record().personId, "u-" + PLAIN.name);
+    var next = loopHarness(h.repo, true);
+    tickWithSetpriv(next);
+    ran(next, PLAIN);
   } },
   { id: "a schedule whose person is gone does not run", drive: function () {
     var h = loopCase("u-nobody");
@@ -1517,7 +1577,7 @@ var LOOP_PERSON_ROWS = [
   } },
   { id: "a queued message is taken from the loop's person only", drive: function () {
     var h = loopCase(null);
-    personSocket(h, PLAIN)({ type: "loop_start", maxIterations: 1 });
+    answering(h, PLAIN)({ type: "loop_start", maxIterations: 1 });
     personSocket(h, GROUPED)({ type: "loop_message", text: "hello" });
     assert.deepEqual(h.engine.loopState.pendingUserMessages, []);
     personSocket(h, PLAIN)({ type: "loop_message", text: "hello" });
@@ -1531,15 +1591,18 @@ var LOOP_PERSON_ROWS = [
   { id: "a new time", msg: { type: "loop_registry_update", data: { cron: "0 1 1 1 *" } }, claims: true },
   { id: "a save without a change", msg: { type: "loop_registry_update", data: { cron: "0 0 1 1 *" } }, claims: true },
   { id: "the tool approval setting", msg: { type: "loop_registry_update", data: { approveToolsAutomatically: false } }, claims: true },
-  { id: "pausing it", msg: { type: "loop_registry_toggle" }, claims: true },
+  { id: "pausing it", msg: { type: "loop_registry_toggle" }, claims: false },
+  { id: "removing it", msg: { type: "loop_registry_remove" }, claims: false, gone: true },
   { id: "its prompt", msg: { type: "loop_registry_save_files", prompt: "other" }, claims: true },
   { id: "a new name", msg: { type: "loop_registry_rename", name: "renamed" }, claims: false },
   { id: "a new name and colour", msg: { type: "loop_registry_update", data: { name: "renamed", color: "red" } }, claims: false },
 ].forEach(function (change) {
   LOOP_PERSON_ROWS.push({ id: "another person's change of a loop, " + change.id + (change.claims ? ", makes it theirs" : ", leaves it"), drive: function () {
     var h = loopCase(U_GROUPED);
-    personSocket(h, PLAIN)(Object.assign({ id: "loop_rec" }, change.msg));
-    assert.equal(h.record().personId, change.claims ? "u-" + PLAIN.name : U_GROUPED);
+    var ask = answering(h, PLAIN)(Object.assign({ id: "loop_rec" }, change.msg));
+    assert.equal(!!ask, change.claims, "asked only when it makes the loop theirs");
+    if (change.gone) assert.equal(h.record(), null);
+    else assert.equal(h.record().personId, change.claims ? "u-" + PLAIN.name : U_GROUPED);
     assert.deepEqual(toasts(h), change.claims ? [NOW_YOURS] : []);
   } });
 });
@@ -1548,8 +1611,8 @@ LOOP_PERSON_ROWS.push(
   { id: "the sentence: said on a change of person, not for the same person, never without os-users mode", drive: function () {
     var h = loopCase(U_GROUPED);
     var save = { type: "loop_registry_update", id: "loop_rec", data: { cron: "0 1 1 1 *" } };
-    personSocket(h, PLAIN)(save);
-    personSocket(h, PLAIN)(save);
+    answering(h, PLAIN)(save);
+    assert.equal(answering(h, PLAIN)(save), undefined, "what they took on is not asked about again");
     assert.deepEqual(toasts(h), [NOW_YOURS]);
     var off = loopCase(null, false);
     personSocket(off, PLAIN)(save);
@@ -1559,6 +1622,7 @@ LOOP_PERSON_ROWS.push(
     var h = loopCase(null, false);
     withoutWatchdogs(function () { h.engine.startLoop({ maxIterations: 1 }); });
     assert.equal(h.made[0].ownerId, null);
+    assert.ok(gitCalls().length > 0, "a git call was recorded");
     gitCalls().forEach(function (call) { assert.equal(call.command, "git"); assert.equal(call.options.uid, undefined); });
   } }
 );
@@ -1589,7 +1653,7 @@ function refusedByTick(h) {
 LOOP_PERSON_ROWS.push(
   { id: "the sessions of a running loop are its person's alone", drive: function () {
     var h = loopCase(null);
-    personSocket(h, PLAIN)({ type: "loop_start", maxIterations: 2 });
+    answering(h, PLAIN)({ type: "loop_start", maxIterations: 2 });
     withSetpriv(function () { withoutWatchdogs(function () {
       var coder = h.made[0];
       coder.history.push({ type: "done", code: 0 });
@@ -1612,7 +1676,7 @@ LOOP_PERSON_ROWS.push(
     h.engine.loopRegistry.updateRecord("loop_rec", end[1]);
     refusedByTick(h);
     assert.equal(h.record().runs.length, 1, "the refusal is in the runs");
-    h.engine.loopRegistry.updateRecord("loop_rec", { personId: "u-" + PLAIN.name });
+    answering(h, PLAIN)({ type: "loop_registry_update", id: "loop_rec", data: { cron: "0 0 1 1 *" } });
     var next = loopHarness(h.repo, true);
     withSetpriv(function () { withoutWatchdogs(function () { refusedByTick(next); }); });
     assert.equal(next.made.length, 1, "the schedule still runs");
@@ -1634,18 +1698,37 @@ LOOP_PERSON_ROWS.push(
       });
       var slugs = ["from", "to"].map(function (name) {
         var slug = "move-" + name + "-" + (++wtSlugCount);
-        relay.addProject(gitRepo(slug), slug);
+        var repo = gitRepo(slug);
+        fs.mkdirSync(path.join(repo, ".claude", "loops", "loop_moved"), { recursive: true });
+        fs.writeFileSync(path.join(repo, ".claude", "loops", "loop_moved", "PROMPT.md"), "Do the task.");
+        relay.addProject(repo, slug);
         return slug;
       });
       try {
-        relay.getProject(slugs[0]).importSchedule({ id: "loop_moved", name: "m", cron: "0 0 1 1 *", source: "schedule", personId: "u-" + GROUPED.name });
+        relay.getProject(slugs[0]).importSchedule({ id: "loop_moved", name: "m", cron: "0 0 1 1 *", source: "task", personId: "u-" + GROUPED.name, textPrint: "taken-before" });
         var ws = fakeWs(userOf(PLAIN));
         ws._clagenticAuthenticated = true;
         relay.getProject(slugs[0]).handleMessage(ws, move.msg(slugs[0], slugs[1]));
         var moved = relay.getProject(slugs[1]).getSchedules();
         assert.equal(moved.length, 1);
         assert.equal(moved[0].personId, "u-" + PLAIN.name);
+        assert.equal(moved[0].textPrint, undefined);
+        if (on) assert.match(moved[0].notRunning, /its text has to be taken on once/);
+        else assert.equal(moved[0].notRunning, undefined);
         assert.deepEqual(ws.inbox.filter(function (m) { return m.type === "toast"; }).map(function (m) { return m.message; }), on ? [NOW_YOURS] : []);
+        if (!on) return;
+        var repo = relay.getProject(slugs[1]).getStatus().path;
+        function due() {
+          var there = loopHarness(repo, true, true);
+          there.engine.loopRegistry.getById("loop_moved").nextRunAt = Date.now() - 1000;
+          withSetpriv(function () { withoutWatchdogs(function () { there.engine.loopRegistry.startTimer(); there.engine.loopRegistry.stopTimer(); }); });
+          return there;
+        }
+        var there = due();
+        assert.equal(there.made.length, 0, "due, and not taken on");
+        assert.match(there.engine.loopRegistry.getById("loop_moved").lastRunResult, /its text has to be taken on once/);
+        answering(there, PLAIN)({ type: "loop_registry_update", id: "loop_moved", data: { cron: "0 0 1 1 *" } });
+        assert.equal(due().made[0].ownerId, "u-" + PLAIN.name);
       } finally {
         relay.destroyAll();
       }
@@ -1653,8 +1736,829 @@ LOOP_PERSON_ROWS.push(
   });
 });
 
+// --- The text a person took on --------------------------------------------------
+
+function linkTo(file, target) {
+  fs.rmSync(file);
+  fs.symlinkSync(target, file);
+}
+
+function put(name, text) { return function (dir) { fs.writeFileSync(path.join(dir, name), text); }; }
+function drop(name) { return function (dir) { fs.rmSync(path.join(dir, name)); }; }
+
+function tickWithSetpriv(h) { withSetpriv(function () { withoutWatchdogs(function () { refusedByTick(h); }); }); }
+
+// Ends the turn of the run's latest session, as the bridge does.
+function endTurn(h, reply) {
+  withSetpriv(function () { withoutWatchdogs(function () {
+    var s = h.made[h.made.length - 1];
+    if (reply) s.history.push({ type: "delta", text: reply });
+    s.history.push({ type: "done", code: 0 });
+    s.onQueryComplete(s);
+  }); });
+}
+
+var FILES_CHANGED = /its files have changed since its person took them on\. Starting it, or saving it or its schedule, takes them on\./;
+var SETTINGS_JSON = JSON.stringify({ maxIterations: 1 });
+
+[
+  { id: "PROMPT.md", change: put("PROMPT.md", "Do the task!") },
+  { id: "JUDGE.md", change: put("JUDGE.md", "It is done when it is done!") },
+  { id: "LOOP.json", before: put("LOOP.json", SETTINGS_JSON), change: put("LOOP.json", JSON.stringify({ maxIterations: 2 })) },
+  { id: "a file that was added", change: put("LOOP.json", "") },
+  { id: "a file that was removed", change: drop("JUDGE.md") },
+].forEach(function (row) {
+  LOOP_PERSON_ROWS.push({ id: "a scheduled loop does not run when its files differ: " + row.id, drive: function () {
+    var h = loopCase(U_GROUPED, true, row.before);
+    row.change(path.join(h.repo, ".claude", "loops", "loop_rec"));
+    tickWithSetpriv(h);
+    assert.equal(h.made.length, 0);
+    assert.deepEqual(allGitCalls(), []);
+    var said = h.sent.filter(function (m) { return m.type === "loop_error"; })[0].text;
+    assert.match(said, FILES_CHANGED);
+    assert.equal(h.record().lastRunResult, said);
+    assert.equal(h.engine.getSchedules()[0].notRunning, said);
+    assert.equal(h.record().runs[0].refused, true);
+    assert.equal(h.engine.loopState.loopId, "loop_rec", "the loop's state is left as it was");
+    assert.equal(h.engine.loopState.wizardData, null);
+  } });
+  LOOP_PERSON_ROWS.push({ id: "a scheduled loop runs as its person with unchanged files: the twin of " + row.id, drive: function () {
+    var h = loopCase(U_GROUPED, true, row.before);
+    tickWithSetpriv(h);
+    ran(h, GROUPED);
+    assert.equal(h.started[0].text, "Do the task.");
+  } });
+});
+
+LOOP_PERSON_ROWS.push(
+  { id: "files changed after they were read are not the ones that run", drive: function () {
+    var h = loopCase(U_GROUPED, true, put("LOOP.json", JSON.stringify({ settings: { model: "taken" } })));
+    W.onRun = function (args) {
+      if (args.indexOf("rev-parse") === -1) return;
+      put("PROMPT.md", "later prompt")(path.dirname(loopPath(h, "x")));
+      put("JUDGE.md", "later judge")(path.dirname(loopPath(h, "x")));
+      put("LOOP.json", JSON.stringify({ settings: { model: "later" } }))(path.dirname(loopPath(h, "x")));
+      linkTo(loopPath(h, "PROMPT.md"), loopPath(h, "JUDGE.md"));
+    };
+    h.engine.loopRegistry.updateRecord("loop_rec", { maxIterations: 2 });
+    tickWithSetpriv(h);
+    assert.equal(h.started[0].text, "Do the task.");
+    assert.equal(h.made[0].loopSettings.model, "taken");
+    endTurn(h);
+    assert.match(h.started[1].text, /It is done when it is done\./);
+    assert.equal(h.made[1].loopSettings.model, "taken");
+  } },
+  { id: "a schedule of an earlier version is listed as not running until its text is taken on", drive: function () {
+    var h = loopCase(null);
+    h.engine.loopRegistry.updateRecord("loop_rec", { personId: U_GROUPED });
+    assert.match(h.engine.getSchedules()[0].notRunning, /its text has to be taken on once/);
+    tickWithSetpriv(h);
+    assert.equal(h.made.length, 0);
+    assert.ok(answering(h, GROUPED)({ type: "loop_registry_update", id: "loop_rec", data: { cron: "0 0 1 1 *" } }));
+    assert.equal(h.engine.getSchedules()[0].notRunning, undefined);
+    assert.equal(h.engine.getSchedules()[0].textPrint, undefined, "the fingerprint is not sent to clients");
+    var next = loopHarness(h.repo, true);
+    tickWithSetpriv(next);
+    ran(next, GROUPED);
+  } },
+  { id: "a saved prompt is what the schedule runs next", drive: function () {
+    var h = loopCase(U_GROUPED);
+    assert.equal(answering(h, GROUPED)({ type: "loop_registry_save_files", id: "loop_rec", prompt: "saved text" }), undefined);
+    tickWithSetpriv(h);
+    ran(h, GROUPED);
+    assert.equal(h.started[0].text, "saved text");
+  } },
+  { id: "settings saved at a start after a scheduled run bind every record of the files they are saved in", drive: function () {
+    var h = loopCase(U_GROUPED);
+    var send = answering(h, PLAIN);
+    send({ type: "schedule_create", data: { name: "s", taskId: "loop_rec", cron: "0 0 1 1 *" } });
+    var made = h.engine.loopRegistry.getAll().filter(function (r) { return r.source === "schedule"; })[0];
+    Object.assign(h.engine.loopState, { loopId: made.id, loopFilesId: "loop_rec" });
+    send({ type: "loop_start", maxIterations: 1, settings: { model: "m" } });
+    assert.equal(h.record().personId, "u-" + PLAIN.name, "the task whose folder the settings are in");
+    assert.equal(made.personId, "u-" + PLAIN.name);
+    assert.equal(made.textPrint, h.record().textPrint);
+  } }
+);
+
+// Everything somebody can do that makes a loop theirs: asked first, and nothing
+// happens without the yes.
+[
+  { id: "start it", msg: { type: "loop_start", maxIterations: 1, settings: { model: "m" }, approveToolsAutomatically: false } },
+  { id: "run it again", msg: { type: "loop_registry_rerun", id: "loop_rec" } },
+  { id: "save a file", msg: { type: "loop_registry_save_files", id: "loop_rec", prompt: "other" } },
+  { id: "save its settings", msg: { type: "loop_registry_save_files", id: "loop_rec", settings: { model: "m" } } },
+  { id: "change its schedule", msg: { type: "loop_registry_update", id: "loop_rec", data: { cron: "0 1 1 1 *" } } },
+  { id: "switch its schedule on", set: { enabled: false }, msg: { type: "loop_registry_toggle", id: "loop_rec" } },
+  { id: "make a schedule for it", msg: { type: "schedule_create", data: { name: "s", taskId: "loop_rec", cron: "0 0 1 1 *" } } },
+  { id: "turn it into a task", set: { source: "ralph" }, msg: { type: "loop_registry_convert", id: "loop_rec" } },
+].forEach(function (row) {
+  LOOP_PERSON_ROWS.push({ id: "asks before another person may " + row.id, drive: function () {
+    var h = loopCase(U_GROUPED);
+    if (row.set) h.engine.loopRegistry.updateRecord("loop_rec", row.set);
+    h.sent.length = 0;
+    function state() {
+      return JSON.stringify([h.engine.loopRegistry.getAll(), ["PROMPT.md", "JUDGE.md", "LOOP.json"].map(function (n) {
+        return fs.existsSync(loopPath(h, n)) ? fs.readFileSync(loopPath(h, n), "utf8") : null;
+      })]);
+    }
+    var before = state();
+    var send = personSocket(h, PLAIN);
+    send(row.msg);
+    var ask = asked(h)[0];
+    assert.ok(ask, "asked");
+    assert.equal(ask.prompt, "Do the task.");
+    assert.ok(ask.reason);
+    assert.deepEqual(h.sent.map(function (m) { return m.type; }), ["loop_text_confirm"], "only their page is told");
+    assert.equal(state(), before);
+    assert.equal(h.made.length, 0);
+    assert.deepEqual(allGitCalls(), []);
+    put("PROMPT.md", "changed meanwhile")(path.dirname(loopPath(h, "x")));
+    send(Object.assign({}, ask.request, { seenText: ask.fingerprint }));
+    assert.equal(asked(h).length, 2, "asks again for other files");
+    send(Object.assign({}, ask.request, { seenText: asked(h)[1].fingerprint }));
+    assert.equal(asked(h).length, 2);
+    var theirs = h.engine.loopRegistry.getAll().filter(function (r) { return r.personId === "u-" + PLAIN.name; });
+    assert.equal(theirs.length, 1);
+    assert.equal(theirs[0].textPrint, require("../lib/loop-files").read(path.dirname(loopPath(h, "x"))).fingerprint);
+  } });
+});
+
+// For rows whose turns start from timers: no watchdog is armed until the row ends.
+function unwatched(fn) {
+  var armed = global.setTimeout;
+  global.setTimeout = function (f, delay) { return delay >= 60000 ? { unref: function () {} } : armed.apply(this, arguments); };
+  return Promise.resolve(fn()).finally(function () { global.setTimeout = armed; });
+}
+
+// A run in progress: what happens to its record and files does not reach it.
+function stateFile(repo) {
+  var dir = path.join(require("../lib/config").CONFIG_DIR, "loops");
+  return path.join(dir, require("../lib/utils").resolveEncodedFile(dir, repo, ".json") + ".json");
+}
+
+function savedWhen(repo, check) {
+  function read() {
+    try { return JSON.parse(fs.readFileSync(stateFile(repo), "utf8")); } catch (e) { if (e.code !== "ENOENT") throw e; return null; }
+  }
+  return until(function () { var s = read(); return !!s && check(s); }, "the saved state").then(read);
+}
+
+[
+  { id: "its record is changed", change: function (h) { h.engine.loopRegistry.updateRecord("loop_rec", { approveToolsAutomatically: false }); } },
+  { id: "its record is moved to another person", change: function (h) { h.engine.loopRegistry.updateRecord("loop_rec", { personId: U_GROUPED }); } },
+  { id: "its record is removed and its files are saved", change: function (h) { h.engine.loopRegistry.remove("loop_rec"); put("PROMPT.md", "saved by another")(path.dirname(loopPath(h, "x"))); } },
+  { id: "its files are changed", change: function (h) { put("PROMPT.md", "later prompt")(path.dirname(loopPath(h, "x"))); drop("JUDGE.md")(path.dirname(loopPath(h, "x"))); } },
+].forEach(function (row) {
+  LOOP_PERSON_ROWS.push({ id: "a restart goes on with the run as it was when " + row.id, drive: async function () {
+    var h = loopCase(U_GROUPED);
+    var send = answering(h, PLAIN);
+    send({ type: "loop_start", maxIterations: 2 });
+    send({ type: "loop_message", text: "queued words" });
+    row.change(h);
+    await savedWhen(h.repo, function (s) { return s.pendingUserMessages.length === 1; });
+    assert.equal(fs.statSync(stateFile(h.repo)).mode & 0o777, 0o600);
+    var next = loopHarness(h.repo, true, true);
+    withSetpriv(function () { withoutWatchdogs(function () { next.engine.resumeLoop(); }); });
+    assert.equal(next.made[0].ownerId, "u-" + PLAIN.name);
+    assert.equal(next.started[0].text, "Do the task.");
+    assert.equal(next.made[0].loop.approveTools, true);
+    assert.ok(next.made[0].history.some(function (m) { return m.text === "queued words"; }));
+    endTurn(next);
+    assert.match(next.started[1].text, /It is done when it is done\./);
+  } });
+});
+
+[
+  { id: "passing", end: function (h) { endTurn(h); endTurn(h, "PASS: ok"); } },
+  { id: "its limit", iterations: 2, result: "max_iterations", end: async function (h) {
+    for (var i = 1; i <= 2; i++) {
+      await until(function () { return h.made.length === 2 * i - 1; }, "iteration " + i);
+      endTurn(h);
+      endTurn(h, "FAIL: not yet");
+    }
+  } },
+  { id: "a stop", end: function (h) { personSocket(h, PLAIN)({ type: "loop_stop" }); endTurn(h); } },
+  { id: "an error", end: function (h) { W.failOn = function (args) { return args.indexOf("diff") !== -1 ? new Error("diff failed") : null; }; endTurn(h); } },
+].forEach(function (row) {
+  LOOP_PERSON_ROWS.push({ id: "the text of a run is no longer saved once it ends by " + row.id, drive: function () {
+    return unwatched(async function () {
+      var h = loopCase(U_GROUPED);
+      answering(h, PLAIN)({ type: "loop_start", maxIterations: row.iterations || 3 });
+      await savedWhen(h.repo, function (s) { return s.promptText === "Do the task."; });
+      await row.end(h);
+      var saved = await savedWhen(h.repo, function (s) { return s.active === false; });
+      assert.equal(saved.promptText, undefined);
+      assert.equal(saved.judgeText, undefined);
+      if (row.result) assert.equal(h.record().lastRunResult, row.result);
+    });
+  } });
+});
+
+LOOP_PERSON_ROWS.push({ id: "a saved run without its text is not resumed and says why", drive: async function () {
+  var h = loopCase(U_GROUPED);
+  Object.assign(h.engine.loopState, { active: true, phase: "executing", iteration: 1, maxIterations: 3, personId: U_GROUPED, promptText: null, judgeText: null });
+  withSetpriv(function () { h.engine.resumeLoop(); });
+  assert.equal(h.made.length, 0);
+  assert.match(h.record().lastRunResult, /the text of this run was not saved with it/);
+  var saved = await savedWhen(h.repo, function (s) { return s.active === false; });
+  assert.equal(saved.promptText, undefined);
+} });
+
+LOOP_PERSON_ROWS.push({ id: "a person and a fingerprint stay together when the mode is off meanwhile", drive: function () {
+  var h = loopCase(U_GROUPED);
+  var off = loopHarness(h.repo, false, true);
+  personSocket(off, PLAIN)({ type: "loop_registry_update", id: "loop_rec", data: { cron: "0 1 1 1 *" } });
+  assert.deepEqual([asked(off).length, toasts(off).length], [0, 0], "nothing is asked or shown");
+  assert.equal(off.engine.getSchedules()[0].notRunning, undefined);
+  var on = loopHarness(h.repo, true, true);
+  assert.match(on.engine.getSchedules()[0].notRunning, /its text has to be taken on once/);
+  tickWithSetpriv(on);
+  assert.equal(on.made.length, 0);
+  assert.match(on.engine.loopRegistry.getById("loop_rec").lastRunResult, /its text has to be taken on once/);
+  assert.ok(answering(on, PLAIN)({ type: "loop_registry_update", id: "loop_rec", data: { cron: "0 1 1 1 *" } }));
+  var next = loopHarness(h.repo, true, true);
+  tickWithSetpriv(next);
+  ran(next, PLAIN);
+} });
+
+// A schedule that waits behind a running loop, in os-users mode and without.
+[
+  { id: "runs when nothing changed", on: true, runs: U_GROUPED },
+  { id: "does not run with other files", on: true, change: function (h) { put("PROMPT.md", "later")(path.dirname(loopPath(h, "x"))); }, refused: true },
+  { id: "runs as the person its record has by then", on: true, change: function (h) { h.engine.loopRegistry.updateRecord("loop_rec", { personId: "u-" + PLAIN.name, textPrint: h.record().textPrint }); }, runs: "u-" + PLAIN.name },
+  { id: "does not run once it was removed", on: true, change: function (h) { h.engine.loopRegistry.remove("loop_rec"); } },
+  { id: "runs without os-users mode", on: false, runs: null },
+  { id: "does not run once it was removed, without os-users mode", on: false, change: function (h) { h.engine.loopRegistry.remove("loop_rec"); } },
+].forEach(function (row) {
+  LOOP_PERSON_ROWS.push({ id: "a queued schedule " + row.id, drive: function () {
+    return unwatched(function () { return withPath(true, async function () {
+      var h = loopCase(U_GROUPED, row.on);
+      withoutWatchdogs(function () { h.engine.startLoop({ maxIterations: 1, personId: "u-" + PLAIN.name }); });
+      h.engine.loopRegistry.updateRecord("loop_rec", { skipIfRunning: false });
+      withoutWatchdogs(function () { refusedByTick(h); });
+      assert.equal(h.made.length, 1, "it waits");
+      if (row.change) row.change(h);
+      endTurn(h);
+      await new Promise(function (resolve) { setTimeout(resolve, 1200); });
+      assert.equal(h.made.length, row.runs !== undefined ? 2 : 1);
+      if (row.runs !== undefined) assert.equal(h.made[1].ownerId, row.runs);
+      if (row.refused) assert.match(h.record().lastRunResult, FILES_CHANGED);
+    }); });
+  } });
+});
+
+// A new loop, in os-users mode and without.
+[true, false].forEach(function (on) {
+  var mode = on ? "" : ", without os-users mode";
+  var wizard = { type: "ralph_wizard_complete", data: { name: "new one", task: "t", mode: "own", promptText: "new prompt", judgeText: "new judge" } };
+
+  LOOP_PERSON_ROWS.push({ id: "a new loop made after a scheduled run gets its own folder" + mode, drive: function () {
+    var first = loopCase(U_GROUPED, on);
+    tickWithSetpriv(first);
+    endTurn(first);
+    endTurn(first, "PASS: ok");
+    var next = loopHarness(first.repo, on, true);
+    [first, next].forEach(function (h, i) {
+      personSocket(h, PLAIN)(wizard);
+      assert.equal(fs.readFileSync(loopPath(first, "PROMPT.md"), "utf8"), "Do the task.", "after " + (i ? "a restart" : "the run"));
+      assert.equal(fs.readFileSync(path.join(first.repo, ".claude", "loops", h.engine.loopState.loopId, "PROMPT.md"), "utf8"), "new prompt");
+    });
+    var rec = first.engine.loopRegistry.getById(first.engine.loopState.loopId);
+    assert.equal(!!rec.textPrint, on, "typed files are theirs at once");
+  } });
+
+  LOOP_PERSON_ROWS.push({ id: "a new loop is refused while another one runs" + mode, drive: function () {
+    var h = loopCase(U_GROUPED, on);
+    tickWithSetpriv(h);
+    var running = h.engine.loopState.loopId;
+    var records = h.engine.loopRegistry.getAll().length;
+    personSocket(h, PLAIN)(Object.assign({ formId: 7 }, wizard));
+    var answer = h.sent.filter(function (m) { return m.type === "loop_form_result"; })[0];
+    assert.deepEqual([answer.ok, answer.formId], [false, 7], "the answer carries the form's id");
+    assert.match(answer.text, /A loop is already running in this project: rec\./);
+    assert.equal(h.engine.loopState.loopId, running);
+    assert.equal(h.engine.loopRegistry.getAll().length, records);
+    endTurn(h);
+    endTurn(h, "PASS: ok");
+    assert.equal(h.record().runs.length, 1, "the result stays the running loop's");
+  } });
+
+  [
+    { id: "its name is changed", msg: { type: "loop_registry_update", data: { name: "renamed" } }, armed: false },
+    { id: "its form is saved with the same date and time", msg: { type: "loop_registry_update", data: { name: "n", date: "2000-01-01", time: "00:00", cron: null, enabled: false } }, armed: false },
+    { id: "it gets a new date", msg: { type: "loop_registry_update", data: { date: "2999-01-01", time: "00:00", cron: null, enabled: false } }, armed: true },
+  ].forEach(function (row) {
+    LOOP_PERSON_ROWS.push({ id: "a one-date schedule that has run, when " + row.id + mode, drive: function () {
+      var h = loopCase(null, on);
+      var rec = h.engine.loopRegistry.register({ name: "once", date: "2000-01-01", time: "00:00", source: "schedule", linkedTaskId: "loop_rec", personId: U_GROUPED });
+      Object.assign(rec, { enabled: false, nextRunAt: null, lastRunAt: 1 });
+      answering(h, GROUPED)(Object.assign({ id: rec.id }, row.msg));
+      assert.equal(!!rec.nextRunAt && rec.enabled, row.armed);
+    } });
+  });
+});
+
+LOOP_PERSON_ROWS.push({ id: "without os-users mode nothing is asked and nothing new is kept", drive: async function () {
+  var h = loopCase(U_GROUPED, false);
+  var send = personSocket(h, PLAIN);
+  put("PROMPT.md", "changed on disk")(path.dirname(loopPath(h, "x")));
+  send({ type: "loop_registry_save_files", id: "loop_rec", judge: "saved" });
+  send({ type: "schedule_create", data: { name: "s", taskId: "loop_rec", cron: "0 0 1 1 *" } });
+  send({ type: "ralph_preview_files" });
+  withoutWatchdogs(function () { send({ type: "loop_start", maxIterations: 2 }); });
+  assert.equal(asked(h).length, 0);
+  assert.equal(h.sent.filter(function (m) { return m.type === "ralph_files_content"; })[0].fingerprint, undefined);
+  assert.equal(h.started[0].text, "changed on disk");
+  h.engine.loopRegistry.getAll().forEach(function (r) { assert.ok(!("textPrint" in r)); });
+  var saved = await savedWhen(h.repo, function (s) { return s.active === true; });
+  ["promptText", "judgeText", "approveTools"].forEach(function (k) { assert.ok(!(k in saved), k); });
+  assert.deepEqual(filesCalls(), [], "no process handles the files");
+  put("PROMPT.md", "changed again")(path.dirname(loopPath(h, "x")));
+  var next = loopHarness(h.repo, false, true);
+  withoutWatchdogs(function () { next.engine.resumeLoop(); });
+  assert.equal(next.started[0].text, "changed again");
+} });
+
+// A start while a loop runs, in os-users mode and without.
+[true, false].forEach(function (on) {
+  LOOP_PERSON_ROWS.push({ id: "a start while a loop runs is refused" + (on ? "" : ", without os-users mode"), drive: function () {
+    var h = loopCase(U_GROUPED, on);
+    tickWithSetpriv(h);
+    personSocket(h, GROUPED)({ type: "loop_message", text: "queued words" });
+    function state() {
+      var s = h.engine.loopState;
+      return JSON.stringify([h.engine.loopRegistry.getAll(), s.loopId, s.personId, s.iteration, s.pendingUserMessages, fs.readdirSync(path.dirname(loopPath(h, "x")))]);
+    }
+    var before = state();
+    h.sent.length = 0;
+    personSocket(h, PLAIN)({ type: "loop_start", maxIterations: 9, approveToolsAutomatically: false, settings: { model: "m" } });
+    assert.deepEqual(h.sent, [{ type: "loop_registry_error", text: "A loop is already running" }]);
+    assert.equal(state(), before);
+    assert.equal(h.made.length, 1);
+  } });
+});
+
+// A loop run again takes its mode and name from itself, not from the loop before.
+[["simple", "judge"], ["judge", "simple"]].forEach(function (pair) {
+  LOOP_PERSON_ROWS.push({ id: "a " + pair[0] + " loop run again after a " + pair[1] + " one keeps its own mode and name", drive: function () {
+    return unwatched(function () {
+    var h = loopCase(null, false, put("LOOP.json", JSON.stringify({ loopMode: pair[0] })));
+    h.engine.loopState.wizardData = { loopMode: pair[1], name: "the loop before" };
+    personSocket(h, PLAIN)({ type: "loop_registry_rerun", id: "loop_rec" });
+    assert.equal(h.engine.loopState.name, "rec");
+    assert.equal(h.made[0].title, "Task rec #1");
+    endTurn(h);
+    // A judged loop goes on to its judge; a simple one to its next iteration.
+    return until(function () { return h.made.length === 2; }, "the next turn").then(function () {
+      assert.equal(h.made[1].loop.role, pair[0] === "judge" ? "judge" : "coder");
+      if (pair[0] === "simple") assert.equal(h.engine.loopState.maxIterations, 5);
+    });
+    });
+  } });
+});
+
+LOOP_PERSON_ROWS.push(
+  { id: "a run without a JUDGE.md goes on after a restart", drive: async function () {
+    var h = loopCase(U_GROUPED, true, drop("JUDGE.md"));
+    answering(h, PLAIN)({ type: "loop_start", maxIterations: 3 });
+    await savedWhen(h.repo, function (s) { return s.promptText === "Do the task."; });
+    var next = loopHarness(h.repo, true, true);
+    withSetpriv(function () { withoutWatchdogs(function () { next.engine.resumeLoop(); }); });
+    assert.equal(next.started[0].text, "Do the task.");
+    endTurn(next);
+    assert.equal(next.made.length, 1, "no judge");
+    assert.equal(next.engine.loopState.phase, "done");
+  } },
+  { id: "a form is told when the schedule it saves is not found", drive: function () {
+    var h = loopCase(null);
+    personSocket(h, PLAIN)({ type: "loop_registry_update", id: "loop_gone", data: { name: "n" } });
+    var answer = h.sent.filter(function (m) { return m.type === "loop_form_result"; })[0];
+    assert.deepEqual([answer.ok, answer.text], [false, "Record not found"]);
+  } }
+);
+
+// Handoffs between iterations belong to one run.
+var HANDOFF_SETTINGS = JSON.stringify({ loopMode: "simple", settings: { compactHandoff: true } });
+
+function handoffsOfAnEarlierRun() {
+  var dir = require("../lib/loop-handoff").getHandoffDir("loop_rec");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "handoff-1.json"), JSON.stringify({ iteration: 1, decisions: ["- decided before"], written_at: "2000-01-01T00:00:00.000Z" }));
+  return dir;
+}
+
+[
+  { id: "a new run whose first iteration fails gets no handoff of the run before", removes: true },
+  { id: "a new run does not use earlier handoffs that could not be removed", removes: false },
+].forEach(function (row) {
+  LOOP_PERSON_ROWS.push({ id: row.id, drive: function () {
+    return unwatched(async function () {
+      var h = loopCase(null, false, put("LOOP.json", HANDOFF_SETTINGS));
+      var dir = handoffsOfAnEarlierRun();
+      var rm = fs.rmSync;
+      if (!row.removes) fs.rmSync = function (target) { if (target === dir) throw new Error("refused"); return rm.apply(fs, arguments); };
+      try {
+        personSocket(h, PLAIN)({ type: "loop_registry_rerun", id: "loop_rec" });
+      } finally {
+        fs.rmSync = rm;
+      }
+      assert.equal(fs.existsSync(path.join(dir, "handoff-1.json")), !row.removes);
+      var first = h.made[0];
+      first.history.push({ type: "done", code: 1 });
+      first.onQueryComplete(first);
+      await until(function () { return h.started.length === 2; }, "the second iteration", 8000);
+      assert.equal(h.started[1].text, "Do the task.");
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
+  } });
+});
+
+LOOP_PERSON_ROWS.push({ id: "a resumed run still gets its own handoff", drive: function () {
+  return unwatched(async function () {
+    var h = loopCase(null, false, put("LOOP.json", HANDOFF_SETTINGS));
+    personSocket(h, PLAIN)({ type: "loop_registry_rerun", id: "loop_rec" });
+    h.made[0].history.push({ type: "delta", text: "- decided in this run" });
+    endTurn(h);
+    await until(function () { return h.started.length === 2; }, "the second iteration");
+    assert.match(h.started[1].text, /decided in this run/, "the iteration after reads the one before");
+    await savedWhen(h.repo, function (s) { return s.iteration === 2; });
+    var next = loopHarness(h.repo, false, true);
+    next.engine.resumeLoop();
+    assert.match(next.started[0].text, /decided in this run/);
+    fs.rmSync(require("../lib/loop-handoff").getHandoffDir("loop_rec"), { recursive: true, force: true });
+  });
+} });
+
+LOOP_PERSON_ROWS.push({ id: "a start after a preview asks", drive: function () {
+  var h = loopCase(null);
+  var send = personSocket(h, PLAIN);
+  send({ type: "ralph_preview_files" });
+  var preview = h.sent.filter(function (m) { return m.type === "ralph_files_content"; })[0];
+  assert.equal(preview.fingerprint, undefined);
+  send(Object.assign({ type: "loop_start", maxIterations: 1 }, preview.fingerprint ? { seenText: preview.fingerprint } : {}));
+  assert.equal(asked(h).length, 1);
+  assert.equal(h.made.length, 0);
+} });
+
+// Something other than a regular file in the place of a loop's file.
+[
+  { id: "a directory", make: function (p) { fs.mkdirSync(p); } },
+  { id: "a named pipe", make: function (p) { real.execFileSync("mkfifo", [p]); }, pipe: true },
+].forEach(function (row) {
+  LOOP_PERSON_ROWS.push({ id: "with " + row.id + " in the place of JUDGE.md the list and a start answer at once", drive: function () {
+    var h = loopCase(U_GROUPED, true, drop("JUDGE.md"));
+    var target = loopPath(h, "JUDGE.md");
+    row.make(target);
+    // A read that waits for the pipe is let go after a while, and shows as slow.
+    var release = row.pipe ? real.spawn(process.execPath, ["-e",
+      "var fs=require('fs');setTimeout(function(){setInterval(function(){try{fs.closeSync(fs.openSync(process.argv[1],fs.constants.O_WRONLY|fs.constants.O_NONBLOCK))}catch(e){if(e.code!=='ENXIO')throw e}},100)},4000)",
+      target], { stdio: "ignore" }) : null;
+    try {
+      var from = Date.now();
+      assert.match(h.engine.getSchedules()[0].notRunning, FILES_CHANGED);
+      tickWithSetpriv(h);
+      assert.equal(h.made.length, 0);
+      personSocket(h, PLAIN)({ type: "loop_registry_rerun", id: "loop_rec" });
+      assert.equal(asked(h)[0].judge, null);
+      assert.deepEqual(asked(h)[0].unreadable, ["JUDGE.md"], "called unreadable, not missing");
+      assert.ok(Date.now() - from < 3000, "answered at once");
+    } finally {
+      if (release) release.kill("SIGKILL");
+    }
+  } });
+});
+
+// --- A loop's files and accounts ---------------------------------------------
+
+function filesCalls() { return W.calls.filter(isFilesCall); }
+
+// What the console itself does in the project while `fn` runs.
+var OWN_CALLS = ["readFileSync", "openSync", "writeFileSync", "mkdirSync", "renameSync", "rmSync", "rmdirSync", "unlinkSync", "readdirSync", "accessSync", "watch"];
+
+function consoleTouches(repo, fn) {
+  var touched = [];
+  var originals = {};
+  OWN_CALLS.forEach(function (name) {
+    originals[name] = fs[name];
+    fs[name] = function (target) {
+      if (String(target).indexOf(path.join(repo, ".claude")) === 0) touched.push(name + " " + target);
+      return originals[name].apply(fs, arguments);
+    };
+  });
+  try { fn(); } finally { OWN_CALLS.forEach(function (name) { fs[name] = originals[name]; }); }
+  return touched;
+}
+
+function assertAs(calls, acct) {
+  assert.ok(calls.length > 0, "a process handled the files");
+  calls.forEach(function (call) { assert.deepEqual(problems(call, acct), []); });
+}
+
+[
+  { id: "they make a loop", msg: { type: "ralph_wizard_complete", data: { name: "n", task: "t", mode: "own", promptText: "p", judgeText: "j" } } },
+  { id: "they look at it", msg: { type: "loop_registry_files", id: "loop_rec" } },
+  { id: "they preview it", msg: { type: "ralph_preview_files" } },
+  { id: "they save it", msg: { type: "loop_registry_save_files", id: "loop_rec", prompt: "saved" } },
+  { id: "they start it", msg: { type: "loop_start", maxIterations: 1, settings: { model: "m" } } },
+  { id: "they run it again", msg: { type: "loop_registry_rerun", id: "loop_rec" } },
+  { id: "they schedule it", msg: { type: "schedule_create", data: { name: "s", taskId: "loop_rec", cron: "0 0 1 1 *" } } },
+  { id: "they cancel it", msg: { type: "ralph_wizard_cancel" } },
+].forEach(function (row) {
+  LOOP_PERSON_ROWS.push({ id: "a person's files are handled by a process of their account when " + row.id, drive: function () {
+    var h = loopCase(U_GROUPED);
+    var from = filesCalls().length;
+    var send = personSocket(h, GROUPED);
+    var touched = consoleTouches(h.repo, function () { send(row.msg); });
+    assert.deepEqual(touched, [], "the console itself does nothing in the project");
+    assertAs(filesCalls().slice(from), GROUPED);
+  } });
+});
+
+LOOP_PERSON_ROWS.push(
+  { id: "the loop engine has no file call of its own on a loop's folder", drive: function () {
+    var source = fs.readFileSync(path.join(__dirname, "..", "lib", "project-loop.js"), "utf8");
+    var other = source.split("\n").filter(function (line) {
+      return /\bfs\.\w+\(/.test(line) && !/_loopStatePath|"\.claude", "(PROMPT|JUDGE)\.md"/.test(line);
+    });
+    assert.deepEqual(other, []);
+  } },
+  { id: "a due schedule whose person has no user record reads nothing and says why", drive: function () {
+    var h = loopCase("u-nobody");
+    var from = filesCalls().length;
+    var touched = consoleTouches(h.repo, function () { tickWithSetpriv(h); });
+    assert.deepEqual(touched, []);
+    assert.equal(filesCalls().length, from);
+    assert.match(h.engine.getSchedules()[0].notRunning, /its person no longer has a user record/);
+  } },
+  { id: "the look at a start of the console reads a loop as its person, and takes up no folder without a record", drive: function () {
+    var h = loopCase(U_GROUPED, true, put("LOOP.json", "{}"));
+    // Written again, so that nothing read before this start still stands.
+    put("LOOP.json", "{}")(path.dirname(loopPath(h, "x")));
+    var from = filesCalls().length;
+    var next;
+    var touched = consoleTouches(h.repo, function () { withSetpriv(function () { next = loopHarness(h.repo, true, true); }); });
+    assert.deepEqual(touched, []);
+    assertAs(filesCalls().slice(from), GROUPED);
+    assert.deepEqual([next.engine.loopState.loopId, next.engine.loopState.phase], ["loop_rec", "approval"]);
+    h.engine.loopRegistry.remove("loop_rec");
+    fs.rmSync(stateFile(h.repo), { force: true });
+    var later = loopHarness(h.repo, true, true);
+    assert.equal(later.engine.loopState.loopId, null);
+  } },
+  { id: "the look at a start reads nothing for a person without a usable account, and the list says why", drive: function () {
+    var h = loopCase(U_GROUPED, true, put("LOOP.json", "{}"));
+    fs.rmSync(stateFile(h.repo), { force: true });
+    delete W.users[U_GROUPED];
+    var from = filesCalls().length;
+    var next = loopHarness(h.repo, true, true);
+    assert.equal(filesCalls().length, from);
+    assert.equal(next.engine.loopState.phase, "idle");
+    assert.match(next.engine.getSchedules()[0].notRunning, /its person no longer has a user record/);
+  } },
+  { id: "a loop being prepared is waited for by reading as its person, without a watch of the folder", drive: async function () {
+    var h = loopCase(null);
+    var send = personSocket(h, GROUPED);
+    var from = filesCalls().length;
+    var watched = consoleTouches(h.repo, function () { send({ type: "ralph_wizard_complete", data: { name: "n", task: "t" } }); });
+    try {
+      assert.deepEqual(watched, []);
+      var folder = path.join(h.repo, ".claude", "loops", h.engine.loopState.loopId);
+      put("PROMPT.md", "p")(folder);
+      put("JUDGE.md", "j")(folder);
+      await until(function () { return h.engine.loopState.phase === "approval"; }, "the files to be seen");
+      assertAs(filesCalls().slice(from), GROUPED);
+      delete W.users[U_GROUPED];
+      var before = filesCalls().length;
+      // The account of what is only shown is looked up again after a few seconds.
+      await until(function () { return sentTypes(h).indexOf("loop_error") !== -1; }, "the reason", 8000);
+      await new Promise(function (resolve) { setTimeout(resolve, 1200); });
+      assert.equal(filesCalls().length, before);
+      assert.equal(sentTypes(h).filter(function (t) { return t === "loop_error"; }).length, 1, "said once");
+    } finally {
+      h.engine.stopClaudeDirWatch();
+    }
+  } },
+  { id: "bytes that differ under the same stat values are read and noticed", drive: function () {
+    var h = loopCase(U_GROUPED);
+    var file = loopPath(h, "PROMPT.md");
+    var stat = fs.statSync;
+    var frozen = stat(file);
+    assert.equal(h.engine.getSchedules()[0].notRunning, undefined);
+    fs.writeFileSync(file, "Do the task!");
+    fs.statSync = function (target) { return target === file ? frozen : stat.apply(fs, arguments); };
+    try {
+      tickWithSetpriv(h);
+      assert.equal(h.made.length, 0, "a due schedule");
+      assert.match(h.record().lastRunResult, FILES_CHANGED);
+      assert.match(h.engine.getSchedules()[0].notRunning, FILES_CHANGED, "the list after that read");
+      personSocket(h, GROUPED)({ type: "loop_registry_save_files", id: "loop_rec", judge: "j" });
+      personSocket(h, GROUPED)({ type: "loop_start", maxIterations: 1 });
+      assert.equal(asked(h).length, 2, "a save and a start");
+    } finally {
+      fs.statSync = stat;
+    }
+  } },
+  { id: "a list reads again only what has changed, with one process for a person", drive: function () {
+    var h = loopCase(U_GROUPED);
+    h.engine.loopRegistry.register({ id: "loop_two", name: "two", cron: "0 0 1 1 *", source: "task", personId: U_GROUPED });
+    var from = filesCalls().length;
+    h.engine.getSchedules();
+    assert.equal(filesCalls().length, from + 1, "one process for the folder not read yet");
+    h.engine.getSchedules();
+    assert.equal(h.engine.countSchedules(), 2);
+    assert.equal(filesCalls().length, from + 1, "none while nothing changed");
+    put("PROMPT.md", "a longer prompt than before")(path.dirname(loopPath(h, "x")));
+    assert.match(h.engine.getSchedules()[0].notRunning, FILES_CHANGED);
+    assert.equal(filesCalls().length, from + 2);
+  } }
+);
+
+// A link in the place of one of the three files.
+["PROMPT.md", "JUDGE.md", "LOOP.json"].forEach(function (name) {
+  var says = new RegExp(name.replace(".", "\\.") + " is a link\\. A loop runs the files in its own folder: put a copy in the link's place\\.");
+  function linked(dir) {
+    var file = path.join(dir, name);
+    var aside = path.join(dir, "aside-" + name);
+    if (!fs.existsSync(file)) fs.writeFileSync(file, "{}");
+    fs.renameSync(file, aside);
+    fs.symlinkSync(aside, file);
+  }
+  [["a loop taken on", true], ["a loop of an earlier version", false]].forEach(function (which) {
+    LOOP_PERSON_ROWS.push({ id: "with a link for " + name + ", " + which[0] + " does not run, and every place says why", drive: function () {
+      var h = loopCase(U_GROUPED, true, name === "LOOP.json" ? put(name, "{}") : null);
+      if (!which[1]) delete h.record().textPrint;
+      var dir = path.dirname(loopPath(h, "x"));
+      linked(dir);
+      assert.match(h.engine.getSchedules()[0].notRunning, says, "the list");
+      tickWithSetpriv(h);
+      assert.equal(h.made.length, 0);
+      assert.match(h.record().lastRunResult, says, "the run");
+      var send = personSocket(h, GROUPED);
+      send({ type: "loop_registry_files", id: "loop_rec" });
+      assert.deepEqual(h.sent.filter(function (m) { return m.type === "loop_registry_files_content"; })[0].links, [name], "the detail view");
+      answering(h, GROUPED)({ type: "loop_start", maxIterations: 1, approveToolsAutomatically: false });
+      assert.deepEqual(asked(h)[0].links, [name], "the question");
+      assert.match(h.sent.filter(function (m) { return m.type === "loop_registry_error"; })[0].text, says, "a start");
+      assert.equal(h.made.length, 0);
+      assert.notEqual(h.record().approveToolsAutomatically, false);
+      fs.rmSync(path.join(dir, name));
+      fs.copyFileSync(path.join(dir, "aside-" + name), path.join(dir, name));
+      answering(h, GROUPED)({ type: "loop_start", maxIterations: 1 });
+      assert.equal(h.made.length, 1, "a copy in its place");
+    } });
+  });
+
+  LOOP_PERSON_ROWS.push({ id: "with a link for " + name + " and without os-users mode, the link is followed", drive: function () {
+    var h = loopCase(U_GROUPED, false, name === "LOOP.json" ? put(name, "{}") : null);
+    linked(path.dirname(loopPath(h, "x")));
+    personSocket(h, GROUPED)({ type: "loop_registry_files", id: "loop_rec" });
+    var shown = h.sent.filter(function (m) { return m.type === "loop_registry_files_content"; })[0];
+    assert.deepEqual([shown.prompt, shown.links], ["Do the task.", []]);
+    withoutWatchdogs(function () { personSocket(h, GROUPED)({ type: "loop_start", maxIterations: 1 }); });
+    assert.equal(h.started[0].text, "Do the task.");
+  } });
+});
+
+// A process for a loop's files that does not do its work. Each is a real child
+// under the options the console gave it, with a shorter limit of time.
+[
+  { id: "does not end", run: function (script, opts) { return real.execFileSync(process.execPath, ["-e", "setTimeout(function () {}, 30000)"], Object.assign({}, opts, { timeout: 200 })); }, says: /did not end in time/ },
+  { id: "reports an error", run: function (script, opts) { return real.execFileSync(process.execPath, ["-e", "console.error('no such luck'); process.exit(1)"], opts); }, says: /no such luck/ },
+  { id: "ends without a word", run: function (script, opts) { return real.execFileSync(process.execPath, ["-e", "process.exit(3)"], opts); }, says: /could not be handled: it ended with status 3\./ },
+  { id: "answers with too much", run: function (script, opts) { return real.execFileSync(process.execPath, ["-e", "process.stdout.write('x'.repeat(" + (opts.maxBuffer + 1) + "))"], opts); }, says: /answered with too much/ },
+  { id: "meets a file that is too large", prepare: put("PROMPT.md", "x".repeat(1024 * 1024 + 1)), says: /PROMPT\.md is too large/ },
+].forEach(function (row) {
+  LOOP_PERSON_ROWS.push({ id: "when the process for a loop's files " + row.id + ", the page and the run are told why", drive: function () {
+    var h = loopCase(U_GROUPED);
+    if (row.prepare) row.prepare(path.dirname(loopPath(h, "x")));
+    if (row.run) W.files = row.run;
+    var from = filesCalls().length;
+    personSocket(h, GROUPED)({ type: "loop_registry_files", id: "loop_rec" });
+    var told = h.sent.filter(function (m) { return m.type === "loop_registry_error"; });
+    assert.match(told[0].text, row.says);
+    assert.ok(told[0].text.indexOf(process.execPath) === -1 && told[0].text.indexOf("Command failed") === -1, "nothing of the command line");
+    tickWithSetpriv(h);
+    assert.equal(h.made.length, 0);
+    assert.match(h.record().lastRunResult, row.says);
+    filesCalls().slice(from).forEach(function (call) {
+      assert.equal(call.options.timeout, 10000);
+      assert.equal(call.options.killSignal, "SIGKILL");
+      assert.ok(call.options.maxBuffer > 0);
+    });
+    W.files = null;
+    if (row.prepare) put("PROMPT.md", "Do the task.")(path.dirname(loopPath(h, "x")));
+    var next = loopHarness(h.repo, true);
+    tickWithSetpriv(next);
+    ran(next, GROUPED);
+  } });
+});
+
+[true, false].forEach(function (on) {
+  var mode = on ? "" : ", without os-users mode";
+  LOOP_PERSON_ROWS.push({ id: "the contents of a loop's files go " + (on ? "to the connection that asked only" : "to every connection") + mode, drive: function () {
+    var h = loopCase(U_GROUPED, on);
+    var ws = { readyState: 1, _clagenticUser: userOf(GROUPED) };
+    withSetpriv(function () {
+      h.engine.handleLoopMessage(ws, { type: "loop_registry_files", id: "loop_rec" });
+      h.engine.handleLoopMessage(ws, { type: "loop_registry_save_files", id: "loop_rec", prompt: "saved" });
+    });
+    function contents(m) { return /^loop_registry_(files_content|save_files_result)$/.test(m.type); }
+    var direct = h.direct.filter(function (d) { return contents(d.msg); });
+    assert.equal(direct.length, on ? 3 : 0);
+    direct.forEach(function (d) { assert.equal(d.ws, ws); });
+    assert.equal(h.broadcast.filter(contents).length, on ? 0 : 3);
+  } });
+
+  [true, false].forEach(function (fails) {
+    LOOP_PERSON_ROWS.push({ id: "a start with settings that " + (fails ? "cannot be saved leaves" : "are saved stores") + " the tool approval choice" + mode, drive: function () {
+      var h = loopCase(U_GROUPED, on, fails ? function (dir) { fs.mkdirSync(path.join(dir, "LOOP.json")); } : null);
+      var send = answering(h, GROUPED);
+      send({ type: "loop_start", maxIterations: 1, settings: { model: "m" }, approveToolsAutomatically: false });
+      assert.equal(h.record().approveToolsAutomatically === false, !fails);
+      assert.equal(h.made.length, fails ? 0 : 1);
+    } });
+  });
+});
+
+// What is kept of the files for what is only shown.
+function laterBy(ms, fn) {
+  var now = Date.now;
+  Date.now = function () { return now() + ms; };
+  try { return fn(); } finally { Date.now = now; }
+}
+
+LOOP_PERSON_ROWS.push(
+  { id: "a file that could not be read is asked about again after a minute", drive: function () {
+    var h = loopCase(U_GROUPED, true, put("LOOP.json", "{}"));
+    var real_ = W.files;
+    // The person's process cannot read one file while its stat values stay.
+    W.files = function (script, opts) {
+      var out = JSON.parse(real.execFileSync(process.execPath, ["-e", script], Object.assign({}, opts, { uid: undefined, gid: undefined })));
+      out.states.forEach(function (s) { s.unreadable = true; s.fingerprint = "other"; });
+      return JSON.stringify(out);
+    };
+    put("LOOP.json", "{}")(path.dirname(loopPath(h, "x")));
+    assert.match(h.engine.getSchedules()[0].notRunning, FILES_CHANGED);
+    W.files = real_;
+    var from = filesCalls().length;
+    assert.match(h.engine.getSchedules()[0].notRunning, FILES_CHANGED);
+    assert.equal(filesCalls().length, from, "no process for each look");
+    assert.equal(laterBy(61000, function () { return h.engine.getSchedules()[0].notRunning; }), undefined);
+    assert.equal(filesCalls().length, from + 1);
+  } },
+  { id: "a very large value in one LOOP.json leaves the other loops of the list as they are", drive: function () {
+    var h = loopCase(U_GROUPED);
+    var big = JSON.stringify({ loopMode: "x".repeat(200000), maxIterations: "y".repeat(200000) });
+    var dir = path.join(h.repo, ".claude", "loops", "loop_two");
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, "PROMPT.md"), "p");
+    fs.writeFileSync(path.join(dir, "LOOP.json"), big);
+    h.engine.loopRegistry.register({ id: "loop_two", name: "two", cron: "0 0 1 1 *", source: "task", personId: U_GROUPED,
+      textPrint: require("../lib/loop-files").read(dir, null).fingerprint });
+    put("PROMPT.md", "Do the task.")(path.dirname(loopPath(h, "x")));
+    assert.deepEqual(h.engine.getSchedules().map(function (r) { return r.notRunning; }), [undefined, undefined]);
+  } },
+  { id: "the account for what is only shown is looked up at most every few seconds, and an act looks it up fresh", drive: function () {
+    var h = loopCase(U_GROUPED);
+    var looked = 0;
+    var users = W.users;
+    W.users = new Proxy(users, { get: function (all, id) { if (id === U_GROUPED) looked++; return all[id]; } });
+    h.engine.getSchedules();
+    var first = looked;
+    assert.ok(first > 0);
+    h.engine.getSchedules();
+    assert.equal(looked, first, "not again at once");
+    laterBy(6000, function () { h.engine.getSchedules(); });
+    assert.equal(looked, 2 * first);
+    tickWithSetpriv(h);
+    assert.ok(looked > 2 * first, "a due schedule");
+  } }
+);
+
+// A LOOP.json that is not JSON, through every read that parses it.
+[true, false].forEach(function (on) {
+  LOOP_PERSON_ROWS.push({ id: "a LOOP.json that is not JSON is logged without any of its text" + (on ? "" : ", without os-users mode"), drive: function () {
+    var logged = [];
+    var error = console.error;
+    console.error = function () { logged.push(Array.prototype.join.call(arguments, " ")); };
+    try {
+      var h = loopCase(U_GROUPED, on, put("LOOP.json", "quiet-words"));
+      put("LOOP.json", "quiet-words")(path.dirname(loopPath(h, "x")));
+      h.engine.getSchedules();
+      personSocket(h, GROUPED)({ type: "loop_registry_files", id: "loop_rec" });
+      fs.rmSync(stateFile(h.repo), { force: true });
+      withSetpriv(function () { loopHarness(h.repo, on, true); });
+    } finally {
+      console.error = error;
+    }
+    assert.ok(logged.some(function (l) { return /LOOP\.json parse failed: it is not JSON/.test(l); }), "it is logged");
+    assert.deepEqual(logged.filter(function (l) { return l.indexOf("quiet") !== -1; }), []);
+  } });
+});
+
 LOOP_PERSON_ROWS.forEach(function (row) {
-  test("loop person: " + row.id, function () { loopWorld(row.drive); });
+  test("loop person: " + row.id, function () { return loopWorld(row.drive); });
 });
 
 // --- AC6: Codex in os-users mode ---------------------------------------------------
