@@ -79,6 +79,38 @@ function makeOutside(t, rel, text) {
   return dir;
 }
 
+// Run the commands a message prints, as a person would.
+function runPrinted(text) {
+  text.split("\n").forEach(function (line) {
+    var command = /^\[config\] {3}(.*)$/.exec(line);
+    if (command) spawnSync("sh", ["-c", command[1]]);
+  });
+}
+
+// One absolute and one relative link into another program's folder.
+function linkToOtherProgram(h) {
+  h.write("otherprogram/live.json", "first");
+  fs.mkdirSync(h.at("notes"));
+  fs.symlinkSync(h.at("otherprogram/live.json"), h.at("notes/abs.json"));
+  fs.symlinkSync("../otherprogram/live.json", h.at("notes/rel.json"));
+}
+
+function readsOtherProgram(h) {
+  h.write("otherprogram/live.json", "changed");
+  assert.equal(h.read("console/notes/abs.json"), "changed");
+  assert.equal(h.read("console/notes/rel.json"), "changed");
+}
+
+// What an earlier version left of a relative link: under console/ it leads to
+// the old place.
+function rewrittenLink(h) {
+  h.write("users.json", "old place");
+  fs.mkdirSync(h.at("notes"));
+  fs.symlinkSync("../users.json", h.at("notes/up.json"));
+  fs.mkdirSync(h.at("console/notes"), { recursive: true });
+  fs.symlinkSync(h.at("users.json"), h.at("console/notes/up.json"));
+}
+
 var ROWS = [
   {
     name: "a folder in both places is merged file by file, times and modes kept",
@@ -218,10 +250,7 @@ var ROWS = [
       fs.mkdirSync(h.at("sessions"));
       fs.symlinkSync(path.relative(h.at("sessions"), outside), h.at("sessions/projA"));
       h.start();
-      h.notice().split("\n").forEach(function (line) {
-        var command = /^\[config\] {3}(.*)$/.exec(line);
-        if (command) spawnSync("sh", ["-c", command[1]]);
-      });
+      runPrinted(h.notice());
       assert.equal(h.read("console/sessions/projA/s.jsonl"), "a session");
       assert.equal(h.notice(), null);
     },
@@ -318,6 +347,172 @@ var ROWS = [
       } finally {
         server.close();
       }
+    },
+  },
+  {
+    name: "a file with a very long name is copied and no temporary file is left",
+    run: function (h) {
+      var names = [200, 236, 255].map(function (n) { return "a".repeat(n - 6) + ".jsonl"; });
+      names.forEach(function (name) { h.write("sessions/" + name, name); });
+      var out = h.run();
+      assert.deepEqual(out.report.failed, []);
+      assert.deepEqual(fs.readdirSync(h.at("console/sessions")).sort(), names.slice().sort());
+      names.forEach(function (name) { assert.equal(h.read("console/sessions/" + name), name); });
+    },
+  },
+  {
+    name: "links into another program's folder keep leading to its own file",
+    posix: true,
+    run: function (h) {
+      linkToOtherProgram(h);
+      h.run();
+      readsOtherProgram(h);
+    },
+  },
+  {
+    name: "the printed commands keep links into another program's folder on its own file",
+    posix: true,
+    run: function (h) {
+      h.write("console/.migrated", "");
+      linkToOtherProgram(h);
+      h.start();
+      runPrinted(h.notice());
+      readsOtherProgram(h);
+      assert.equal(h.notice(), null);
+    },
+  },
+  {
+    name: "a link under console/ that leads into the old place is named with a command, and left as it is",
+    posix: true,
+    run: function (h) {
+      h.write("console/.migrated", "");
+      rewrittenLink(h);
+      h.write("console/users.json", "console");
+      h.start();
+      assert.match(h.notice(), /1 link under console\/ .*stops working when the old files are removed: notes\/up\.json/);
+      assert.match(h.notice(), /ln -sfn /);
+      assert.equal(fs.readlinkSync(h.at("console/notes/up.json")), h.at("users.json"));
+    },
+  },
+  {
+    name: "the printed command sets such a link anew, and the message is gone",
+    posix: true,
+    run: function (h) {
+      h.write("console/.migrated", "");
+      rewrittenLink(h);
+      h.write("console/users.json", "console");
+      h.start();
+      runPrinted(h.notice());
+      ["notes", "users.json"].forEach(function (name) { fs.rmSync(h.at(name), { recursive: true }); });
+      assert.equal(h.read("console/notes/up.json"), "console");
+      assert.equal(h.notice(), null);
+    },
+  },
+  {
+    name: "such a link without its file under console/ is named without a command",
+    posix: true,
+    run: function (h) {
+      h.write("console/.migrated", "");
+      rewrittenLink(h);
+      h.start();
+      assert.match(h.notice(), /removed: notes\/up\.json/);
+      assert.doesNotMatch(h.notice(), /ln -sfn/);
+    },
+  },
+  {
+    name: "a first copy that finds such a link never says the old files can be cleaned up",
+    posix: true,
+    run: function (h) {
+      rewrittenLink(h);
+      h.write("sessions/s.jsonl", "s");
+      var first = h.run(failingCopyOf("s.jsonl"));
+      assert.doesNotMatch(first.text, /cleaned up/);
+      var second = h.run();
+      assert.match(second.text, /copied 1 file/);
+      assert.doesNotMatch(second.text, /cleaned up/);
+      assert.match(h.notice(), /links under console\/|link under console\//);
+      assert.match(h.notice(), /removed: notes\/up\.json/);
+    },
+  },
+  {
+    name: "a link without a target does not keep the old external-triggers/ folder from being replaced",
+    posix: true,
+    run: function (h) {
+      h.write(".clagentic/external-triggers/a.json", "{}");
+      fs.symlinkSync("nowhere", h.at(".clagentic/external-triggers/gone.json"));
+      useConfig(h.home);
+      assert.equal(h.read(".clagentic/console/external-triggers/a.json"), "{}");
+      assert.equal(fs.lstatSync(h.at(".clagentic/console/external-triggers/gone.json")).isSymbolicLink(), true);
+      assert.equal(fs.lstatSync(h.at(".clagentic/external-triggers")).isSymbolicLink(), true);
+    },
+  },
+  {
+    name: "only a link into the console's own old files is named",
+    posix: true,
+    run: function (h, t) {
+      var outside = makeOutside(t, "s.jsonl", "outside");
+      h.write("console/.migrated", "");
+      h.write("otherprogram/live.json", "theirs");
+      fs.mkdirSync(h.at("notes"));
+      fs.mkdirSync(h.at("console/notes"), { recursive: true });
+      [["theirs.json", h.at("otherprogram/live.json")], ["out.json", path.join(outside, "s.jsonl")]].forEach(function (l) {
+        fs.symlinkSync(l[1], h.at("notes", l[0]));
+        fs.symlinkSync(l[1], h.at("console/notes", l[0]));
+      });
+      h.start();
+      assert.equal(h.notice(), null);
+    },
+  },
+  {
+    name: "a marker without the list of links is searched for links once, keeping what it says",
+    posix: true,
+    run: function (h) {
+      var said = {
+        version: 2, failed: [], kept: ["kept.json"], onlyOld: [path.join("sessions", "o.jsonl")],
+        newer: ["profile.json"], unread: ["themes"], triggers: { "external-triggers/a.json": "2 1" },
+      };
+      h.write("console/.migrated", JSON.stringify(said));
+      h.write("sessions/o.jsonl", "old");
+      rewrittenLink(h);
+      h.write("console/users.json", "console");
+      var rest = function () {
+        return snapshot(h.home).filter(function (line) { return !/^console(\/\.migrated)? /.test(line); });
+      };
+      var before = rest();
+      h.start();
+      var marker = JSON.parse(h.read("console/.migrated"));
+      assert.deepEqual(marker, Object.assign({ relinks: [path.join("notes", "up.json")] }, said));
+      assert.deepEqual(rest(), before);
+      assert.match(h.notice(), /removed: notes\/up\.json[\s\S]*ln -sfn /);
+
+      var reads = 0;
+      var counting = Object.assign({}, fs);
+      ["readdirSync", "lstatSync", "readlinkSync"].forEach(function (name) {
+        counting[name] = function (file) {
+          if (String(file).indexOf(h.at("notes")) === 0) reads++;
+          return fs[name].apply(fs, arguments);
+        };
+      });
+      var again = migrate.searchEarlierCopy({ oldDir: h.home, newDir: h.at("console"), fs: counting });
+      assert.deepEqual([again.searched, reads], [false, 0]);
+      assert.match(h.notice(), /removed: notes\/up\.json/);
+    },
+  },
+  {
+    name: "a retry and the trigger step leave the links still to be looked for",
+    posix: true,
+    run: function (h) {
+      h.write("console/.migrated", JSON.stringify({ version: 2, failed: [path.join("sessions", "s.jsonl")] }));
+      h.write("sessions/s.jsonl", "s");
+      h.write("external-triggers/b.json", "{}");
+      rewrittenLink(h);
+      var retry = h.run();
+      assert.equal(retry.report.action, "retried");
+      assert.doesNotMatch(retry.text, /cleaned up/);
+      var brought = migrate.bringTriggersOver({ oldDir: h.home, newDir: h.at("console") });
+      assert.equal(brought.copied.length, 1);
+      migrate.searchEarlierCopy({ oldDir: h.home, newDir: h.at("console") });
+      assert.match(h.notice(), /removed: notes\/up\.json/);
     },
   },
 ];
