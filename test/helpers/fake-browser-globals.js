@@ -124,7 +124,13 @@ function installBrowserGlobals(opts) {
     return sock;
   };
   global.lucide = { createIcons: function () {} };
-  global.DOMPurify = { sanitize: function (s) { return s; } };
+  // The page asks the cleaning library for a tree; the stand-in's tree holds the
+  // string it was given.
+  global.DOMPurify = {
+    sanitize: function (s, config) {
+      return config && config.RETURN_DOM ? { innerHTML: s, querySelectorAll: function () { return []; } } : s;
+    },
+  };
   global.marked = { parse: function (s) { if (opts.onParse) opts.onParse(s); return s; }, setOptions: function () {}, use: function () {} };
   global.mermaid = { initialize: function () {}, run: function () {} };
   global.requestAnimationFrame = opts.requestAnimationFrame || function (fn) { return setTimeout(fn, 0); };
