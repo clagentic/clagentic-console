@@ -12,6 +12,7 @@ var http = require("http");
 var os = require("os");
 var path = require("path");
 var crypto = require("crypto");
+var values = require("./helpers/outside-values");
 
 var CLIENT_ID = "console-client";
 var CLIENT_SECRET = "sentinel-secret-value-0001";
@@ -436,6 +437,36 @@ row("provider unreachable, local fallback off: the page says so and local sign-i
     assert.equal(otp.status, 403);
     var page = await call(ctx.app.server, { path: "/auth/local" });
     assert.equal(page.status, 302);
+  } finally { ctx.close(); }
+});
+
+row("every host is accepted and named in the callback address; a header that is not a host is named as the reason", async function (jose) {
+  var ctx = await setup(jose, { app: { trustedProxy: true } });
+  try {
+    var port = ctx.app.server.address().port;
+    var start = function (host, headers) {
+      return values.rawRequest(port, { path: "/auth/external/start", host: host, headers: headers });
+    };
+    for (var host of values.HOSTS) {
+      for (var proto of ["http", "https"]) {
+        var started = await start(host.host, proto === "https" ? { "X-Forwarded-Proto": "https" } : {});
+        assert.equal(started.status, 302, host.name);
+        assert.equal(new URL(started.headers.location).searchParams.get("redirect_uri"), proto + "://" + host.host + "/auth/external/callback", host.name);
+      }
+    }
+    var missing = await start(undefined);
+    assert.equal(missing.status, 400);
+    assert.match(missing.text, /answer was incomplete/);
+    for (var name of Object.keys(values.NOT_HOSTS)) {
+      var refused = await start(values.NOT_HOSTS[name]);
+      assert.equal(refused.status, 400, name);
+      assert.match(refused.text, /not a valid host name/, name);
+      assert.doesNotMatch(refused.text, /answer was incomplete/, name);
+      var local = await values.rawRequest(port, { path: "/auth/local", host: values.NOT_HOSTS[name] });
+      assert.equal(local.status, 200, name);
+      var login = await values.rawRequest(port, { method: "POST", path: "/auth/login", host: values.NOT_HOSTS[name], json: { username: "owner", pin: "123456" } });
+      assert.equal(login.status, 200, name);
+    }
   } finally { ctx.close(); }
 });
 
