@@ -667,6 +667,8 @@ The daemon and the Claude worker talk over a private two-way pipe that is part o
 
 User provisioning lives in `daemon.js` (`provisionLinuxUser`, `grantProjectAccess`).
 
+**Access to a project's folder.** `setfacl` works in the project's real folder, found by the link rule of the worktree search (`lib/link-rule.js`: a link on the way is followed when it belongs to uid 0, to the console's own account or to the folder's owner), and is otherwise not started, with the reason logged. A home directory is left out, except that access is revoked in one that such a link leads to.
+
 **One spawn-as-user helper.** Every process the daemon starts as an account goes through `os-users.asUser(info, command, args, options)`, which returns `{ command, args, options }` for a `child_process` call. No other code sets `uid` or `gid` on a spawn. The sites are the Claude worker (`yoke/adapters/claude.js` `spawnWorker`), the terminal (`terminal.js`), `fsAsUser`, the skill install and uninstall routes (`project-http.js`), the idle-compaction settings child (`idle-compaction-setting.js`), the project `git init` and clone (`project-bootstrap.js`, called by `daemon.js`), git for a project (`project-git.js`, `worktree.js`) and the Codex app-server (`yoke/codex-app-server.js`). The helper gives the child:
 
 - the account's uid, gid and supplementary groups, and none of the daemon's groups. A node child started with only `uid` and `gid` already loses the daemon's groups (libuv clears the list when `gid` is set), but a node-pty child keeps them, so the terminal always goes through the group-setting path;
