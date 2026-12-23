@@ -145,7 +145,7 @@ Clicking stop in the UI sends `{ type: "stop" }`. The server sets `session.taskS
 
 The Codex adapter listens to the abort signal and calls `handle.abort()`, which:
 1. Sets `state.aborted = true`
-2. Sends `turn/interrupt` request to app-server (not notification!)
+2. Sends the `turn/interrupt` request to app-server (not a notification) with `{ threadId, turnId }`. A turn whose id is not known yet is interrupted as soon as it is
 3. Resolves `turnResolve` and `endIterator()`
 
 `sdk-bridge.js` post-loop then checks `session.taskStopRequested` and sends the interrupted message + done event. `done` triggers `stopThinking()`, `finalizeAssistantBlock()`, etc on the client.

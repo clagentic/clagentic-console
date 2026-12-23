@@ -35,6 +35,7 @@ function fakeAppServer(shellBehavior) {
     respond: function () {},
     send: function (method, params) {
       fake.calls.push({ method: method, params: params });
+      if (method === "turn/interrupt" && !params.turnId) return Promise.reject(rpcError("Invalid request: missing field `turnId`", -32600));
       if (method === "thread/start") return Promise.resolve({ thread: { id: "thread-1" } });
       if (method === "turn/start") {
         setImmediate(function () {
@@ -326,6 +327,43 @@ test("turn-id table V2: an interrupt the turn never answers is not reported as i
     test.mock.timers.reset();
   }
   await finish(h);
+});
+
+// The request names the command's turn, whenever the abort comes.
+[
+  { name: "while the turn runs", sent: 1, drive: async function (h, fake, ac) { startShellTurn(fake); ac.abort(); } },
+  { name: "before the turn is known, the query closed meanwhile", sent: 1, drive: async function (h, fake) {
+    h.handle.abort();
+    h.handle.close();
+    await tick();
+    startShellTurn(fake);
+  } },
+  { name: "after the turn ended", sent: 0, drive: async function (h, fake, ac) {
+    startShellTurn(fake);
+    completeShellItem(fake, { command: "sleep 9", aggregatedOutput: "", exitCode: 0, status: "completed" });
+    endShellTurn(fake, "completed");
+    await tick();
+    ac.abort();
+    h.handle.abort();
+  } },
+].forEach(function (row) {
+  test("interrupting a command: " + row.name, async function () {
+    var fake = fakeAppServer();
+    var h = await idleHandle(fake);
+    var ac = new AbortController();
+    var pending = h.handle.runUserShellCommand("sleep 9", null, 60000, 1024, { signal: ac.signal });
+    await tick();
+    await row.drive(h, fake, ac);
+    await tick();
+    var calls = fake.callsTo("turn/interrupt");
+    assert.equal(calls.length, row.sent);
+    if (row.sent) {
+      assert.deepEqual(calls[0].params, { threadId: "thread-1", turnId: "turn-shell" });
+      endShellTurn(fake, "interrupted");
+    }
+    await pending;
+    await finish(h);
+  });
 });
 
 // interrupted is true only for an interrupt the app-server accepted. Each row
