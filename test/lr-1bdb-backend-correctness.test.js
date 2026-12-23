@@ -423,6 +423,25 @@ test("B: repeated messages with the same unchanged sessionId do not re-save", fu
     "saveSessionFile should only be called when cliSessionId actually changes");
 });
 
+test("B: an id the shared check refuses is not taken over, a good one is", function () {
+  var ctx = makeProcessorCtx();
+  var session = makeSession();
+  var lines = [];
+  var warn = console.warn;
+  console.warn = function (line) { lines.push(String(line)); };
+  try {
+    [["../outside", null], ["sess-A", "sess-A"], ["a/b", "sess-A"], ["x".repeat(80) + ".", "sess-A"], ["sess-B", "sess-B"]].forEach(function (row) {
+      ctx.processor.processSDKMessage(session, { sessionId: row[0] });
+      assert.equal(session.cliSessionId, row[1], row[0]);
+    });
+  } finally {
+    console.warn = warn;
+  }
+  assert.deepEqual(ctx.saveSessionFileCalls, ["sess-A", "sess-B"]);
+  assert.equal(lines.length, 1, "one line for the session");
+  assert.match(lines[0], /unsafe session id "\.\.\/outside" not taken over/);
+});
+
 // ---------------------------------------------------------------------------
 // C — lib/daemon.js onCloneProject: targetDir reservation must be atomic.
 // Exercises the same mkdirSync/EEXIST primitive the fix relies on directly

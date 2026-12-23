@@ -99,3 +99,148 @@ test("lite enroll and unenroll run as the person who asks", { skip: SKIP }, asyn
   }
   assert.equal(fs.readFileSync(marker, "utf8"), info.uid + "\n" + info.uid + "\n");
 });
+
+// The rows below give the account a home inside the sandbox, so that no row
+// writes in its real one: getent, first on PATH, answers with that home. The
+// stand-ins for su and loginctl install and change nothing.
+async function inSandboxHome(info, fn) {
+  var bin = fs.mkdtempSync(path.join(SANDBOX, "standins-"));
+  fs.chmodSync(bin, 0o755);
+  var home = fs.mkdtempSync(path.join(SANDBOX, "home-"));
+  give(home, info);
+  var getent = childProcess.execFileSync("sh", ["-c", "command -v getent"], { encoding: "utf8" }).trim();
+  var line = [ACCOUNT, "x", info.uid, info.gid, "", home, "/bin/bash"].join(":");
+  fs.writeFileSync(path.join(bin, "getent"), "#!/bin/sh\nif [ \"$2\" = '" + ACCOUNT + "' ]; then echo '" + line + "'; else exec " + getent + " \"$@\"; fi\n", { mode: 0o755 });
+  ["su", "loginctl"].forEach(function (name) { fs.writeFileSync(path.join(bin, name), "#!/bin/sh\n", { mode: 0o755 }); });
+  var savedPath = process.env.PATH;
+  process.env.PATH = bin + path.delimiter + savedPath;
+  try {
+    return await fn(home);
+  } finally {
+    process.env.PATH = savedPath;
+  }
+}
+
+// A rewind preview of a session whose conversation the console's account holds.
+// `prepare(s)` runs before it, with the folder and the copy's path.
+async function preview(info, home, prepare) {
+  var config = require("../lib/config");
+  var realHome = config.REAL_HOME;
+  config.REAL_HOME = fs.mkdtempSync(path.join(SANDBOX, "console-user-"));
+  var cwd = fs.mkdtempSync(path.join(SANDBOX, "project-"));
+  var slug = cwd.replace(/\//g, "-");
+  var mine = path.join(config.REAL_HOME, ".claude", "projects", slug, "cli-1.jsonl");
+  fs.mkdirSync(path.dirname(mine), { recursive: true });
+  fs.writeFileSync(mine, "conversation\n", { mode: 0o600 });
+  var s = { dir: path.join(home, ".claude", "projects", slug) };
+  s.copy = path.join(s.dir, "cli-1.jsonl");
+  if (prepare) prepare(s);
+  require("../lib/users").findUserById = function () { return USER; };
+  var query = {
+    rewindFiles: function () { return Promise.resolve({ filesChanged: [] }); },
+    close: function () {},
+    [Symbol.asyncIterator]: function () { return { next: function () { return Promise.resolve({ done: true }); } }; },
+  };
+  var adapter = { vendor: "claude", createQuery: function () { return Promise.resolve(query); } };
+  var bridge = require("../lib/sdk-bridge").createSDKBridge({
+    cwd: cwd, slug: "real", osUsers: true, send: function () {},
+    sessionManager: { modelsByVendor: {}, sendAndRecord: function () {}, saveSessionFile: function () {}, broadcastSessionList: function () {} },
+    adapter: adapter, adapters: { claude: adapter },
+  });
+  try {
+    await bridge.rewindPreview({ localId: 1, vendor: "claude", history: [], cliSessionId: "cli-1", ownerId: USER.id }, "uuid-1");
+  } finally {
+    config.REAL_HOME = realHome;
+  }
+  return s;
+}
+
+function setUpShellFile() {
+  require("../lib/os-users").provisionAllUsers({ getAllUsers: function () { return [USER]; } });
+}
+
+// A folder of root's holding one file, which the account can read.
+function rootFolder() {
+  var folder = fs.mkdtempSync(path.join(SANDBOX, "root-"));
+  fs.chmodSync(folder, 0o755);
+  var file = path.join(folder, "file");
+  fs.writeFileSync(file, "root's\n");
+  fs.chmodSync(file, 0o644);
+  return { folder: folder, file: file };
+}
+
+function assertStillRoots(root) {
+  assert.equal(fs.statSync(root.folder).uid, 0);
+  assert.equal(fs.statSync(root.file).uid, 0);
+  assert.equal(fs.readFileSync(root.file, "utf8"), "root's\n");
+  assert.deepEqual(fs.readdirSync(root.folder), ["file"]);
+}
+
+test("a session's folder and its copy of the conversation belong to the account", { skip: SKIP }, async function () {
+  var info = account();
+  await inSandboxHome(info, async function (home) {
+    var s = await preview(info, home);
+    [path.join(home, ".claude"), s.dir, s.copy].forEach(function (p) { assert.equal(fs.lstatSync(p).uid, info.uid, p); });
+    assert.equal(fs.readFileSync(s.copy, "utf8"), "conversation\n");
+    assert.deepEqual(fs.readdirSync(s.dir), ["cli-1.jsonl"]);
+  });
+});
+
+// Each row puts a link to something of root's where the set-up works.
+// `plant(made, home, root, info)` runs before the set-up.
+var LINK_ROWS = [
+  {
+    name: "an entry that has the copy's name, a link included, is left as it is",
+    step: "session",
+    plant: function (made, home, root, info) {
+      fs.mkdirSync(made.dir, { recursive: true });
+      fs.symlinkSync(root.file, made.copy);
+      give(path.join(home, ".claude"), info);
+    },
+    after: function (made, root) { assert.equal(fs.readlinkSync(made.copy), root.file); },
+  },
+  {
+    name: "a session folder that is a link: what it leads to stays as it is",
+    step: "session",
+    plant: function (made, home, root, info) {
+      fs.mkdirSync(path.dirname(made.dir), { recursive: true });
+      give(path.join(home, ".claude"), info);
+      fs.symlinkSync(root.folder, made.dir);
+    },
+  },
+  {
+    name: "a shell file that is a link: what it leads to stays as it is",
+    step: "shell",
+    plant: function (made, home, root) { fs.symlinkSync(root.file, path.join(home, ".bashrc")); },
+  },
+];
+
+LINK_ROWS.forEach(function (row) {
+  test(row.name, { skip: SKIP }, async function () {
+    var info = account();
+    var root = rootFolder();
+    await inSandboxHome(info, async function (home) {
+      function plant(made) { row.plant(made, home, root, info); }
+      if (row.step === "shell") {
+        plant();
+        setUpShellFile();
+      } else {
+        var made = await preview(info, home, plant);
+        if (row.after) row.after(made, root);
+      }
+      assertStillRoots(root);
+    });
+  });
+});
+
+test("an ordinary shell file gets the PATH line", { skip: SKIP }, async function () {
+  var info = account();
+  await inSandboxHome(info, async function (home) {
+    var file = path.join(home, ".bashrc");
+    fs.writeFileSync(file, "first\n");
+    give(file, info);
+    setUpShellFile();
+    assert.equal(fs.readFileSync(file, "utf8"), 'first\nexport PATH="$HOME/.local/bin:$PATH"\n');
+    assert.equal(fs.statSync(file).uid, info.uid);
+  });
+});
