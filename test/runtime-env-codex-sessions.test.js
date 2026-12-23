@@ -248,6 +248,14 @@ test.before(async function () {
   assert.equal(saved.ok, true, saved.error);
 });
 
+// Which thread a fork names and where it is cut; the config a fork also carries
+// is the subject of the session-browser tests.
+function cutOf(call) {
+  var params = Object.assign({}, call.params);
+  delete params.config;
+  return params;
+}
+
 test.after(async function () {
   if (server) await server.stop();
 });
@@ -358,7 +366,7 @@ test("the old revert approach loses a turn another writer appended between its r
     assert.deepEqual(sent.filter(function (m) { return /^thread\/(rollback|revert)$/.test(m); }), [], "neither thread/rollback nor thread/revert is sent");
     var forks = [];
     appServers.forEach(function (s, i) { forks = forks.concat(s.calls.slice(before[i] || 0).filter(function (c) { return c.method === "thread/fork"; })); });
-    assert.deepEqual(forks.map(function (c) { return c.params; }), [{ threadId: threadId, lastTurnId: "t1" }], "forked through the last turn before the target, named by id");
+    assert.deepEqual(forks.map(cutOf), [{ threadId: threadId, lastTurnId: "t1" }], "forked through the last turn before the target, named by id");
 
     assert.deepEqual(turnsOf(threadId), row.expectSource, "every turn of the source thread is still there");
     assert.match(session.cliSessionId, /^fork-/, "the session moved to the fork");
@@ -429,7 +437,7 @@ test("a rewound session is one session on the new thread after a reload, with th
 
     var forks = [];
     appServers.forEach(function (s, i) { forks = forks.concat(s.calls.slice(before[i] || 0).filter(function (c) { return c.method === "thread/fork"; })); });
-    assert.deepEqual(forks.map(function (c) { return c.params; }), [{ threadId: "thread-fork-" + n, lastTurnId: row.lastTurnId }]);
+    assert.deepEqual(forks.map(cutOf), [{ threadId: "thread-fork-" + n, lastTurnId: row.lastTurnId }]);
     var forked = alpha.sm.sessions.get(done.sessionId);
     assert.equal(forked.history.length, row.shown, "the copied history ends where the thread was cut");
     assert.deepEqual(turnsOf(forked.cliSessionId), ["t1", "t2"].slice(0, row.lastTurnId === "t1" ? 1 : 2));
@@ -591,7 +599,7 @@ function addThirdTurn(session) {
         assert.equal(second.type, "rewind_complete", second.text);
         var forks = [];
         appServers.forEach(function (s, i) { forks = forks.concat(s.calls.slice(before[i] || 0).filter(function (c) { return c.method === "thread/fork"; })); });
-        assert.deepEqual(forks.map(function (c) { return c.params; }), [{ threadId: fork1, lastTurnId: fork1 + "-turn-0" }], "cut at the first turn of the thread it was made on");
+        assert.deepEqual(forks.map(cutOf), [{ threadId: fork1, lastTurnId: fork1 + "-turn-0" }], "cut at the first turn of the thread it was made on");
         assert.equal(turnsOf(session.cliSessionId).length, 1);
         assert.deepEqual(session.messageUUIDs.map(function (m) { return m.uuid; }), ["u1", "a1"]);
       } else {

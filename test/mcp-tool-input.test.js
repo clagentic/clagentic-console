@@ -11,6 +11,7 @@ var { prepareTool } = require("../lib/mcp-tool-input");
 var workerMcp = require("../lib/yoke/adapters/worker-mcp-servers");
 var mcpToolSchema = require("../lib/mcp-tool-schema");
 var { attachMcp } = require("../lib/project-mcp");
+var { aBrowser, SESSION } = require("./helpers/a-browser");
 
 // What the SDK does with a call: parse the arguments with the registered zod
 // shape, then run the handler. Accepted means the handler ran without an error result.
@@ -259,12 +260,17 @@ test("the registered recursive and referenced shapes still convert to JSON schem
 
 test("the project bridge sends the diagnostic to the panel for a skipped remote tool and registers a validating tool", async function () {
   var sent = [];
-  var ext = { readyState: 1 };
+  var ext = { readyState: 1, _clagenticUser: { id: "a" } };
+  var other = { readyState: 1, _clagenticUser: { id: "b" } };
+  var diagnosticsTo = function (ws) {
+    return sent.filter(function (e) { return e.ws === ws && e.msg.type === "diagnostic"; }).map(function (e) { return e.msg; });
+  };
   var mcp = attachMcp({
-    send: function (msg) { sent.push(msg); },
-    sendTo: function () {},
+    send: function () {},
+    sendTo: function (ws, msg) { sent.push({ ws: ws, msg: msg }); },
+    clients: new Set([ext, other]),
     slug: "p",
-    getExtensionWs: function () { return ext; },
+    browser: aBrowser(["a", "b"]),
     getEnabledMcpServers: function () { return ["srv"]; },
     setEnabledMcpServers: function () {},
   });
@@ -278,17 +284,35 @@ test("the project bridge sends the diagnostic to the panel for a skipped remote 
         { name: "broken", description: "d", inputSchema: objectSchema({ v: { type: "mystery" } }) },
       ],
     }] });
+    mcp.handleMcpMessage(other, { type: "mcp_servers_available", hostConnected: true, servers: [{
+      name: "srv",
+      tools: [{ name: "odd", description: "d", inputSchema: objectSchema({ v: { type: "mystery" } }) }],
+    }] });
   } finally {
     console.error = originalError;
   }
-  var diagnostics = sent.filter(function (m) { return m.type === "diagnostic"; });
+  var diagnostics = diagnosticsTo(ext);
   assert.equal(diagnostics.length, 1);
   assert.equal(diagnostics[0].source, "mcp");
   assert.match(diagnostics[0].message, /srv\/broken/);
-  var published = mcp.getMcpServers().srv;
+  var published = mcp.getMcpServers({ ownerId: "a" }).srv;
   assert.ok(published, "the server with the readable tool is still published");
   var registered = mcpToolSchema.readRegisteredTools(published).tools;
   assert.deepEqual(Object.keys(registered), ["model"]);
+
+  // A toggle is of the project: each person is told again, of their own only.
+  sent.length = 0;
+  console.error = function () {};
+  try {
+    mcp.handleMcpMessage(ext, { type: "mcp_toggle_server", name: "srv", enabled: true });
+  } finally {
+    console.error = originalError;
+  }
+  [[ext, /srv\/broken/], [other, /srv\/odd/]].forEach(function (row) {
+    var told = diagnosticsTo(row[0]);
+    assert.equal(told.length, 1);
+    assert.match(told[0].message, row[1]);
+  });
 });
 
 // R18: the arguments ajv validates are the ones the model sent. The SDK parses
@@ -361,7 +385,7 @@ test("R18 project bridge: same cases through project-mcp.js", async function () 
     send: function () {},
     sendTo: function (ws, msg) { sent.push(msg); },
     slug: "p",
-    getExtensionWs: function () { return ext; },
+    browser: aBrowser(),
     getEnabledMcpServers: function () { return ["srv"]; },
     setEnabledMcpServers: function () {},
   });
@@ -373,7 +397,7 @@ test("R18 project bridge: same cases through project-mcp.js", async function () 
       { name: "open", description: "d", inputSchema: OPEN },
     ],
   }] });
-  var tools = mcpToolSchema.readRegisteredTools(mcp.getMcpServers().srv).tools;
+  var tools = mcpToolSchema.readRegisteredTools(mcp.getMcpServers(SESSION).srv).tools;
 
   // The extension echoes the call back as the result, so the test sees the
   // arguments the bridge forwarded.

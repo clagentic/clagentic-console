@@ -104,13 +104,11 @@ Which keys exist depends on the Codex version that is running; `codex-protocol.j
 
 The console never sets project trust (`projects."<path>".trust_level`). An untrusted project supplies no project `AGENTS.md` on Codex 0.150.0 and later; the user trusts a project through Codex itself, as with the Codex CLI.
 
-### 3. Global MCP bridge endpoint
+### 3. One bridge server per conversation
 
-The bridge server (`mcp-bridge-server.js`) is spawned by Codex at app-server init time. It captures the project slug at spawn and keeps it forever. Codex adapter is a **singleton** across sessions, so if the user switches projects, the bridge still uses the old slug.
+The app-server's own config does not name the bridge server. `codex.js` `withToolBridge` adds it to the `config` of `thread/start`, `thread/resume` and `thread/fork`, under the dotted key `mcp_servers.clay-tools`, with the session's bridge credential in its `env`. The key must stay dotted: a nested `mcp_servers` table in a conversation's config replaces the servers the process config names. Codex starts one process of a tool server per conversation, so each conversation reaches `/p/{slug}/api/mcp-bridge` as its own session. The console's port and TLS are given to the adapter when a project's adapters are made (`yoke.createAdapters`), so an app-server the adapter starts by itself gives the bridge the same address.
 
-**Solution**: bridge calls the global endpoint `/api/mcp-bridge` (not `/p/{slug}/api/mcp-bridge`). The global endpoint picks any project context with a bridge handler. This works because a single Clagentic: Console server usually has one active project doing Codex work at a time.
-
-Do not revert to project-scoped URLs unless you also redesign the Codex adapter lifecycle.
+A resume of a conversation that is still loaded ignores the config, so a session keeps one credential for as long as the daemon runs. A fork given no config has no tools of the console, so a fork and a rewind name the credential too: a rewind that of the same session, a fork one reserved for the new session and bound to it when the fork is back.
 
 ### 4. Bridge tool list: always re-fetch
 
@@ -120,7 +118,7 @@ The extension may connect after the bridge server starts. If the bridge caches i
 
 ### 5. Extension state resend on WS reconnect
 
-`app-misc.js` caches the last `browser_tab_list` and `mcp_servers_available` messages from the extension. On WS reconnect (server restart, project switch), `flushPendingExtMessages()` resends them so the server re-registers `_extensionWs` and rebuilds remote MCP proxies.
+`app-misc.js` caches the last `browser_tab_list` and `mcp_servers_available` messages from the extension. On WS reconnect (server restart, project switch), `flushPendingExtMessages()` resends them so the server takes this connection's browser and tool servers up again (`lib/project-browser.js`).
 
 Do not remove this. Without it, server restart leaves MCP permanently broken until page reload.
 
@@ -259,7 +257,7 @@ Response was a string instead of `{ action: "accept" }` object. See pattern 1.
 Extension state cache was not resent. See pattern 5.
 
 **Tool call timeout after 30s**
-Extension `_extensionWs` is stale. `handleExtensionDisconnect()` should fire on disconnect to clear it.
+What a connection reported should go when it closes: `handleDisconnection` in `lib/project.js` drops it from `lib/project-browser.js`.
 
 **Codex sees stale tool list**
 Bridge server is caching. Always re-fetch (pattern 4).

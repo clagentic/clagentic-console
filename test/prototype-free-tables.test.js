@@ -19,7 +19,7 @@ var TABLES = {
   "lib/yoke/adapters/claude.js": ["pendingRewinds", "pendingSetModel", "promptAborts"],
   "lib/yoke/stdio-jsonrpc-transport.js": ["pendingRequests"],
   "lib/mcp-local.js": ["_configCache", "_processes", "_pendingRequests", "_initCallbacks"],
-  "lib/project-mcp.js": ["_availableServers", "_proxyServers", "_pendingCalls"],
+  "lib/project-mcp.js": ["available", "servers", "_pendingCalls"],
   "lib/public/modules/filebrowser.js": ["treeData", "expandedSet", "tree"],
   "lib/public/modules/filebrowser-history.js": ["gitDiffCache", "fileAtCache", "oldSet", "newSet"],
   "lib/public/modules/app-cursors.js": ["remoteCursors", "userColorMap", "remoteSelections"],

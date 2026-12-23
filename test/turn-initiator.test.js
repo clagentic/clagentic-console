@@ -429,7 +429,6 @@ function makeMessageHandler(calls) {
     getOsUserInfoForWs: noop, hydrateImageRefs: function (m) { return m; }, saveImageFile: noop, imagesDir: os.tmpdir(),
     onProcessingChanged: noop,
     _loop: { handleLoopMessage: function () { return false; } },
-    browserState: { _browserTabList: {} },
     scheduledInput: service,
     loadContextSources: function () { return []; }, saveContextSources: noop,
     adapter: { renameSession: function () { return Promise.resolve(); } },

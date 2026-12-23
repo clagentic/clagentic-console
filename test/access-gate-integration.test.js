@@ -161,7 +161,7 @@ test("the root redirect never lands on a project the user cannot use", async fun
 });
 
 test("the MCP bridge needs its credential and no login; other unauthenticated project calls are refused", async function () {
-  var bridge = await H.request("POST", "/p/priv/api/mcp-bridge", null, { action: "no-such-action" }, { [cred.HEADER_NAME]: cred.credentialFor("priv") });
+  var bridge = await H.request("POST", "/p/priv/api/mcp-bridge", null, { action: "no-such-action" }, { [cred.HEADER_NAME]: cred.credentialFor("priv", projectCtx("priv").sm.createSessionRaw({ ownerId: H.people.bob.id })) });
   assert.equal(bridge.status, 400, "reaches the bridge handler with the credential and no login");
   var upload = await H.request("POST", "/p/pub/api/upload", null, { name: "x", data: "eA==" });
   assert.equal(upload.status, 401);

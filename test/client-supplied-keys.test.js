@@ -94,9 +94,9 @@ function messageHandlers(extra) {
 }
 
 test("a browser tab list keyed by hostile ids does not reach the prototype", function () {
-  var browserState = { _browserTabList: Object.create(null), _extensionWs: null };
-  var list = browserState._browserTabList;
-  var handlers = messageHandlers({ browserState: browserState });
+  var { createProjectBrowser } = require("../lib/project-browser");
+  var browser = createProjectBrowser({ isMultiUser: function () { return false; }, getAllUsers: function () { return []; } });
+  var handlers = messageHandlers({ browser: browser });
   var ws = { readyState: 1 };
   handlers.handleUserMessage(ws, { type: "browser_tab_list", tabs: [
     { id: "__proto__", url: "https://polluted.example", title: "polluted" },
@@ -104,14 +104,13 @@ test("a browser tab list keyed by hostile ids does not reach the prototype", fun
     { id: 7, url: "https://seven.example", title: "seven" },
     null, 5, "tab", { url: "no id" }, { id: NaN },
   ] });
-  assert.equal(browserState._extensionWs, ws);
+  var list = browser.forConnection(ws).tabs;
   assert.deepEqual(Object.keys(list), ["7"], "only a tab with a numeric id is kept");
   assert.equal(Object.getPrototypeOf(list), null);
-  assert.equal(browserState._browserTabList, list, "the list is updated in place, so every holder sees it");
   assertPrototypesClean();
 
   handlers.handleUserMessage(ws, { type: "browser_tab_list", tabs: "not a list" });
-  assert.deepEqual(Object.keys(list), [], "a new report replaces the old one");
+  assert.deepEqual(Object.keys(browser.forConnection(ws).tabs), [], "a new report replaces the old one");
   handlers.handleUserMessage(ws, { type: "browser_tab_list" });
 });
 

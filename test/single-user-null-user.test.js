@@ -193,7 +193,7 @@ test("single-user: project list broadcasts and renames reach the owner with ever
 
 test("single-user: the local MCP bridge still answers with no login", async function () {
   mode.multiUser = false;
-  var bridge = await H.request("POST", "/p/mine/api/mcp-bridge", null, { action: "no-such-action" }, { [cred.HEADER_NAME]: cred.credentialFor("mine") });
+  var bridge = await H.request("POST", "/p/mine/api/mcp-bridge", null, { action: "no-such-action" }, { [cred.HEADER_NAME]: cred.credentialFor("mine", projectCtx("mine").sm.createSessionRaw({})) });
   assert.equal(bridge.status, 400);
 });
 

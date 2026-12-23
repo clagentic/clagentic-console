@@ -959,9 +959,11 @@ Slugs are auto-generated from the directory name. Duplicates get `-2`, `-3`, etc
 |---|---|---|
 | `browser` | `browser-mcp-server.js` | Open / navigate / click / screenshot / extract via the user's connected browser |
 
+**Whose browser.** `lib/project-browser.js` holds what each connection reported (tabs, extension id, tool servers), with its person, until the connection closes, and answers which browser a session or a connection has, at the time of each use. A session's person is its owner; without one it has a browser only on a console with one user account. A person's browser is the one of their connections that reported last. The browser tools and the proxies of reported servers are made per session, when its query starts or the Codex bridge asks, and each call looks the browser up again. The tab list of a session's context sources records who added each tab; a message carries a tab only when its sender added it and has it open.
+
 User-defined MCP servers from `~/.clagentic/mcp.json` are loaded on top.
 
-For Codex sessions, built-in MCPs are exposed through a stdio bridge (`yoke/mcp-bridge-server.js`), which proxies tool list / call back to the daemon over HTTP at `/api/mcp-bridge`.
+For Codex sessions, built-in MCPs are exposed through a stdio bridge (`yoke/mcp-bridge-server.js`), which proxies tool list / call back to the daemon over HTTP at `/p/{slug}/api/mcp-bridge`. Each conversation is given its own bridge server, with a credential that stands for its session, so the list and the calls are those of that session.
 
 For deeper MCP details, see [MCP-IMPLEMENTATION.md](./MCP-IMPLEMENTATION.md).
 

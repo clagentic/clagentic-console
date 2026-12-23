@@ -97,7 +97,7 @@ function withGate(state, fn) {
   }));
 
   test(label + ": the local MCP bridge needs no login", withGate({ authed: false, multiUser: multiUser }, async function () {
-    var bridge = await H.request("POST", "/p/mine/api/mcp-bridge", null, { action: "no-such-action" }, { [cred.HEADER_NAME]: cred.credentialFor("mine") });
+    var bridge = await H.request("POST", "/p/mine/api/mcp-bridge", null, { action: "no-such-action" }, { [cred.HEADER_NAME]: cred.credentialFor("mine", projectCtx("mine").sm.createSessionRaw({})) });
     assert.equal(bridge.status, 400, "the request reached the bridge handler");
   }));
 });

@@ -119,9 +119,9 @@ When `ws._clagenticLocal` is false, MCP processes run on the user's machine via 
 
 7. app-misc.js receives "mcp_servers_available", forwards to server via WS
 
-8. project-mcp.js handleServersAvailable() stores in _availableServers
-9. rebuildProxyServers() creates SDK proxy servers with tools
-10. broadcastMcpState() sends mcp_servers_state to all clients (for UI)
+8. project-mcp.js handleServersAvailable() keeps them for this connection (project-browser.js)
+9. When a session asks, buildProxyServers() creates SDK proxy servers for its person's browser
+10. broadcastMcpState() sends each client the mcp_servers_state of its own person
 ```
 
 ---
@@ -146,7 +146,7 @@ When `ws._clagenticLocal` is false, MCP processes run on the user's machine via 
 |-----------|------|---------|
 | S -> W | `mcp_tool_call` | Tool call for Extension to relay |
 | S -> W | `mcp_servers_state` | Full server state (for UI rendering) |
-| W -> S | `browser_tab_list` | Tab list (sets _extensionWs, extensionId) |
+| W -> S | `browser_tab_list` | Tab list and extension id of this connection's browser |
 | W -> S | `mcp_servers_available` | Server list from Extension |
 | W -> S | `mcp_tool_result` | Tool result from Extension relay |
 | W -> S | `mcp_tool_error` | Tool error from Extension relay |
@@ -178,7 +178,7 @@ When `ws._clagenticLocal` is false, MCP processes run on the user's machine via 
 | `lib/mcp-local.js` | Local MCP process manager (localhost clients) |
 | `lib/project-mcp.js` | MCP bridge module, proxy server builder, toggle handler |
 | `lib/project.js` | Creates _localMcp, wires to _mcp, detects local clients |
-| `lib/project-user-message.js` | Handles browser_tab_list (sets _extensionWs) |
+| `lib/project-user-message.js` | Handles browser_tab_list (kept per connection in `lib/project-browser.js`) |
 | `lib/server.js` | Sets ws._clagenticLocal, passes MCP callbacks to project context |
 | `lib/daemon.js` | onGetProjectMcpServers / onSetProjectMcpServers (config persistence) |
 | `lib/public/modules/app-misc.js` | Webapp MCP message forwarding |
