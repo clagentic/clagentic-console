@@ -1,0 +1,450 @@
+"use strict";
+// Which session has a conversation id: through a real server and real sockets,
+// with a Linux account per person and the agents stood in. As root each person
+// is a second account (a uid without an entry, answered for by a stand-in
+// getent); otherwise it is whoever runs the suite.
+
+var test = require("node:test");
+var assert = require("node:assert/strict");
+var childProcess = require("child_process");
+var fs = require("fs");
+var os = require("os");
+var path = require("path");
+
+var IS_ROOT = typeof process.getuid === "function" && process.getuid() === 0;
+
+var SANDBOX = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "conversation-id-")));
+fs.chmodSync(SANDBOX, 0o755);
+test.after(function () { fs.rmSync(SANDBOX, { recursive: true, force: true }); });
+delete process.env.SUDO_USER;
+
+function account(name, uid) {
+  var home = path.join(SANDBOX, name);
+  fs.mkdirSync(home);
+  if (IS_ROOT) fs.chownSync(home, uid, uid);
+  return { name: name, uid: IS_ROOT ? uid : process.getuid(), gid: IS_ROOT ? uid : process.getgid(), home: home };
+}
+var ONE = account("person-one", 65534);
+var TWO = account("person-two", 65533);
+var ACCOUNTS = [ONE, TWO];
+
+var realExec = childProcess.execFileSync;
+childProcess.execFileSync = function (command, args) {
+  var key = args && args[args.length - 1];
+  var found = ACCOUNTS.filter(function (a) { return a.name === key; })[0];
+  if (command === "getent" && found) return [found.name, "x", found.uid, found.gid, "", found.home, "/bin/sh"].join(":") + "\n";
+  if (command === "id" && found) return found.gid + "\n";
+  if (command === "setfacl" || command === "su" || command === "loginctl") return "";
+  return realExec.apply(this, arguments);
+};
+
+var logged = [];
+["log", "warn"].forEach(function (level) {
+  var real = console[level];
+  console[level] = function () {
+    logged.push(Array.prototype.join.call(arguments, " "));
+    return real.apply(console, arguments);
+  };
+  test.after(function () { console[level] = real; });
+});
+
+var CODEX_STAND_IN = path.join(SANDBOX, "codex");
+fs.writeFileSync(CODEX_STAND_IN, "#!/bin/sh\necho 'codex-cli 0.162.1'\n", { mode: 0o755 });
+process.env.CLAGENTIC_CONSOLE_CODEX_PATH = CODEX_STAND_IN;
+
+var harness = require("./access-harness");
+var browsers = require("./helpers/session-browser");
+
+var server;
+var project;
+var sm;
+var claudeQueries = [];
+// The ids the next forks are answered with, oldest first.
+var claudeForkIds = [];
+var codexForkIds = [];
+
+// A claude whose reports the test sends one by one.
+function standInClaude() {
+  var claude = require("../lib/yoke/adapters/claude");
+  var create = claude.createClaudeAdapter;
+  claude.createClaudeAdapter = function (opts) {
+    var adapter = create(opts);
+    adapter.init = function () { return Promise.resolve({ models: [], skills: [], slashCommands: [] }); };
+    adapter.supportedModels = function () { return Promise.resolve([]); };
+    adapter.forkSession = function () { return Promise.resolve({ sessionId: claudeForkIds.shift() }); };
+    adapter.createQuery = function (queryOpts) {
+      var waiting = null;
+      var events = [];
+      var ended = false;
+      function next() {
+        if (events.length) return Promise.resolve({ value: events.shift(), done: false });
+        if (ended) return Promise.resolve({ done: true });
+        return new Promise(function (resolve) { waiting = resolve; });
+      }
+      function wake() {
+        if (!waiting) return;
+        var resolve = waiting;
+        waiting = null;
+        next().then(resolve);
+      }
+      function end() { ended = true; wake(); }
+      var query = {
+        opts: queryOpts,
+        report: function (event) { events.push(event); wake(); },
+        end: end,
+      };
+      claudeQueries.push(query);
+      return Promise.resolve({
+        pushMessage: function () {}, endInput: function () {}, abort: end, close: end,
+        [Symbol.asyncIterator]: function () { return { next: next }; },
+      });
+    };
+    return adapter;
+  };
+}
+
+test.before(async function () {
+  server = await harness.start({
+    osUsers: true,
+    users: [
+      { key: "one", username: "one", role: "admin", linuxUser: ONE.name },
+      { key: "two", username: "two", role: "admin", linuxUser: TWO.name },
+    ],
+    projects: [{ slug: "p", visibility: "public", ownerKey: "one" }],
+    beforeServer: function () {
+      browsers.standIns();
+      standInClaude();
+      var AppServer = require("../lib/yoke/codex-app-server").CodexAppServer;
+      var send = AppServer.prototype.send;
+      AppServer.prototype.send = function (method) {
+        if (method === "thread/fork" && codexForkIds.length) {
+          return Promise.resolve({ thread: { id: codexForkIds.shift(), turns: [{ id: "turn-1" }] } });
+        }
+        return send.apply(this, arguments);
+      };
+    },
+  });
+  project = server.dirs.p;
+  [path.dirname(path.dirname(project)), path.dirname(project), project].forEach(function (dir) { fs.chmodSync(dir, 0o755); });
+  sm = browsers.contextOf(server, "p").sm;
+});
+
+test.after(async function () {
+  if (server) await server.stop();
+});
+
+// --- Steps ---
+
+async function connect(userKey) {
+  var client = await server.connect("p", userKey);
+  client.userKey = userKey;
+  await harness.settle();
+  return client;
+}
+
+// A person's new session, private to them.
+async function newSession(userKey) {
+  var client = await connect(userKey);
+  function switches() { return client.inbox.filter(function (m) { return m.type === "session_switched"; }); }
+  var before = switches().length;
+  client.send({ type: "new_session", vendor: "claude" });
+  var id = (await browsers.until(function () { return switches()[before]; })).id;
+  var session = sm.sessions.get(id);
+  sm.setSessionVisibility(id, "private");
+  return { client: client, session: session };
+}
+
+// One message from the person; the running agent, or a new one, takes it.
+async function say(who, text) {
+  var session = who.session;
+  var running = !!session.queryInstance;
+  var before = claudeQueries.length;
+  var said = session.history.filter(isText(text)).length;
+  who.client.send({ type: "message", text: text });
+  await browsers.until(function () { return session.history.filter(isText(text)).length > said; });
+  if (!running) {
+    await browsers.until(function () { return claudeQueries.length > before && session.queryInstance; });
+    who.query = claudeQueries[before];
+  }
+}
+
+function isText(text) {
+  return function (entry) { return entry.text === text; };
+}
+
+// One reply of the agent under the conversation id it reports.
+async function reply(who, id, text) {
+  who.query.report({ yokeType: "text_start", blockId: 1, sessionId: id });
+  who.query.report({ yokeType: "text_delta", blockId: 1, text: text || "ok", sessionId: id });
+  await browsers.until(function () { return who.session.history.some(isText(text || "ok")); });
+}
+
+// A person's session that has had one turn under `id`.
+async function sessionOn(userKey, id, secret) {
+  var who = await newSession(userKey);
+  await say(who, "question for " + id);
+  await reply(who, id, secret || "answer under " + id);
+  await written();
+  return who;
+}
+
+// History lines reach the file a moment after they are recorded.
+function written() { return harness.settle(120); }
+
+function storedPath(id) { return path.join(sm.sessionsDir, id + ".jsonl"); }
+
+function stored(id) { return fs.readFileSync(storedPath(id), "utf8"); }
+
+function storedMeta(id) { return JSON.parse(stored(id).split("\n")[0]); }
+
+// What a console that starts now would hold for the id.
+function reloaded(id) {
+  var manager = require("../lib/sessions").createSessionManager({ cwd: project, send: function () {} });
+  try {
+    var holders = Array.from(manager.sessions.values()).filter(function (s) { return s.cliSessionId === id; });
+    assert.equal(holders.length, 1, "one stored session has " + id);
+    manager.loadSessionHistory(holders[0]);
+    return { ownerId: holders[0].ownerId, visibility: holders[0].sessionVisibility, history: JSON.stringify(holders[0].history) };
+  } finally {
+    manager.destroy();
+  }
+}
+
+// What must stay of a session that others leave alone.
+function recordOf(id) {
+  var meta = storedMeta(id);
+  return { ownerId: meta.ownerId, visibility: meta.sessionVisibility, lines: stored(id).split("\n").slice(1).join("\n") };
+}
+
+async function assertUntouched(id, before, ownerKey) {
+  await harness.settle(120);
+  assert.deepEqual(recordOf(id), before, "the other session's record");
+  assert.equal(before.ownerId, server.people[ownerKey].id);
+  var after = reloaded(id);
+  assert.equal(after.ownerId, before.ownerId, "the owner after a restart");
+  assert.equal(after.visibility, "private", "the visibility after a restart");
+}
+
+function consoleConversation(id) {
+  return path.join(process.env.HOME, ".claude", "projects", project.replace(/\//g, "-"), id + ".jsonl");
+}
+
+function writeFile(file, content) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, content);
+}
+
+// A record the console holds no session for.
+function writeStoredRecord(id, ownerKey) {
+  writeFile(storedPath(id), [
+    { type: "meta", localId: 9999, cliSessionId: id, title: "stored", createdAt: Date.now(), ownerId: server.people[ownerKey].id, sessionVisibility: "private", vendor: "claude" },
+    { type: "user_message", text: "stored text of " + id },
+  ].map(function (line) { return JSON.stringify(line); }).join("\n") + "\n");
+}
+
+function sessionCount() { return sm.sessions.size; }
+
+async function answerTo(client, send, types) {
+  function answers() { return client.inbox.filter(function (m) { return types.indexOf(m.type) !== -1; }); }
+  var before = answers().length;
+  send();
+  return browsers.until(function () { return answers()[before]; });
+}
+
+// A Codex session of a person with two turns, open in their page.
+async function codexSession(userKey, id) {
+  var client = await connect(userKey);
+  var session = sm.createSession({ vendor: "codex", ownerId: server.people[userKey].id, sessionVisibility: "private", activate: false });
+  session.cliSessionId = id;
+  ["first", "second"].forEach(function (word, i) {
+    var uuid = id + "-" + word;
+    var turnId = "turn-" + (i + 1);
+    session.messageUUIDs.push({ uuid: uuid, type: "user", historyIndex: session.history.length + 1, turnId: turnId });
+    session.history.push({ type: "user_message", text: word + " of " + id });
+    session.history.push({ type: "message_uuid", uuid: uuid, messageType: "user", turnId: turnId });
+    session.history.push({ type: "delta", text: "reply to " + word });
+  });
+  sm.saveSessionFile(session);
+  client.send({ type: "switch_session", id: session.localId });
+  await browsers.until(function () { return client.inbox.some(function (m) { return m.type === "session_switched" && m.id === session.localId; }); });
+  return { client: client, session: session };
+}
+
+// --- What the agent reports ---
+
+test("a reply under an id another session has leaves both sessions their own", async function () {
+  var alice = await sessionOn("one", "held-alice", "alice's private answer");
+  var bob = await sessionOn("two", "held-bob");
+  var before = recordOf("held-alice");
+
+  await reply(bob, "held-alice", "bob's next answer");
+
+  await assertUntouched("held-alice", before, "one");
+  assert.equal(alice.session.cliSessionId, "held-alice");
+  assert.equal(bob.session.cliSessionId, "held-bob");
+  await say(bob, "bob goes on");
+  await harness.settle(120);
+  assert.match(stored("held-bob"), /bob's next answer[\s\S]*bob goes on/);
+  assert.doesNotMatch(stored("held-alice"), /bob/);
+});
+
+test("a reply under an id that only a stored record has leaves that record", async function () {
+  writeStoredRecord("stored-only", "one");
+  var before = recordOf("stored-only");
+  var bob = await sessionOn("two", "stored-bob");
+
+  await reply(bob, "stored-only", "bob's answer under a stored id");
+
+  await assertUntouched("stored-only", before, "one");
+  assert.equal(bob.session.cliSessionId, "stored-bob");
+});
+
+test("of two sessions that are given one new id together, one gets it", async function () {
+  var rows = [
+    { name: "without an id", ids: [null, null], order: [0, 1], save: false },
+    { name: "the other way round", ids: [null, null], order: [1, 0], save: false },
+    { name: "with ids of their own", ids: ["own-a", "own-b"], order: [0, 1], save: false },
+    { name: "with a save in between", ids: ["own-c", "own-d"], order: [1, 0], save: true },
+  ];
+  for (var row of rows) {
+    var both = [await newSession("one"), await newSession("two")];
+    for (var i = 0; i < 2; i++) {
+      await say(both[i], "start " + row.name);
+      if (row.ids[i]) await reply(both[i], row.ids[i]);
+    }
+    var id = "together-" + rows.indexOf(row);
+    var first = both[row.order[0]];
+    var second = both[row.order[1]];
+    first.query.report({ yokeType: "text_start", blockId: 2, sessionId: id });
+    if (row.save) sm.saveSessionFile(first.session);
+    second.query.report({ yokeType: "text_start", blockId: 2, sessionId: id });
+    await harness.settle(120);
+    var holders = both.filter(function (who) { return who.session.cliSessionId === id; });
+    assert.equal(holders.length, 1, row.name + ": one holder");
+    assert.equal(storedMeta(id).ownerId, holders[0].session.ownerId, row.name + ": the record is the holder's");
+  }
+});
+
+test("an id of a conversation in the console's own home is not taken, and nothing of it is copied", async function () {
+  var bob = await sessionOn("two", "home-bob");
+  writeFile(consoleConversation("home-console"), "{\"private\":true}\n");
+
+  await reply(bob, "home-console", "bob's answer under a console id");
+  assert.equal(bob.session.cliSessionId, "home-bob");
+
+  bob.query.end();
+  await browsers.until(function () { return !bob.session.queryInstance; });
+  await say(bob, "bob starts again");
+  var mirrored = path.join(TWO.home, ".claude", "projects", project.replace(/\//g, "-"), "home-console.jsonl");
+  assert.equal(fs.existsSync(mirrored), false, "not copied into the person's home");
+  assert.equal(bob.query.opts.resumeSessionId, "home-bob");
+});
+
+test("an id that nobody has is taken, and so is one the session had before", async function () {
+  var alice = await sessionOn("one", "change-first");
+
+  await reply(alice, "change-second", "after a change");
+  assert.equal(alice.session.cliSessionId, "change-second");
+  assert.equal(storedMeta("change-second").ownerId, server.people.one.id);
+
+  await reply(alice, "change-first", "back again");
+  assert.equal(alice.session.cliSessionId, "change-first");
+});
+
+// --- Fork and rewind ---
+
+async function askingBob(name) {
+  var bob = await sessionOn("two", name);
+  bob.query.report({ yokeType: "turn_start", uuid: name + "-uuid", messageType: "user", sessionId: name });
+  await browsers.until(function () { return bob.session.messageUUIDs.length; });
+  await written();
+  return bob;
+}
+
+test("a fork or a rewind that lands on another session's id fails and changes nothing", async function (t) {
+  var rows = [
+    { name: "fork with the agent's history", ask: function (id) { return askingBob(id); }, ids: claudeForkIds,
+      msg: function (id) { return { type: "fork_session", uuid: id + "-uuid" }; }, failed: /^Fork failed: ./ },
+    { name: "fork with the console's history", ask: function (id) { return codexSession("two", id); }, ids: codexForkIds,
+      msg: function (id) { return { type: "fork_session", uuid: id + "-second" }; }, failed: /^Fork failed: ./ },
+    { name: "rewind", ask: function (id) { return codexSession("two", id); }, ids: codexForkIds,
+      msg: function (id) { return { type: "rewind_execute", uuid: id + "-second", mode: "chat" }; }, failed: /^Rewind failed: ./ },
+  ];
+  for (var i = 0; i < rows.length; i++) {
+    var row = rows[i];
+    await t.test(row.name, async function () {
+      var held = "landing-held-" + i;
+      var alice = await sessionOn("one", held, "alice's answer for landing");
+      var before = recordOf(held);
+      var id = "landing-asking-" + i;
+      var who = await row.ask(id);
+      var record = recordOf(id);
+      var count = sessionCount();
+      function switches() { return who.client.inbox.filter(function (m) { return m.type === "session_switched"; }).length; }
+      var opened = switches();
+      row.ids.length = 0;
+      row.ids.push(held);
+      var answer = await answerTo(who.client, function () { who.client.send(row.msg(id)); },
+        ["error", "rewind_error", "fork_complete", "rewind_complete"]);
+      assert.match(String(answer.text), row.failed);
+      await harness.settle(120);
+      assert.equal(sessionCount(), count, "no session is added");
+      assert.equal(switches(), opened, "nothing is opened");
+      assert.equal(who.session.cliSessionId, id);
+      assert.deepEqual(recordOf(id), record, "the asking session's record");
+      await assertUntouched(held, before, "one");
+      assert.equal(alice.session.cliSessionId, held);
+    });
+  }
+});
+
+test("a fork and a rewind that land on a new id work", async function () {
+  var bob = await askingBob("fork-bob");
+  writeFile(consoleConversation("fork-made"), JSON.stringify({ type: "user", message: { role: "user", content: "copied" } }) + "\n");
+  claudeForkIds.push("fork-made");
+  var forked = await answerTo(bob.client, function () { bob.client.send({ type: "fork_session", uuid: "fork-bob-uuid" }); }, ["error", "fork_complete"]);
+  assert.equal(forked.type, "fork_complete", forked.text);
+  assert.equal(sm.sessions.get(forked.sessionId).cliSessionId, "fork-made");
+
+  var codex = await codexSession("two", "fork-codex");
+  codexForkIds.push("fork-codex-copy");
+  var copied = await answerTo(codex.client, function () { codex.client.send({ type: "fork_session", uuid: "fork-codex-second" }); }, ["error", "fork_complete"]);
+  assert.equal(copied.type, "fork_complete", copied.text);
+  assert.equal(sm.sessions.get(copied.sessionId).cliSessionId, "fork-codex-copy");
+  assert.equal(storedMeta("fork-codex-copy").ownerId, server.people.two.id);
+
+  var rewinding = await codexSession("two", "rewind-codex");
+  codexForkIds.push("rewind-codex-new");
+  var rewound = await answerTo(rewinding.client, function () {
+    rewinding.client.send({ type: "rewind_execute", uuid: "rewind-codex-second", mode: "chat" });
+  }, ["rewind_error", "rewind_complete"]);
+  assert.equal(rewound.type, "rewind_complete", rewound.text);
+  assert.equal(rewinding.session.cliSessionId, "rewind-codex-new");
+});
+
+// --- What is said when an id is not taken ---
+
+test("an id that is not taken is said once, and the session's texts stay complete", async function () {
+  await sessionOn("one", "said-alice");
+  var bob = await sessionOn("two", "said-bob");
+  logged.length = 0;
+
+  await reply(bob, "said-alice", "first reply after");
+  await say(bob, "next message");
+  await reply(bob, "said-alice", "second reply after");
+  await harness.settle(120);
+
+  var notices = bob.session.history.filter(function (e) { return e.type === "system_info" && /conversation id/.test(e.text); });
+  assert.equal(notices.length, 1, "said once");
+  var record = stored("said-bob");
+  ["first reply after", "next message", "second reply after"].forEach(function (text) {
+    assert.match(record, new RegExp(text));
+    assert.ok(bob.client.inbox.some(function (m) { return m.text === text; }) || text === "next message", text + " reaches the page");
+  });
+  var alice = Array.from(sm.sessions.values()).filter(function (s) { return s.cliSessionId === "said-alice"; })[0];
+  var lines = logged.filter(function (l) { return /conversation id/.test(l); });
+  assert.equal(lines.length, 1, "logged once");
+  assert.match(lines[0], new RegExp("session " + bob.session.localId + "\\b"));
+  assert.match(lines[0], new RegExp("session " + alice.localId + "\\b"));
+  assert.doesNotMatch(notices[0].text, /one|session \d/);
+});
