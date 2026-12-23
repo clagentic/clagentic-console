@@ -968,7 +968,7 @@ var REWIND_CASES = [
 
 REWIND_CASES.forEach(function (row) {
   test("AC1 AC5 AC6 rewind: " + row.id, async function () {
-    var acct = sandboxAccount("clay-rewinder");
+    var acct = sandboxAccount("acct-rewinder");
     var user = userOf(acct);
     W = newWorld({ accounts: [acct], users: { [user.id]: user } });
     try {
@@ -987,7 +987,7 @@ REWIND_CASES.forEach(function (row) {
 });
 
 test("AC5 a fork by an agent that keeps its own threads is asked for as the session's person", async function () {
-  var acct = sandboxAccount("clay-forker");
+  var acct = sandboxAccount("acct-forker");
   var user = userOf(acct);
   W = newWorld({ accounts: [acct], users: { [user.id]: user } });
   try {
@@ -1017,7 +1017,7 @@ function repositoryWithDiffProgram() {
 }
 
 test("AC2 AC5 the rewind preview's diff does not run a diff program the repository names, and shows the change", async function () {
-  var acct = sandboxAccount("clay-reader");
+  var acct = sandboxAccount("acct-reader");
   var user = userOf(acct);
   var made = repositoryWithDiffProgram();
   W = newWorld({ accounts: [acct], users: { [user.id]: user }, realGit: true });
