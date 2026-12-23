@@ -26,7 +26,10 @@ function account(name, uid) {
 }
 var ONE = account("person-one", 65534);
 var TWO = account("person-two", 65533);
-var ACCOUNTS = [ONE, TWO];
+// An account whose home is the console's own; its path is set once the server
+// has one.
+var OWN = account("person-own", 65532);
+var ACCOUNTS = [ONE, TWO, OWN];
 
 var realExec = childProcess.execFileSync;
 childProcess.execFileSync = function (command, args) {
@@ -109,6 +112,7 @@ test.before(async function () {
     users: [
       { key: "one", username: "one", role: "admin", linuxUser: ONE.name },
       { key: "two", username: "two", role: "admin", linuxUser: TWO.name },
+      { key: "own", username: "own", role: "admin", linuxUser: OWN.name },
     ],
     projects: [{ slug: "p", visibility: "public", ownerKey: "one" }],
     beforeServer: function () {
@@ -127,6 +131,7 @@ test.before(async function () {
   project = server.dirs.p;
   [path.dirname(path.dirname(project)), path.dirname(project), project].forEach(function (dir) { fs.chmodSync(dir, 0o755); });
   sm = browsers.contextOf(server, "p").sm;
+  OWN.home = process.env.HOME;
 });
 
 test.after(async function () {
@@ -273,7 +278,7 @@ async function codexSession(userKey, id) {
 // --- What the agent reports ---
 
 test("a reply under an id another session has leaves both sessions their own", async function () {
-  var alice = await sessionOn("one", "held-alice", "alice's private answer");
+  var alice = await sessionOn("one", "held-alice", "alice's first answer");
   var bob = await sessionOn("two", "held-bob");
   var before = recordOf("held-alice");
 
@@ -327,7 +332,7 @@ test("of two sessions that are given one new id together, one gets it", async fu
 
 test("an id of a conversation in the console's own home is not taken, and nothing of it is copied", async function () {
   var bob = await sessionOn("two", "home-bob");
-  writeFile(consoleConversation("home-console"), "{\"private\":true}\n");
+  writeFile(consoleConversation("home-console"), "{}\n");
 
   await reply(bob, "home-console", "bob's answer under a console id");
   assert.equal(bob.session.cliSessionId, "home-bob");
@@ -343,12 +348,108 @@ test("an id of a conversation in the console's own home is not taken, and nothin
 test("an id that nobody has is taken, and so is one the session had before", async function () {
   var alice = await sessionOn("one", "change-first");
 
+  // As Claude reports a change: on the start of a conversation.
+  alice.query.report({ yokeType: "init", sessionId: "change-second", slashCommands: [] });
+  await browsers.until(function () { return alice.session.cliSessionId === "change-second"; });
   await reply(alice, "change-second", "after a change");
   assert.equal(alice.session.cliSessionId, "change-second");
   assert.equal(storedMeta("change-second").ownerId, server.people.one.id);
 
-  await reply(alice, "change-first", "back again");
+  // As Codex reports its thread: on the end of a turn.
+  alice.query.report({ yokeType: "result", cost: null, duration: null, sessionId: "change-first" });
+  await browsers.until(function () { return alice.session.cliSessionId === "change-first"; });
   assert.equal(alice.session.cliSessionId, "change-first");
+});
+
+test("an account whose home is the console's own takes the id of its conversation there", async function () {
+  var who = await newSession("own");
+  await say(who, "first words");
+  writeFile(consoleConversation("own-home-first"), "{}\n");
+  await reply(who, "own-home-first", "a first reply");
+  assert.equal(who.session.cliSessionId, "own-home-first");
+});
+
+test("a session whose conversation is in the console's home keeps it, and it is copied for it", async function () {
+  writeFile(consoleConversation("before-account"), "{}\n");
+  writeStoredRecord("before-account", "two");
+  var client = await connect("two");
+  client.send({ type: "resume_session", cliSessionId: "before-account" });
+  var session = await browsers.until(function () {
+    return Array.from(sm.sessions.values()).filter(function (s) { return s.cliSessionId === "before-account"; })[0];
+  });
+  var who = { client: client, session: session };
+  await say(who, "carry on");
+  await reply(who, "before-account", "carried on");
+  assert.equal(session.cliSessionId, "before-account");
+  assert.equal(who.query.opts.resumeSessionId, "before-account");
+  var mirrored = path.join(TWO.home, ".claude", "projects", project.replace(/\//g, "-"), "before-account.jsonl");
+  assert.equal(fs.existsSync(mirrored), true, "copied into the person's home");
+});
+
+test("a person resumes a conversation the console holds no record of", async function () {
+  writeFile(consoleConversation("no-record"), JSON.stringify({ type: "user", message: { role: "user", content: "older words" } }) + "\n");
+  var client = await connect("two");
+  var switched = await answerTo(client, function () { client.send({ type: "resume_session", cliSessionId: "no-record" }); }, ["session_switched", "error"]);
+  await browsers.until(function () {
+    return Array.from(sm.sessions.values()).some(function (s) { return s.cliSessionId === "no-record"; });
+  });
+  assert.notEqual(switched.type, "error", switched.text);
+});
+
+// --- The one way a session gets an id ---
+
+test("a session is given an id, or is told why not", function () {
+  var cwd = fs.mkdtempSync(path.join(SANDBOX, "table-"));
+  var ownHome = true;
+  var manager = require("../lib/sessions").createSessionManager({
+    cwd: cwd, send: function () {}, agentUsesConsoleHome: function () { return ownHome; },
+  });
+  var inHome = function (id) {
+    return path.join(process.env.HOME, ".claude", "projects", cwd.replace(/\//g, "-"), id + ".jsonl");
+  };
+  var file = function (id) { writeFile(path.join(manager.sessionsDir, id + ".jsonl"), "{}\n"); };
+  try {
+    var other = manager.createSessionRaw({});
+    assert.equal(manager.takeConversationId(other, "held").ok, true);
+
+    var rows = [
+      { name: "nobody has it", id: "free", ok: true },
+      { name: "another session in memory", id: "held", ok: false },
+      { name: "only a stored record", id: "filed", setUp: file, ok: false },
+      { name: "the stored record the session is made from", id: "filed-own", setUp: file, how: { fromRecord: true }, ok: true },
+      { name: "the id it has", id: "mine", before: ["mine"], setUp: file, ok: true },
+      { name: "an id it had before", id: "earlier", before: ["earlier", "later"], setUp: file, ok: true },
+      { name: "an id it gave up", id: "given-up", before: ["given-up", null], setUp: file, ok: true },
+      { name: "the console's home, one account for all", id: "home-shared", setUp: function (id) { writeFile(inHome(id), ""); }, ok: true },
+      { name: "the console's home, an account per person", id: "home-own", setUp: function (id) { writeFile(inHome(id), ""); }, apart: true, ok: false },
+      { name: "the console's home, resumed or forked by the console", id: "home-made", setUp: function (id) { writeFile(inHome(id), ""); }, apart: true, how: { consoleHomeAllowed: true }, ok: true },
+      { name: "nowhere yet, an account per person", id: "new-apart", apart: true, ok: true },
+      { name: "a look that fails", id: "blocked", setUp: function () {
+        var dir = path.dirname(inHome("blocked"));
+        fs.rmSync(dir, { recursive: true, force: true });
+        writeFile(dir, "not a folder");
+      }, apart: true, ok: false },
+      { name: "not a usable id", id: "../out", ok: false },
+    ];
+    rows.forEach(function (row) {
+      var session = manager.createSessionRaw({});
+      ownHome = true;
+      (row.before || []).forEach(function (id) {
+        if (id) manager.takeConversationId(session, id);
+        else manager.dropConversationId(session);
+      });
+      if (row.setUp) row.setUp(row.id);
+      ownHome = !row.apart;
+      var had = session.cliSessionId;
+      var answer = manager.takeConversationId(session, row.id, row.how);
+      assert.equal(answer.ok, row.ok, row.name);
+      assert.equal(session.cliSessionId, row.ok ? row.id : had, row.name);
+      if (!row.ok) assert.ok(answer.reason, row.name + ": a reason");
+    });
+    assert.equal(other.cliSessionId, "held");
+  } finally {
+    manager.destroy();
+  }
 });
 
 // --- Fork and rewind ---

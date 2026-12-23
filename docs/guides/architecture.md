@@ -964,6 +964,8 @@ Sessions live at `~/.clagentic/sessions/{encoded-cwd}/{cliSessionId}.jsonl`, one
 
 Append-only. At most the last line is lost on a crash. The daemon replays all session files on restart.
 
+A session gets its conversation id from the session manager (`takeConversationId`), for a reported id, a fork, a resume and a rewind alike. An id belongs to one session of a project, and with a Linux account per person an agent's report does not take a conversation from the console's own home; a session that does not get an id keeps the one it has.
+
 Settings are JSON in `~/.clagentic/`. User-configured MCP servers live in `~/.clagentic/mcp.json`. Scheduled inputs live in `~/.clagentic/console/scheduled-input/{encoded-cwd}.json`, one file per project (see "Scheduled input"). The sender-side record of outbound `open-session`, `send-input` and `schedule-input create` calls, and of the console's own scheduled and loop turns, lives in `~/.clagentic/console/outbound/` (see "Opening sessions and sending input from outside the browser", "Outbound ledger").
 
 ## Multi-Project Routing
