@@ -95,7 +95,8 @@ FakeAppServer.prototype.updateHandlerThreadId = function (h, id) { h.threadId = 
 codexAppServerModule.CodexAppServer = FakeAppServer;
 
 var codexModule = require("../lib/yoke/adapters/codex");
-var { createSDKBridge } = require("../lib/sdk-bridge");
+var { createSDKBridge, getActiveLiveCount } = require("../lib/sdk-bridge");
+var { createSessionManager } = require("../lib/sessions");
 var sessionEnd = require("../lib/session-end");
 
 var tmp = fs.mkdtempSync(path.join(os.tmpdir(), "codex-stop-"));
@@ -113,7 +114,9 @@ function until(predicate, label) {
 }
 function pause() { return new Promise(function (resolve) { setTimeout(resolve, 60); }); }
 
-async function world() {
+// stored: the console's own session manager, with its files, instead of a
+// stand-in that only keeps what a session was told.
+async function world(stored) {
   servers.length = 0;
   var binary = { path: "/usr/local/bin/codex", fileId: "1", version: "0.162.1" };
   var adapter = codexModule.createCodexAdapter({ cwd: tmp, slug: "p", stopTimeoutMs: 20, binaryProbe: {
@@ -121,7 +124,8 @@ async function world() {
     fileId: function () { return binary.fileId; },
     resolve: function () { return { path: binary.path, version: binary.version }; },
   } });
-  var sm = {
+  var rights = { refusal: null };
+  var sm = stored ? createSessionManager({ cwd: tmp, send: function () {} }) : {
     sessions: new Map(), modelsByVendor: {}, availableVendors: [], installedVendors: [], defaultVendor: "codex",
     currentBetas: [],
     saveSessionFile: function () {}, broadcastSessionList: function () {}, getActiveSession: function () { return null; },
@@ -131,17 +135,18 @@ async function world() {
   };
   var bridge = createSDKBridge({
     cwd: tmp, slug: "p", sessionManager: sm, send: function () {}, adapter: adapter, adapters: { codex: adapter },
-    onProcessingChanged: function () {}, getConfig: null,
+    onProcessingChanged: function () {}, getConfig: null, getRightsRefusal: function () { return rights.refusal; },
   });
 
   // A session with a turn under way, as a message from the page starts it.
   async function running(text) {
-    var session = {
-      localId: ++localIds, vendor: "codex", isProcessing: true, history: [], blocks: {}, sentToolResults: {},
+    var session = stored ? sm.createSession({ vendor: "codex", activate: false }) : {
+      localId: ++localIds, vendor: "codex", history: [], blocks: {}, sentToolResults: {},
       pendingPermissions: {}, pendingAskUser: {}, pendingElicitations: {}, activeTaskToolIds: {}, messageUUIDs: [],
       told: [], _isCountedLive: false,
     };
-    sm.sessions.set(session.localId, session);
+    session.isProcessing = true;
+    if (!stored) sm.sessions.set(session.localId, session);
     var before = turnsOf().length;
     await bridge.startQuery(session, text, null, null);
     await until(function () { return turnsOf().length > before; }, "the turn of " + text);
@@ -173,7 +178,7 @@ async function world() {
     return servers.reduce(function (all, s) { return all.concat(s.calls.filter(function (c) { return c.method === "turn/start"; })); }, []);
   }
   function texts() { return turnsOf().map(function (c) { return c.params.input[0].text; }); }
-  return { bridge: bridge, sm: sm, adapter: adapter, running: running, say: say, taken: taken, texts: texts, binary: binary };
+  return { bridge: bridge, sm: sm, adapter: adapter, running: running, say: say, taken: taken, texts: texts, binary: binary, rights: rights };
 }
 
 function count(session, type) { return session.told.filter(function (m) { return m.type === type; }).length; }
@@ -393,6 +398,45 @@ var rows = [
     await assert.rejects(w.bridge.forkSession(a, null, null, {}), /has not confirmed the stop/);
     b.server.complete(b.threadId, b.turnId);
   } },
+  ...["deleteSession", "deleteSessionQuiet", "deleteSessionsBulk"].map(function (remove) {
+    return { name: remove + " while a stop is pending: nothing waiting is started and no file comes back", interrupt: "refuse", stored: true, run: async function (w, a, live) {
+      var b = await w.running("other");
+      var file = path.join(w.sm.sessionsDir, a.threadId + ".jsonl");
+      w.sm.saveSessionFile(a);
+      w.bridge.stopAllTasks(a);
+      await pause();
+      w.say(a, "waiting");
+      w.sm[remove](remove === "deleteSessionsBulk" ? [a.localId] : a.localId);
+      assert.equal(fs.existsSync(file), false);
+      b.server.complete(b.threadId, b.turnId);
+      await until(function () { return a.server.stopped; }, "the process to be ended");
+      await pause();
+      assert.equal(w.texts().indexOf("waiting"), -1);
+      assert.equal(fs.existsSync(file), false, "no file comes back");
+      assert.equal(getActiveLiveCount(), live, "each slot is given back once");
+    } };
+  }),
+  { name: "a full buffer says that the oldest waiting message was dropped", interrupt: "refuse", run: async function (w, a) {
+    var b = await w.running("other");
+    w.bridge.stopAllTasks(a);
+    await pause();
+    for (var i = 0; i <= 20; i++) w.say(a, "waiting " + i);
+    assert.match(JSON.stringify(a.told), /At most 20 messages can wait; the oldest one was dropped/);
+    assert.equal(a.pendingMessages.length, 20);
+    b.server.complete(b.threadId, b.turnId);
+  } },
+  { name: "a refused message leaves a turn that may still run shown as running", interrupt: "refuse", run: async function (w, a) {
+    var b = await w.running("other");
+    w.bridge.stopAllTasks(a);
+    await pause();
+    w.rights.refusal = { text: "Not now." };
+    w.say(a, "refused");
+    assertStillRunning(a);
+    assert.match(JSON.stringify(a.told), /Not now/);
+    w.rights.refusal = null;
+    b.server.complete(b.threadId, b.turnId);
+    await ended(a);
+  } },
   { name: "the shutdown of the adapter ends a waiting turn at once", interrupt: "refuse", run: async function (w, a) {
     await w.running("other");
     w.bridge.stopAllTasks(a);
@@ -407,9 +451,10 @@ rows.forEach(function (row) {
     interrupt = row.interrupt;
     var warn = console.warn;
     console.warn = function () {};
-    var w = await world();
+    var w = await world(row.stored);
+    var live = getActiveLiveCount();
     try {
-      await row.run(w, await w.running("first"));
+      await row.run(w, await w.running("first"), live);
     } finally {
       await w.adapter.shutdown();
       console.warn = warn;
