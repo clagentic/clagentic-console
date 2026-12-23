@@ -250,6 +250,9 @@ var UNTOUCHED = [
   { name: "a page without the main table", reply: page({ main: [] }), committed: TODAY, warns: true },
   { name: "an error", reply: 503, committed: TODAY, warns: true },
   { name: "a time-out", reply: null, committed: TODAY, warns: true },
+  { name: "a page beyond the size limit", reply: page() + " ".repeat(6000000), committed: statuses(JULY), warns: true },
+  { name: "many rows that never close", reply: "<tr>".repeat(250000), committed: TODAY, warns: true },
+  { name: "many cells and marks that never close", reply: "<tr>" + "<td><sup>".repeat(100000) + "<".repeat(200000) + "</td></tr>", committed: TODAY, warns: true },
 ];
 
 test("the committed file stays byte for byte when no model has changed or none is found", async function (t) {
@@ -289,11 +292,17 @@ test("only what the page states changes a committed entry", async function () {
       ["claude-opus-4-8", "Suspended"],
       ["claude-opus-9", "Suspended"],
       ["claude-mythos-5", "Retired"],
+      ["claude-opus-4-7", "constructor"],
+      ["claude-opus-4-6", "__proto__"],
     ],
-    history: [[["January 1, 2999", "claude-opus-4-5-20251101", ["claude-opus-5-6", "claude-opus-5-5"]]]],
+    history: [[["January 1, 2999", "claude-opus-4-5-20251101", ["claude-opus-5-6", "claude-opus-5-5"]]],
+      [["TBD", "claude-sonnet-4-6", []], ["To be announced", "claude-sonnet-5", []]]],
   }), catalogText(committed));
   assert.equal(result.code, 0, result.output);
   assert.deepEqual(statusesOf(JSON.parse(result.after).models), Object.assign({}, committed, { "claude-opus-5": "deprecated" }),
-    "a recommendation, an unknown state word and a retirement still ahead retire nothing");
-  assert.match(result.stdout, /^::warning .*claude-opus-4-8.*claude-opus-9/m);
+    "a recommendation, an unknown state word, a retirement still ahead and an unreadable date retire nothing");
+  var warning = result.stdout.split("\n").filter(function (line) { return line.indexOf("::warning ") === 0; }).join(" ");
+  ["claude-opus-4-8", "claude-opus-9", "claude-opus-4-7", "claude-opus-4-6", "claude-sonnet-4-6", "claude-sonnet-5"].forEach(function (id) {
+    assert.ok(warning.split(/[\s,]+/).indexOf(id) !== -1, "the run warns about " + id);
+  });
 });

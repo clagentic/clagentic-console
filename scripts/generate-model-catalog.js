@@ -14,11 +14,12 @@
 //   - a status changes when the page states another one: a model's row in the
 //     main table, or, for a model without such a row, its place in the
 //     "Deprecated model" column of a deprecation table (retired, or deprecated
-//     while the retirement date of that row is still ahead);
+//     while the retirement date of that row is still ahead; a date that cannot
+//     be read is an unknown state);
 //   - nothing is removed, and nothing changes because the page did not name it.
 // The file is written only when one of the first two happens. A page that
-// cannot be fetched, or has no model in a main table, leaves the file alone and
-// marks the run with a warning.
+// cannot be fetched, is over the size limit, or has no model in a main table,
+// leaves the file alone and marks the run with a warning.
 //
 // Rows are read by position (main table: id, state; deprecation table: date,
 // deprecated, replacements) and ids by their form, not by class names or the
@@ -31,18 +32,30 @@ const families = require('../lib/model-families');
 const CATALOG_PATH = path.join(__dirname, '..', 'lib', 'generated', 'claude-model-catalog.json');
 const DEPRECATIONS_PAGE_URL = 'https://platform.claude.com/docs/en/about-claude/model-deprecations';
 const FETCH_TIMEOUT_MS = 30000;
+const MAX_PAGE_BYTES = 5 * 1024 * 1024;
 const MODEL_ID_RE = /claude-[a-z0-9]+(?:[.-][a-z0-9]+)*/g;
-const STATES = { active: 'active', deprecated: 'deprecated', retired: 'retired' };
+const STATES = ['active', 'deprecated', 'retired'];
 
-// The text of each cell of each table row. Footnote marks are dropped so that
-// they do not become part of an id or a state.
-function tableRows(html) {
-  const rows = html.match(/<tr\b[\s\S]*?<\/tr>/g) || [];
-  return rows.map(function (row) {
-    return (row.match(/<td\b[\s\S]*?<\/td>/g) || []).map(function (cell) {
-      return cell.replace(/<sup\b[\s\S]*?<\/sup>/g, '').replace(/<[^>]*>/g, ' ').trim();
-    });
+// What stands between each "<name" and its "</name>". Splitting at the opening
+// tags keeps the cost in step with the size of the page, closed tags or not.
+function elements(html, name) {
+  return html.split(new RegExp('<' + name + '\\b')).slice(1)
+    .filter(function (part) { return part.includes('</' + name + '>'); })
+    .map(function (part) { return part.slice(part.indexOf('>') + 1, part.indexOf('</' + name + '>')); });
+}
+
+// Footnote marks are dropped so that they do not become part of an id or a state.
+function textOf(cell) {
+  const marks = cell.split(/<sup\b/);
+  const rest = marks.slice(1).map(function (part) {
+    const end = part.indexOf('</sup>');
+    return end < 0 ? '<sup' + part : part.slice(end + '</sup>'.length);
   });
+  return [marks[0]].concat(rest).join('').replace(/<[^<>]*>/g, ' ').trim();
+}
+
+function tableRows(html) {
+  return elements(html, 'tr').map(function (row) { return elements(row, 'td').map(textOf); });
 }
 
 function idsIn(cell) {
@@ -64,14 +77,18 @@ function readModelsFromHtml(html) {
   tableRows(html).forEach(function (cells) {
     const first = idsIn(cells[0]);
     if (first.length === 1 && first[0] === cells[0]) {
-      const state = STATES[(cells[1] || '').toLowerCase()] || 'unknown';
+      const word = (cells[1] || '').toLowerCase();
+      const state = STATES.includes(word) ? word : 'unknown';
       if (!main[cells[0]] || main[cells[0]] === 'unknown') main[cells[0]] = state;
       return;
     }
     const old = idsIn(cells[1]);
     if (!old.length) return;
-    const state = Date.parse(cells[0]) > Date.now() ? 'deprecated' : 'retired';
-    old.forEach(function (id) { history[id] = state; });
+    const date = Date.parse(cells[0]);
+    const state = Number.isNaN(date) ? 'unknown' : date > Date.now() ? 'deprecated' : 'retired';
+    old.forEach(function (id) {
+      if (!history[id] || state !== 'unknown') history[id] = state;
+    });
     idsIn(cells[2]).forEach(function (id) { suggested.add(id); });
   });
 
@@ -130,7 +147,14 @@ function warn(message) {
 async function fetchPage() {
   const res = await fetch(DEPRECATIONS_PAGE_URL, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
   if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
-  return res.text();
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of res.body || []) {
+    size += chunk.length;
+    if (size > MAX_PAGE_BYTES) throw new Error('the page is larger than ' + MAX_PAGE_BYTES + ' bytes');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 async function main() {
