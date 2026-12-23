@@ -86,6 +86,20 @@ test("a known vendor is still accepted", async function () {
   assert.ok(vendors.indexOf("codex") !== -1);
 });
 
+test("a settings file named by new_session is ignored and nothing is refused", async function () {
+  var c = await H.connect("pub", "alice");
+  var sm = projectCtx("pub").sm;
+  var named = [__filename, __filename + ".missing"];
+  for (var i = 0; i < named.length; i++) {
+    var before = sm.sessions.size;
+    c.send({ type: "new_session", settingsFile: named[i] });
+    await harness.settle(150);
+    assert.equal(sm.sessions.size, before + 1, "a session is started");
+    assert.equal(Array.from(sm.sessions.values()).pop().settingsFile, null);
+  }
+  assert.deepEqual(c.inbox.filter(function (m) { return m.type === "toast"; }), []);
+});
+
 // The handlers are driven directly (with the project's real session manager and
 // prompt registry): the browser tools only exist when an agent CLI is installed.
 function messageHandlers(extra) {

@@ -168,19 +168,11 @@ A file-drop trigger cannot name a mode; it takes the server setting. The setting
 
 ### Session settings file
 
-`--settings <path>` names a settings file passed to the agent runtime as an additional settings source for that session. It is additive: it adds to the user, project and local settings, and cannot remove a rule they set. The console does not read or interpret the file, except that when a loop's `disableAllHooks` is also in force the two are merged into one settings object (the loop's keys win) so both take effect.
+`--settings <path>` names a settings file passed to the agent runtime as an additional settings source for that session. It is additive: it adds to the user, project and local settings, and cannot remove a rule they set. A settings file can set the permission mode, permission rules and hooks for that session. The console does not read or interpret the file, except that when a loop's `disableAllHooks` is also in force the two are merged into one settings object (the loop's keys win) so both take effect.
 
 The path must be absolute once resolved, exist, be a regular file and be readable by the console daemon; otherwise the call is `refused` with a reason naming the path and no session is created. An agent without the capability (for example Codex) is refused the same way. A session running as another OS user is not checked as that user: its runtime fails the turn if it cannot read the file.
 
 The path is saved with the session and passed on every turn, including a resume and a turn after a daemon restart. If the file has since gone missing or become unreadable, the turn fails with an error naming the path; it never runs without the file. A trigger cannot name a settings file.
-
-#### In the web UI
-
-The sidebar's New Session actions carry an optional "Settings file path" field, the UI twin of `--settings`. It is empty by default, is never remembered or pre-filled (a send clears it), and applies to the next session started from the New Session button, the preferred-agent quick start or the agent picker. Leave it empty and the session is started exactly as before. A relative path is refused, because the browser has no calling directory.
-
-The path goes through the same check and the same agent-capability check as `--settings`. A path that fails either is answered to the requesting browser with a message naming the path and the reason, and no session is created. The saved session is the same as one opened with `--settings` and the same file, and the path is passed on every turn, including a resume and a turn after a daemon restart.
-
-A settings file can set the permission mode, permission rules and hooks for that session. In multi-user mode any user who can start a session can name one: the console does not check the user's role for this field.
 
 ## send-input
 

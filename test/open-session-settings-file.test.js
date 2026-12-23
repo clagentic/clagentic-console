@@ -12,6 +12,7 @@ var { createSessionInput } = require("../lib/session-input");
 var { handleSessionCommand } = require("../lib/session-input-ipc");
 var { parseSessionArgs } = require("../lib/cli/session-subcommands");
 var { composeSettings } = require("../lib/session-settings-file");
+var { resumeStoredSession } = require("../lib/session-resume");
 var { claudeCapabilities } = require("../lib/yoke/adapters/claude-capabilities");
 var { codexCapabilities } = require("../lib/yoke/adapters/codex-capabilities");
 
@@ -143,7 +144,7 @@ function manager(home) {
   return freshSessions(home).createSessionManager({ cwd: home, send: function () {}, sendTo: function () {}, sendEach: function () {} });
 }
 
-test("the settings path survives a restart and a resume record", function () {
+test("the settings path survives a restart, a resume record and a resume from the store", async function () {
   var home = fs.mkdtempSync(path.join(os.tmpdir(), "open-settings-persist-"));
   try {
     var sm1 = manager(home);
@@ -160,6 +161,10 @@ test("the settings path survives a restart and a resume record", function () {
     assert.ok(!all.find(function (x) { return x.cliSessionId === "sess-without"; }).settingsFile);
     var resumed = manager(home).resumeSession("sess-resumed", { settingsFile: FILE, history: [] });
     assert.equal(resumed.settingsFile, FILE);
+    var reloaded = manager(home);
+    reloaded.sessions.clear();
+    var stored = await resumeStoredSession({ sm: reloaded, cwd: home }, "sess-with", { activate: false });
+    assert.equal(stored.settingsFile, FILE);
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
