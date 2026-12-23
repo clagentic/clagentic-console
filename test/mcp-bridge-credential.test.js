@@ -17,16 +17,19 @@ var EventEmitter = require("events");
 var PassThrough = require("stream").PassThrough;
 // Patched before anything loads the adapter, which binds the class on require.
 var servers = [];
+var sent = [];
 function FakeAppServer(executablePath, opts) {
   this.opts = opts || {};
   this.resolution = { path: "/usr/local/bin/codex", version: "0.162.1", source: "path" };
   servers.push(this);
 }
-FakeAppServer.prototype.start = function () { return Promise.resolve(); };
+FakeAppServer.prototype.start = function () { this.started = true; return Promise.resolve(); };
 FakeAppServer.prototype.stop = function () {};
 FakeAppServer.prototype.notify = function () {};
 FakeAppServer.prototype.respond = function () {};
-FakeAppServer.prototype.send = function (method) {
+FakeAppServer.prototype.send = function (method, params) {
+  sent.push({ method: method, params: params });
+  if (method === "thread/fork") return Promise.resolve({ thread: { id: "forked", turns: [{ id: "turn-1" }] } });
   if (method === "initialize") return Promise.resolve({ userAgent: "clagentic-console/0.162.1 (Ubuntu 24.4.0; x86_64) test", codexHome: "/h/.codex", platformFamily: "unix", platformOs: "linux" });
   if (method === "model/list") return Promise.resolve({ data: [{ model: "m", displayName: "M", isDefault: true }] });
   if (method === "skills/list") return Promise.resolve({ data: [] });
@@ -171,4 +174,58 @@ test("a server auth token never reaches the app-server argv or the bridge env", 
 test("the bridge is admitted on its credential alone, with no cookie", async function () {
   var res = await H.request("POST", "/p/alpha/api/mcp-bridge", null, { action: "list_tools" }, { [cred.HEADER_NAME]: credentialOfSession("alpha") });
   assert.equal(res.status, 200);
+});
+
+test("with no slug a conversation is given no bridge", async function () {
+  var dir = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-cred-"));
+  var adapter;
+  try {
+    var codexModule = require("../lib/yoke/adapters/codex");
+    adapter = codexModule.createCodexAdapter({ cwd: dir });
+    await adapter.init({ runtimeEnv: null });
+    var before = sent.length;
+    await adapter.forkSession("thread-1", { runtimeEnv: null, toolBridgeCredential: "unused-value" });
+    var fork = sent.slice(before).filter(function (c) { return c.method === "thread/fork"; })[0];
+    assert.equal(fork.params.config, undefined);
+  } finally {
+    if (adapter) await adapter.shutdown();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the real app-server start keeps a server token out of argv and the log", async function () {
+  var secret = "server-auth-token-value-0123456789";
+  var dir = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-cred-"));
+  var adapter;
+  var spawned = null;
+  var logged = [];
+  var realLog = console.log;
+  try {
+    var codexModule = require("../lib/yoke/adapters/codex");
+    adapter = codexModule.createCodexAdapter({ cwd: dir, slug: "alpha" });
+    await adapter.init({ runtimeEnv: null, clayAuthToken: secret });
+    var opts = Object.assign({}, servers[servers.length - 1].opts, {
+      commandDeps: {
+        spawn: function (file, args, options) {
+          spawned = { file: file, args: args, env: options.env };
+          var proc = new EventEmitter();
+          proc.stdout = new PassThrough();
+          proc.stderr = new PassThrough();
+          return proc;
+        },
+      },
+    });
+    var real = new RealCodexAppServer("/usr/local/bin/codex", opts);
+    console.log = function () { logged.push(Array.prototype.join.call(arguments, " ")); };
+    try { await real.start(); } finally { console.log = realLog; }
+    var text = spawned.args.join(" ") + "\n" + logged.join("\n");
+    assert.equal(text.includes(secret), false);
+    assert.equal(text.includes("CLAY_AUTH_TOKEN"), false);
+    assert.equal(spawned.env[cred.ENV_NAME], process.env[cred.ENV_NAME], "the console adds no credential to the app-server's environment");
+    real.proc.stdout.end();
+  } finally {
+    console.log = realLog;
+    if (adapter) await adapter.shutdown();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
