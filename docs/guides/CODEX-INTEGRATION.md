@@ -106,7 +106,7 @@ The console never sets project trust (`projects."<path>".trust_level`). An untru
 
 ### 3. One bridge server per conversation
 
-The app-server's own config does not name the bridge server. `codex.js` `withToolBridge` adds it to the `config` of `thread/start`, `thread/resume` and `thread/fork`, under the dotted key `mcp_servers.clay-tools`, with the session's bridge credential in its `env`. Codex starts one process of a tool server per conversation, so each conversation reaches `/p/{slug}/api/mcp-bridge` as its own session.
+The app-server's own config does not name the bridge server. `codex.js` `withToolBridge` adds it to the `config` of `thread/start`, `thread/resume` and `thread/fork`, under the dotted key `mcp_servers.clay-tools`, with the session's bridge credential in its `env`. The key must stay dotted: a nested `mcp_servers` table in a conversation's config replaces the servers the process config names. Codex starts one process of a tool server per conversation, so each conversation reaches `/p/{slug}/api/mcp-bridge` as its own session.
 
 A resume of a conversation that is still loaded ignores the config, so a session keeps one credential for as long as the daemon runs. A fork given no config has no tools of the console, so a fork and a rewind name the credential too: a rewind that of the same session, a fork one reserved for the new session and bound to it when the fork is back.
 
@@ -118,7 +118,7 @@ The extension may connect after the bridge server starts. If the bridge caches i
 
 ### 5. Extension state resend on WS reconnect
 
-`app-misc.js` caches the last `browser_tab_list` and `mcp_servers_available` messages from the extension. On WS reconnect (server restart, project switch), `flushPendingExtMessages()` resends them so the server re-registers `_extensionWs` and rebuilds remote MCP proxies.
+`app-misc.js` caches the last `browser_tab_list` and `mcp_servers_available` messages from the extension. On WS reconnect (server restart, project switch), `flushPendingExtMessages()` resends them so the server takes this connection's browser and tool servers up again (`lib/project-browser.js`).
 
 Do not remove this. Without it, server restart leaves MCP permanently broken until page reload.
 
@@ -257,7 +257,7 @@ Response was a string instead of `{ action: "accept" }` object. See pattern 1.
 Extension state cache was not resent. See pattern 5.
 
 **Tool call timeout after 30s**
-Extension `_extensionWs` is stale. `handleExtensionDisconnect()` should fire on disconnect to clear it.
+What a connection reported should go when it closes: `handleDisconnection` in `lib/project.js` drops it from `lib/project-browser.js`.
 
 **Codex sees stale tool list**
 Bridge server is caching. Always re-fetch (pattern 4).

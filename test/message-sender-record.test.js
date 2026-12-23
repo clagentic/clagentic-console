@@ -154,7 +154,6 @@ function makeTypedHandler(w, session, scheduledInput) {
     getOsUserInfoForWs: noop, hydrateImageRefs: function (m) { return m; }, saveImageFile: noop, imagesDir: w.home,
     onProcessingChanged: noop,
     _loop: { handleLoopMessage: function () { return false; } },
-    browserState: { _browserTabList: {} },
     scheduledInput: scheduledInput || null,
     loadContextSources: function () { return []; }, saveContextSources: noop,
     adapter: { renameSession: function () { return Promise.resolve(); } },

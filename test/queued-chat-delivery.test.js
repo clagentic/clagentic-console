@@ -339,7 +339,6 @@ async function harness(sdkOver) {
     getOsUserInfoForWs: noop, hydrateImageRefs: function (m) { return m; }, saveImageFile: noop, imagesDir: tmpHome,
     onProcessingChanged: noop,
     _loop: { handleLoopMessage: function () { return false; } },
-    browserState: { _browserTabList: {} },
     scheduledInput: {},
     loadContextSources: function () { return []; }, saveContextSources: noop,
     adapter: { renameSession: function () { return Promise.resolve(); } },

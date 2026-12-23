@@ -257,14 +257,21 @@ test("the registered recursive and referenced shapes still convert to JSON schem
   });
 });
 
+// A console with one person: every connection and session is theirs.
+var SESSION = {};
+function aBrowser() {
+  return require("../lib/project-browser").createProjectBrowser({ isMultiUser: function () { return false; }, getAllUsers: function () { return []; } });
+}
+
 test("the project bridge sends the diagnostic to the panel for a skipped remote tool and registers a validating tool", async function () {
   var sent = [];
   var ext = { readyState: 1 };
   var mcp = attachMcp({
-    send: function (msg) { sent.push(msg); },
-    sendTo: function () {},
+    send: function () {},
+    sendTo: function (ws, msg) { sent.push(msg); },
+    clients: new Set([ext]),
     slug: "p",
-    getExtensionWs: function () { return ext; },
+    browser: aBrowser(),
     getEnabledMcpServers: function () { return ["srv"]; },
     setEnabledMcpServers: function () {},
   });
@@ -285,7 +292,7 @@ test("the project bridge sends the diagnostic to the panel for a skipped remote 
   assert.equal(diagnostics.length, 1);
   assert.equal(diagnostics[0].source, "mcp");
   assert.match(diagnostics[0].message, /srv\/broken/);
-  var published = mcp.getMcpServers().srv;
+  var published = mcp.getMcpServers(SESSION).srv;
   assert.ok(published, "the server with the readable tool is still published");
   var registered = mcpToolSchema.readRegisteredTools(published).tools;
   assert.deepEqual(Object.keys(registered), ["model"]);
@@ -361,7 +368,7 @@ test("R18 project bridge: same cases through project-mcp.js", async function () 
     send: function () {},
     sendTo: function (ws, msg) { sent.push(msg); },
     slug: "p",
-    getExtensionWs: function () { return ext; },
+    browser: aBrowser(),
     getEnabledMcpServers: function () { return ["srv"]; },
     setEnabledMcpServers: function () {},
   });
@@ -373,7 +380,7 @@ test("R18 project bridge: same cases through project-mcp.js", async function () 
       { name: "open", description: "d", inputSchema: OPEN },
     ],
   }] });
-  var tools = mcpToolSchema.readRegisteredTools(mcp.getMcpServers().srv).tools;
+  var tools = mcpToolSchema.readRegisteredTools(mcp.getMcpServers(SESSION).srv).tools;
 
   // The extension echoes the call back as the result, so the test sees the
   // arguments the bridge forwarded.

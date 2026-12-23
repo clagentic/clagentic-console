@@ -211,7 +211,7 @@ test("tool dispatch through the project: local and remote servers call the handl
       name: "srv",
       tools: [{ name: "echo", description: "d", inputSchema: { type: "object", properties: { a: { type: "string" } } } }],
     }] });
-    var handler = ctx.getMcpBridgeHandler();
+    var handler = ctx.getMcpBridgeHandler({ localId: 1 });
 
     var local = await handler.callTool("clay-browser", "browser_list_tabs", {});
     assert.match(local.content[0].text, /example\.test/, "the local in-app handler ran");

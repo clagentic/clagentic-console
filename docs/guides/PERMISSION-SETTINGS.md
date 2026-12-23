@@ -126,7 +126,7 @@ The console keeps the setting as the loop's author wrote it. Wherever a loop's s
 
 ## The browser extension adds tools
 
-The console's browser tools are offered to Claude sessions only while the browser extension is connected. Connecting the extension is the opt-in: it adds those tools to the Claude sessions the console runs, and there is no separate setting for it. The two watch tools are on the read-only list (see "Auto-approve read-only tools"). The grants described above apply to these tools like any other.
+The console's browser tools are offered to a session, Claude or Codex, only while the session's own person has a browser with the extension connected, and they work in that browser. A session's person is its owner; a session without an owner has a browser only on a console with one user account. A person with several connected browsers gets the one that reported last. Connecting the extension is the opt-in: it adds those tools to that person's sessions, and there is no separate setting for it. The tool servers the extension reports are offered and shown the same way. Which of them are switched on is one setting per project. The two watch tools are on the read-only list (see "Auto-approve read-only tools"). The grants described above apply to these tools like any other.
 
 ## What is not changed by these settings
 

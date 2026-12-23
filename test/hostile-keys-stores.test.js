@@ -86,13 +86,19 @@ test("a persisted grant map keeps only true-valued tool names and has no prototy
 
 // --- MCP bridge -------------------------------------------------------------
 
+// A console with one person: every connection and session is theirs.
+var SESSION = {};
+function aBrowser() {
+  return require("../lib/project-browser").createProjectBrowser({ isMultiUser: function () { return false; }, getAllUsers: function () { return []; } });
+}
+
 function bridge(extensionSocket) {
   var sent = [];
   var mcp = attachMcp({
     send: function () {},
     sendTo: function (ws, msg) { sent.push({ ws: ws, msg: msg }); },
     slug: "p",
-    getExtensionWs: function () { return extensionSocket; },
+    browser: aBrowser(),
     getEnabledMcpServers: function () { return ["srv", "__proto__"]; },
     setEnabledMcpServers: function () {},
     localMcp: null,
@@ -110,10 +116,10 @@ test("the MCP bridge's server and call tables have no prototype", async function
   var ext = { readyState: 1 };
   var b = bridge(ext);
   await offerServer(b, ext);
-  assert.ok(isMap(b.mcp.getMcpServers()));
-  assert.ok(b.mcp.getMcpServers().srv, "the offered server is there");
-  assert.equal(b.mcp.getMcpServers().constructor, undefined, "and a hostile name is not");
-  assert.equal(b.mcp.getMcpServers().__proto__, undefined);
+  assert.ok(isMap(b.mcp.getMcpServers(SESSION)));
+  assert.ok(b.mcp.getMcpServers(SESSION).srv, "the offered server is there");
+  assert.equal(b.mcp.getMcpServers(SESSION).constructor, undefined, "and a hostile name is not");
+  assert.equal(b.mcp.getMcpServers(SESSION).__proto__, undefined);
 });
 
 test("hostile mcp_servers_available payloads are skipped, not thrown on", function () {
@@ -136,7 +142,7 @@ test("a tool result is accepted only from the socket the call went to", async fu
   var other = { readyState: 1 };
   var b = bridge(ext);
   await offerServer(b, ext);
-  var tool = findRegisteredTool(b.mcp.getMcpServers().srv, "t");
+  var tool = findRegisteredTool(b.mcp.getMcpServers(SESSION).srv, "t");
   var settled = null;
   var call = tool.handler({}).then(function (r) { settled = { ok: r }; }, function (e) { settled = { err: e.message }; });
   var request = b.sent.filter(function (s) { return s.msg.type === "mcp_tool_call"; })[0];
@@ -164,7 +170,7 @@ test("a hostile name toggled on or off changes nothing", function () {
   var enabled = [];
   var mcp = attachMcp({
     send: function () {}, sendTo: function () {}, slug: "p",
-    getExtensionWs: function () { return ext; },
+    browser: aBrowser(),
     getEnabledMcpServers: function () { return enabled; },
     setEnabledMcpServers: function (list) { enabled = list; },
   });
