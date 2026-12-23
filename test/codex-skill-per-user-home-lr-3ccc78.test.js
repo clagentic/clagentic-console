@@ -109,7 +109,7 @@ test("lr-3ccc78: discoverSkillsWithMeta isolates two users' global skills via ho
 // collectSkillDirs (the directory of each skill)
 // ---------------------------------------------------------------------------
 
-test("lr-3ccc78: collectSkillDirs isolates users by home", function () {
+test("collectSkillDirs isolates users by home", function () {
   var opHome = makeUserHome(["op-dir-skill"]);
   var carolHome = makeUserHome(["carol-dir-skill"]);
   var cwd = fs.mkdtempSync(path.join(os.tmpdir(), "lr-3ccc78-cwd3-"));
@@ -192,7 +192,7 @@ test("lr-3ccc78: discoverSkillsWithMeta refuses a symlinked skill entry that esc
   }
 });
 
-test("lr-3ccc78: collectSkillDirs refuses a symlinked skill entry that escapes the skills base dir", function () {
+test("collectSkillDirs refuses a symlinked skill entry that escapes the skills base dir", function () {
   var fixture = makeSymlinkEscapeFixture();
   var cwd = fs.mkdtempSync(path.join(os.tmpdir(), "lr-3ccc78-contain-cwd3-"));
   try {
