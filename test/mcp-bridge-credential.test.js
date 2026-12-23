@@ -97,21 +97,6 @@ test.after(async function () {
   if (H) await H.stop();
 });
 
-test("a loopback socket with a proxy header and no credential is not admitted", async function () {
-  var res = await H.request("POST", "/p/alpha/api/mcp-bridge", null, ACTION, { "X-Forwarded-For": "203.0.113.7" });
-  assert.equal(res.status, 401);
-});
-
-test("a loopback socket with no credential and no proxy header is not admitted", async function () {
-  var res = await H.request("POST", "/p/alpha/api/mcp-bridge", null, ACTION);
-  assert.equal(res.status, 401);
-});
-
-test("a wrong credential is not admitted", async function () {
-  var res = await H.request("POST", "/p/alpha/api/mcp-bridge", null, ACTION, { [cred.HEADER_NAME]: "nope" });
-  assert.equal(res.status, 401);
-});
-
 // The credential of a new session of one of the harness's projects.
 function credentialOfSession(slug) {
   var ctx = null;
@@ -125,14 +110,21 @@ test("the credential of a session is admitted to the bridge handler", async func
   assert.equal(res.status, 400, "reached the handler, which rejects the unknown action");
 });
 
-test("the credential for another project is refused", async function () {
-  var res = await H.request("POST", "/p/beta/api/mcp-bridge", null, ACTION, { [cred.HEADER_NAME]: credentialOfSession("alpha") });
-  assert.equal(res.status, 401);
-});
-
-test("a login without a credential names no session and is refused", async function () {
-  var res = await H.request("POST", "/p/alpha/api/mcp-bridge", "admin", { action: "list_tools" });
-  assert.equal(res.status, 401);
+test("a request without the credential of a session of the project is refused", async function () {
+  var rows = [
+    { name: "none, behind a proxy header", slug: "alpha", user: null, credential: undefined, status: 401, headers: { "X-Forwarded-For": "203.0.113.7" } },
+    { name: "none", slug: "alpha", user: null, credential: undefined, status: 401 },
+    { name: "an empty one", slug: "alpha", user: null, credential: "", status: 401 },
+    { name: "a wrong one", slug: "alpha", user: null, credential: "nope", status: 401 },
+    { name: "one of another project", slug: "beta", user: null, credential: credentialOfSession("alpha"), status: 401 },
+    { name: "a login and none", slug: "alpha", user: "admin", credential: undefined, status: 401 },
+  ];
+  for (var row of rows) {
+    var headers = Object.assign({}, row.headers || {});
+    if (row.credential !== undefined) headers[cred.HEADER_NAME] = row.credential;
+    var res = await H.request("POST", "/p/" + row.slug + "/api/mcp-bridge", row.user, ACTION, headers);
+    assert.equal(res.status, row.status, row.name);
+  }
 });
 
 // --- Codex adapter hand-over ---
@@ -195,7 +187,7 @@ test("with no slug a conversation is given no bridge", async function () {
   }
 });
 
-test("the real app-server start keeps a server token out of argv and the log", async function () {
+test("the real app-server start keeps a server token and a session's credential out of argv and the log", async function () {
   var secret = "server-auth-token-value-0123456789";
   var dir = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-cred-"));
   var adapter;
@@ -204,22 +196,49 @@ test("the real app-server start keeps a server token out of argv and the log", a
   var realLog = console.log;
   try {
     var codexModule = require("../lib/yoke/adapters/codex");
-    adapter = codexModule.createCodexAdapter({ cwd: dir, slug: "alpha" });
+    adapter = codexModule.createCodexAdapter({ cwd: dir, slug: "alpha", clayPort: 4100 });
     await adapter.init({ runtimeEnv: null, clayAuthToken: secret });
-    var opts = Object.assign({}, servers[servers.length - 1].opts, {
+    var appServerOpts = servers[servers.length - 1].opts;
+    // The thread/start the adapter makes for a session, to be sent below
+    // through the real client.
+    var token = cred.credentialFor("alpha", { localId: 5 });
+    var before = sent.length;
+    console.log = function () { logged.push(Array.prototype.join.call(arguments, " ")); };
+    var handle = await adapter.createQuery({ cwd: dir, runtimeEnv: null, toolBridgeCredential: token });
+    handle.pushMessage("go");
+    var start = null;
+    for (var i = 0; i < 100 && !start; i++) {
+      start = sent.slice(before).filter(function (c) { return c.method === "thread/start"; })[0];
+      if (!start) await harness.settle(20);
+    }
+    handle.abort();
+    console.log = realLog;
+    var written = "";
+    var opts = Object.assign({}, appServerOpts, {
       commandDeps: {
         spawn: function (file, args, options) {
           spawned = { file: file, args: args, env: options.env };
           var proc = new EventEmitter();
           proc.stdout = new PassThrough();
           proc.stderr = new PassThrough();
+          proc.stdin = new PassThrough();
+          proc.stdin.on("data", function (chunk) {
+            written += chunk;
+            proc.stdout.write(JSON.stringify({ id: JSON.parse(chunk).id, result: {} }) + "\n");
+          });
+          proc.kill = function () {};
           return proc;
         },
       },
     });
     var real = new RealCodexAppServer("/usr/local/bin/codex", opts);
     console.log = function () { logged.push(Array.prototype.join.call(arguments, " ")); };
-    try { await real.start(); } finally { console.log = realLog; }
+    try {
+      await real.start();
+      await real.send("thread/start", start.params, 2000);
+    } finally { console.log = realLog; }
+    assert.ok(written.indexOf(token) !== -1, "the thread call carries the credential on stdin");
+    assert.equal((spawned.args.join(" ") + "\n" + logged.join("\n")).indexOf(token), -1);
     var text = spawned.args.join(" ") + "\n" + logged.join("\n");
     assert.equal(text.includes(secret), false);
     assert.equal(text.includes("CLAY_AUTH_TOKEN"), false);

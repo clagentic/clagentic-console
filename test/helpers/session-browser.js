@@ -8,6 +8,7 @@ var harness = require("../access-harness");
 
 var claudeQueries = [];
 var codexServers = [];
+var threadLog = [];     // every thread call of every app-server, as they come
 var threadSeq = 0;
 function fakeClaudeQuery(queryOpts) {
   var done = null;
@@ -28,7 +29,6 @@ function fakeClaudeQuery(queryOpts) {
 function FakeAppServer(executablePath, opts) {
   this.opts = opts || {};
   this.resolution = { path: "/opt/stand-in/codex", version: "0.162.1", source: "path" };
-  this.calls = [];
   this.started = false;
   codexServers.push(this);
 }
@@ -37,7 +37,7 @@ FakeAppServer.prototype.stop = function () { this.started = false; };
 FakeAppServer.prototype.notify = function () {};
 FakeAppServer.prototype.respond = function () {};
 FakeAppServer.prototype.send = function (method, params) {
-  this.calls.push({ method: method, params: params });
+  if (method.indexOf("thread/") === 0) threadLog.push({ method: method, params: params, server: this });
   if (method === "initialize") return Promise.resolve({ userAgent: "clagentic-console/0.162.1 (test) test" });
   if (method === "model/list") return Promise.resolve({ data: [{ model: "m", displayName: "M", isDefault: true }] });
   if (method === "skills/list") return Promise.resolve({ data: [] });
@@ -130,7 +130,7 @@ function credentialOf(call) {
 }
 
 function threadCalls(method) {
-  return codexServers.reduce(function (all, s) { return all.concat(s.calls.filter(function (c) { return c.method === method; })); }, []);
+  return threadLog.filter(function (c) { return c.method === method; });
 }
 
 async function codexTurn(server, slug, session) {
@@ -139,13 +139,7 @@ async function codexTurn(server, slug, session) {
   var startedId = session.cliSessionId;
   await contextOf(server, slug).sdk.startQuery(session, "go", undefined, null, "human");
   var call = await until(function () { return threadCalls(method)[before]; });
-  var srv = codexServers[codexServers.length - 1];
-  return {
-    call: call,
-    threadId: startedId,
-    credential: credentialOf(call) || (srv.opts.secretEnv && srv.opts.secretEnv.CLAGENTIC_CONSOLE_MCP_BRIDGE_TOKEN),
-    server: srv,
-  };
+  return { call: call, threadId: startedId, credential: credentialOf(call), server: call.server };
 }
 
 async function bridge(server, slug, credential, body) {

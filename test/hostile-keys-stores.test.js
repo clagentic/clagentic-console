@@ -19,6 +19,7 @@ var { createSessionManager } = require("../lib/sessions");
 var { promptsFor } = require("../lib/prompt-registry");
 var { sanitizeAllowedTools } = require("../lib/utils");
 var { attachMcp } = require("../lib/project-mcp");
+var { aBrowser, SESSION } = require("./helpers/a-browser");
 var { findRegisteredTool } = require("../lib/mcp-tool-schema");
 var { createLocalMcp } = require("../lib/mcp-local");
 
@@ -85,12 +86,6 @@ test("a persisted grant map keeps only true-valued tool names and has no prototy
 });
 
 // --- MCP bridge -------------------------------------------------------------
-
-// A console with one person: every connection and session is theirs.
-var SESSION = {};
-function aBrowser() {
-  return require("../lib/project-browser").createProjectBrowser({ isMultiUser: function () { return false; }, getAllUsers: function () { return []; } });
-}
 
 function bridge(extensionSocket) {
   var sent = [];
