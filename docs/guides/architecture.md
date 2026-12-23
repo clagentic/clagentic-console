@@ -749,7 +749,7 @@ With several users, a change of a person's rights takes effect at once. After th
 | Open pages in the project | Closed. From that moment nothing is sent to them and nothing they send is carried out. The page reconnects, or goes to a project the person may use. |
 | Open pages, after a change of permissions | Stay. The next message is judged by the new permissions; file watches end with the file browser permission. |
 | Running turns, open questions and background agents of their sessions | Ended. The history stays, and the session says why in one line. |
-| Their sessions, afterwards | No turn or rewind starts, whoever asks (composer, `send-input`, `open-session`, trigger file, scheduled text, loop). Who could read them still can. |
+| Their sessions, afterwards | No turn starts and no files are rewound, whoever asks (composer, `send-input`, `open-session`, trigger file, scheduled text, loop). Who could read them still can. |
 | Terminals and `!` commands | Closed and ended, on loss of the project or of the terminal permission. |
 | Loops and schedules | A running loop stops as with the Stop button. A schedule stays in the list, does not run, and says why. |
 | Scheduled texts in their sessions | A repeat goes on to its next time. A single one stays, marked as not sent, and is never sent late by itself; it can be sent by hand. The automatic continue after a rate limit is removed. |
@@ -757,6 +757,8 @@ With several users, a change of a person's rights takes effect at once. After th
 | Codex tool bridge credential | Refused; forgotten when the person is deleted. |
 
 A person who keeps the right another way (administrator, project owner, public project, a permission that os-users mode gives) loses nothing. In os-users mode a changed or removed Linux account ends what runs as the old one. A user file or access record that cannot be read, is missing or does not parse ends nothing: the log says so, and new requests are refused until it can be read. A scheduled text or an automatic continue that falls due meanwhile is tried again shortly, and does not count as a failure.
+
+**The page asks first.** Before an administrator or project owner removes a user, takes somebody off a project, makes a project private, gives it another owner, takes a permission away, or (in os-users mode) changes or removes a Linux account, the page says what stops and asks (`lib/public/modules/rights-questions.js`). Declined, nothing is sent and the control shows what is in force. A change that only gives something is not asked about. The permissions dialog opens on the permissions in force, as `GET /api/admin/users` gives them to an administrator, and offers nothing to save where stored permissions have no effect. The question is on the page only; the routes do not ask.
 
 A reset or changed PIN ends the person's other logins, their unused connection tickets and their open pages, not their work. The device on which they changed it stays signed in.
 
