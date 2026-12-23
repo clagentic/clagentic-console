@@ -1,0 +1,414 @@
+"use strict";
+// A change of a person's rights reaches what is open and running: their pages,
+// sessions, terminals, loops, schedules and logins. A real Clagentic: Console
+// server with real sign-ins, sockets, project contexts, SDK bridge and Claude
+// adapter; only the Claude Agent SDK is the stand-in in
+// test/fixtures/fake-agent-sdk, whose turn stays open until it is ended.
+
+var test = require("node:test");
+var assert = require("node:assert/strict");
+var childProcess = require("child_process");
+var fs = require("fs");
+var path = require("path");
+var nodeModule = require("node:module");
+var { pathToFileURL } = require("url");
+var WebSocket = require("ws");
+
+nodeModule.register(pathToFileURL(path.join(__dirname, "fixtures", "fake-agent-sdk", "resolve-hook.mjs")).href);
+
+var harness = require("./access-harness");
+
+var PIN = "123456";
+var NEW_PIN = "654321";
+
+// Each row that takes something away has its own person, so rows do not meet.
+var PEOPLE = ["deleted", "removed", "closed", "handed", "noterm", "nosched", "starter", "bridge", "pins", "reset", "unread"];
+var PERMS = { terminal: true, scheduledTasks: true };
+
+function project(slug, extra) {
+  return Object.assign({ slug: slug, visibility: "public", ownerKey: "admin" }, extra || {});
+}
+
+var PROJECTS = [
+  project("keep"),
+  project("p-deleted"),
+  project("p-removed", { visibility: "private", allowedKeys: ["removed", "alice"] }),
+  { slug: "p-removed--wt", parent: "p-removed" },
+  project("p-closed"),
+  project("p-handed", { visibility: "private", ownerKey: "handed", allowedKeys: ["alice"] }),
+  project("p-noterm"),
+  project("p-nosched"),
+  project("p-starter"),
+  project("p-bridge"),
+  project("p-unread"),
+];
+
+var server = null;
+var ctxs = {};
+var access = {};
+var lookupBroken = false;
+
+function sleep(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+
+async function until(predicate, label) {
+  for (var i = 0; i < 100; i++) {
+    if (predicate()) return;
+    await sleep(30);
+  }
+  throw new Error("timed out waiting for " + label);
+}
+
+function id(key) { return server.people[key].id; }
+
+function usersFile() { return path.join(server.home, "console", "users.json"); }
+
+function lookup(slug) {
+  if (lookupBroken) throw new Error("the access record cannot be read");
+  var record = access[slug === "p-removed--wt" ? "p-removed" : slug];
+  return record ? Object.assign({ slug: slug }, record) : { error: "Project not found" };
+}
+
+test.before(async function () {
+  var users = [{ key: "admin", username: "boss", role: "admin" }, { key: "alice", username: "alice", permissions: PERMS }];
+  PEOPLE.forEach(function (key) { users.push({ key: key, username: key, permissions: PERMS }); });
+  server = await harness.start({
+    users: users,
+    projects: PROJECTS,
+    serverOpts: {
+      onGetProjectAccess: lookup,
+      onSetProjectVisibility: function (slug, visibility) { access[slug].visibility = visibility; return { ok: true }; },
+      onSetProjectAllowedUsers: function (slug, allowed) { access[slug].allowedUsers = allowed; return { ok: true }; },
+      onProjectOwnerChanged: function (slug, ownerId) { access[slug].ownerId = ownerId; },
+    },
+    beforeServer: function () {
+      var yoke = require("../lib/yoke");
+      yoke.createAdapters = function (opts) {
+        return { adapters: { claude: yoke.createAdapter({ vendor: "claude", cwd: opts.cwd }) }, auth: { claude: true } };
+      };
+      var authUsers = require("../lib/users");
+      var data = authUsers.loadUsers();
+      data.users.forEach(function (u) { u.pinHash = authUsers.hashPin(PIN); });
+      authUsers.saveUsers(data);
+    },
+  });
+  PROJECTS.forEach(function (p) {
+    if (p.parent) return;
+    access[p.slug] = {
+      visibility: p.visibility,
+      ownerId: id(p.ownerKey),
+      allowedUsers: (p.allowedKeys || []).map(id),
+    };
+  });
+  server.relay.forEachProject(function (ctx, slug) { ctxs[slug] = ctx; });
+});
+
+test.after(async function () {
+  if (server) await server.stop();
+});
+
+async function open(slug, key, opts) {
+  var page = await server.connect(slug, key, opts);
+  assert.equal(page.ok, true, key + " opens " + slug + ": " + page.status);
+  return page;
+}
+
+function isClosed(page) { return page.ws.readyState !== WebSocket.OPEN; }
+
+// A session of `key` in the project with a turn that is running.
+async function runningSession(slug, key) {
+  var sm = ctxs[slug].sm;
+  var session = sm.createSessionRaw({ ownerId: id(key) });
+  session.isProcessing = true;
+  await ctxs[slug].sdk.startQuery(session, "go", undefined, null);
+  await until(function () { return !!session.queryInstance; }, "the turn of " + key);
+  return session;
+}
+
+function textsOf(session) {
+  return session.history.filter(function (e) { return e.type === "error"; }).map(function (e) { return e.text; });
+}
+
+// The terminals a project has, as an administrator's new page is told them.
+async function terminalOwners(slug) {
+  var page = await open(slug, "admin");
+  var list = await page.waitFor(function (m) { return m.type === "term_list"; });
+  page.ws.close();
+  return list.terminals.map(function (t) { return t.ownerUserId; });
+}
+
+async function openTerminal(page) {
+  page.send({ type: "term_create", cols: 40, rows: 10, requestId: "t" });
+  var answer = await page.waitFor(function (m) { return m.type === "term_created" || m.type === "term_error"; });
+  assert.equal(answer.type, "term_created", answer.error);
+}
+
+async function admin(method, urlPath, body) {
+  var res = await server.request(method, urlPath, "admin", body);
+  assert.equal(res.status, 200, method + " " + urlPath + ": " + res.body);
+}
+
+// --- What is open and running ----------------------------------------------
+
+var CHANGES = [
+  { name: "the person is deleted", key: "deleted", slug: "p-deleted", gone: true,
+    change: function () { return admin("DELETE", "/api/admin/users/" + id("deleted")); } },
+  { name: "the person is removed from a private project", key: "removed", slug: "p-removed", gone: true, worktree: "p-removed--wt",
+    change: function () { return admin("PUT", "/api/admin/projects/p-removed/users", { allowedUsers: [id("alice")] }); } },
+  { name: "the project is made private without the person", key: "closed", slug: "p-closed", gone: true,
+    change: async function () {
+      await admin("PUT", "/api/admin/projects/p-closed/users", { allowedUsers: [id("alice")] });
+      await admin("PUT", "/api/admin/projects/p-closed/visibility", { visibility: "private" });
+    } },
+  { name: "the owner of a private project is changed", key: "handed", slug: "p-handed", gone: true,
+    change: function () { return admin("PUT", "/api/admin/projects/p-handed/owner", { userId: id("admin") }); } },
+  { name: "the terminal permission is taken away", key: "noterm", slug: "p-noterm", gone: false,
+    change: function () { return admin("PUT", "/api/admin/users/" + id("noterm") + "/permissions", { permissions: { fileBrowser: true, scheduledTasks: true } }); } },
+];
+
+CHANGES.forEach(function (row) {
+  test("when " + row.name + ", their page, turn and terminal follow and everybody else goes on", async function () {
+    var page = await open(row.slug, row.key);
+    var kept = await open("keep", row.key);
+    var alice = await open(row.slug, "alice");
+    var session = await runningSession(row.slug, row.key);
+    var inWorktree = row.worktree ? await runningSession(row.worktree, row.key) : null;
+    var others = await runningSession(row.slug, "alice");
+    await openTerminal(page);
+    await openTerminal(alice);
+    // A person deleted loses every project.
+    if (row.key === "deleted") kept.lost = true;
+
+    await row.change();
+    await sleep(200);
+
+    var before = page.inbox.length;
+    ctxs[row.slug].send({ type: "probe_after_change" });
+    await alice.waitFor(function (m) { return m.type === "probe_after_change"; });
+    await sleep(100);
+
+    var terminals = await terminalOwners(row.slug);
+    assert.equal(terminals.indexOf(id(row.key)), -1, "the person's terminal is closed");
+    assert.notEqual(terminals.indexOf(id("alice")), -1, "the other terminal is left");
+    assert.equal(isClosed(alice), false);
+    assert.ok(others.queryInstance, "the other turn goes on");
+    assert.equal(isClosed(kept), !!kept.lost, "the page in a project they keep");
+
+    if (!row.gone) {
+      assert.equal(isClosed(page), false);
+      assert.ok(session.queryInstance, "the turn goes on");
+      page.send({ type: "term_create", cols: 40, rows: 10 });
+      await page.waitFor(function (m) { return m.type === "term_error"; });
+      return;
+    }
+    assert.equal(isClosed(page), true, "the page is closed");
+    assert.equal(page.inbox.slice(before).some(function (m) { return m.type === "probe_after_change"; }), false);
+    [session, inWorktree].filter(Boolean).forEach(function (s) {
+      assert.equal(s.queryInstance, null, "the turn ended");
+      assert.ok(textsOf(s).some(function (t) { return /owner no longer has access/.test(t); }), "the session says why: " + textsOf(s).join(" | "));
+    });
+  });
+});
+
+test("the console's tools refuse a session's credential once its owner is deleted, and forget it", async function () {
+  var credential = require("../lib/mcp-bridge-credential");
+  var session = ctxs["p-bridge"].sm.createSessionRaw({ ownerId: id("bridge") });
+  var token = credential.credentialFor("p-bridge", session);
+  var headers = {};
+  headers[credential.HEADER_NAME] = token;
+  var ask = function () { return server.request("POST", "/p/p-bridge/api/mcp-bridge", null, { action: "list_tools" }, headers); };
+  assert.equal((await ask()).status, 200);
+
+  await admin("DELETE", "/api/admin/users/" + id("bridge"));
+
+  assert.equal((await ask()).status, 401);
+  assert.equal(credential.sessionFor("p-bridge", token), null);
+});
+
+// --- Turns -----------------------------------------------------------------
+
+var STARTS = [
+  { name: "the composer of an administrator", start: async function (s, slug) {
+    var page = await open(slug, "admin");
+    page.send({ type: "switch_session", id: s.localId });
+    await page.waitFor(function (m) { return m.type === "session_switched" && m.id === s.localId; });
+    page.send({ type: "message", text: "carry on" });
+    await page.waitFor(function (m) { return m.type === "error" && /owner no longer has access/.test(m.text); });
+  } },
+  { name: "send-input", start: async function (s, slug) {
+    var out = await server.relay.sessionInput.sendInput({ projectSlug: slug, sessionId: String(s.localId), prompt: "carry on" });
+    assert.equal(out.ok, false);
+    assert.match(out.reason, /owner no longer has access/);
+  } },
+  { name: "open-session from the session", start: async function (s, slug) {
+    var out = await server.relay.sessionInput.openSession({ projectSlug: slug, prompt: "carry on", senderProject: slug, senderSessionId: String(s.localId) });
+    assert.equal(out.ok, false);
+    assert.match(out.reason, /owner no longer has access/);
+  } },
+  { name: "a scheduled text sent now", start: async function (s, slug) {
+    var service = server.relay.scheduledInput;
+    var made = service.create(slug, { target: { sessionId: String(s.localId), sessionIdKind: "console" }, session: s, kind: "once", text: "later", createdBy: "test", at: Date.now() + 3600000 });
+    assert.equal(made.ok, true, made.reason);
+    var out = await service.sendNow(slug, made.record.id, s);
+    assert.equal(out.ok, false);
+    assert.match(out.reason, /owner no longer has access/);
+  } },
+  { name: "the bridge's own start", start: async function (s, slug) {
+    await ctxs[slug].sdk.startQuery(s, "carry on", undefined, null);
+  } },
+  { name: "a message pushed into the session", start: async function (s, slug) {
+    ctxs[slug].sdk.pushMessage(s, "carry on");
+  } },
+];
+
+test("a session whose owner has no access takes no turn, whoever asks and however", async function (t) {
+  var session = ctxs["p-starter"].sm.createSessionRaw({ ownerId: id("starter") });
+  access["p-starter"].visibility = "private";
+  var queries = function () { return (globalThis.__fakeAgentSdkQueries || []).length; };
+  for (var i = 0; i < STARTS.length; i++) {
+    await t.test(STARTS[i].name, async function () {
+      var before = queries();
+      var messages = session.history.filter(function (e) { return e.type === "user_message" && e.source; }).length;
+      await STARTS[i].start(session, "p-starter");
+      await sleep(100);
+      assert.equal(queries(), before, "no query started");
+      assert.equal(!!session.queryInstance, false);
+      assert.equal(!!session.isProcessing, false);
+      assert.equal(session.history.filter(function (e) { return e.type === "user_message" && e.source; }).length, messages, "nothing is recorded as delivered");
+    });
+  }
+  assert.equal(session.ownerId, id("starter"), "nobody became the owner");
+  access["p-starter"].visibility = "public";
+  await ctxs["p-starter"].sdk.startQuery(session, "go", undefined, null);
+  await until(function () { return !!session.queryInstance; }, "a turn once the right is back");
+  session.queryInstance.close();
+});
+
+test("a scheduled text that falls due is not sent late, and stays to be sent by hand", async function () {
+  var service = server.relay.scheduledInput;
+  var session = ctxs["p-starter"].sm.createSessionRaw({ ownerId: id("starter") });
+  access["p-starter"].visibility = "private";
+  var target = { sessionId: String(session.localId), sessionIdKind: "console" };
+  var once = service.create("p-starter", { target: target, session: session, kind: "once", text: "due", createdBy: "test", at: Date.now() });
+  assert.equal(once.ok, true, once.reason);
+  var listed = function () { return service.armedForSession("p-starter", session); };
+  service.tick();
+  await until(function () { return listed().some(function (r) { return !!r.notSent; }); }, "the text to be marked");
+  assert.match(listed()[0].notSent, /owner no longer has access/);
+  assert.equal(listed()[0].firedCount, 0);
+
+  access["p-starter"].visibility = "public";
+  service.tick();
+  await sleep(100);
+  assert.equal(!!session.queryInstance, false, "nothing was sent by itself");
+  var sent = await service.sendNow("p-starter", once.record.id, session);
+  assert.equal(sent.ok, true, sent.reason);
+  await until(function () { return !!session.queryInstance; }, "the text sent by hand");
+  session.queryInstance.close();
+});
+
+// --- Loops and schedules ---------------------------------------------------
+
+test("a running loop stops and a schedule says why once its person may no longer use scheduled tasks", async function () {
+  var dir = server.dirs["p-nosched"];
+  fs.mkdirSync(path.join(dir, ".claude", "loops", "task1"), { recursive: true });
+  fs.writeFileSync(path.join(dir, ".claude", "loops", "task1", "PROMPT.md"), "do it\n");
+  fs.writeFileSync(path.join(dir, ".claude", "loops", "task1", "LOOP.json"), JSON.stringify({ loopMode: "simple" }));
+  ["init -q", "-c user.email=t@example.invalid -c user.name=t commit -q --allow-empty -m start"].forEach(function (args) {
+    childProcess.execFileSync("git", args.split(" "), { cwd: dir });
+  });
+  var ctx = ctxs["p-nosched"];
+  ctx.importSchedule({ id: "task1", name: "task", source: "ralph", personId: id("nosched") });
+  ctx.importSchedule({ id: "sched1", name: "nightly", source: "schedule", linkedTaskId: "task1", cron: "0 0 1 1 *", personId: id("nosched") });
+
+  var page = await open("p-nosched", "nosched");
+  var watcher = await open("p-nosched", "admin");
+  page.send({ type: "loop_registry_rerun", id: "task1" });
+  await watcher.waitFor(function (m) { return m.type === "loop_iteration"; });
+
+  await admin("PUT", "/api/admin/users/" + id("nosched") + "/permissions", { permissions: { terminal: true, fileBrowser: true } });
+
+  await watcher.waitFor(function (m) { return m.type === "loop_finished" && m.reason === "stopped"; }, 8000);
+  var scheduled = function () { return ctx.getSchedules().filter(function (r) { return r.id === "sched1"; })[0]; };
+  assert.match(scheduled().notRunning, /scheduled tasks/);
+  assert.equal(scheduled().runs.length, 0, "no run is counted");
+  page.send({ type: "schedule_create", data: {} });
+  await page.waitFor(function (m) { return m.type === "error" && /not permitted/.test(m.text); });
+
+  await admin("PUT", "/api/admin/users/" + id("nosched") + "/permissions", { permissions: { terminal: true, scheduledTasks: true } });
+  assert.equal(scheduled().notRunning, undefined);
+});
+
+// --- A store that cannot be read ---------------------------------------------
+
+var UNREADABLE = [
+  { name: "the user file is missing", break: function (file) { fs.renameSync(file, file + ".away"); }, mend: function (file) { fs.renameSync(file + ".away", file); } },
+  { name: "the user file is half written", break: function (file) { fs.copyFileSync(file, file + ".away"); fs.writeFileSync(file, "{\"users\": ["); }, mend: function (file) { fs.renameSync(file + ".away", file); } },
+  { name: "the user file holds no list of users", break: function (file) { fs.copyFileSync(file, file + ".away"); fs.writeFileSync(file, "{}"); }, mend: function (file) { fs.renameSync(file + ".away", file); } },
+  { name: "the access record cannot be read", break: function () { lookupBroken = true; }, mend: function () { lookupBroken = false; } },
+];
+
+test("nothing that runs is ended while rights cannot be read", async function (t) {
+  var page = await open("p-unread", "unread");
+  var session = await runningSession("p-unread", "unread");
+  await openTerminal(page);
+  for (var i = 0; i < UNREADABLE.length; i++) {
+    await t.test(UNREADABLE[i].name, async function () {
+      UNREADABLE[i].break(usersFile());
+      try {
+        server.relay.lookAtRights();
+        await sleep(100);
+      } finally {
+        UNREADABLE[i].mend(usersFile());
+      }
+      assert.equal(isClosed(page), false);
+      assert.ok(session.queryInstance, "the turn goes on");
+      assert.notEqual((await terminalOwners("p-unread")).indexOf(id("unread")), -1);
+    });
+  }
+  session.queryInstance.close();
+});
+
+// --- Logins ------------------------------------------------------------------
+
+async function signIn(username) {
+  var res = await server.request("POST", "/auth/login", null, { username: username, pin: PIN });
+  assert.equal(res.status, 200, res.body);
+  return String(res.headers["set-cookie"][0]).split(";")[0];
+}
+
+function me(cookie) {
+  return server.request("GET", "/api/ws-ticket", null, undefined, { Cookie: cookie });
+}
+
+var PIN_CHANGES = [
+  { name: "the person changes their own PIN", key: "pins", keepsDevice: true,
+    change: async function (cookie) {
+      var res = await server.request("PUT", "/api/user/pin", null, { currentPin: PIN, newPin: NEW_PIN }, { Cookie: cookie });
+      assert.equal(res.status, 200, res.body);
+    } },
+  { name: "an administrator resets it", key: "reset", keepsDevice: false,
+    change: function () { return admin("POST", "/api/admin/users/" + id("reset") + "/reset-pin"); } },
+];
+
+PIN_CHANGES.forEach(function (row) {
+  test("when " + row.name + ", the other logins, tickets and open pages end and the work goes on", async function () {
+    var here = await signIn(row.key);
+    var there = await signIn(row.key);
+    var ticket = JSON.parse((await me(there)).body).ticket;
+    var page = await open("keep", null, { headers: { Cookie: there } });
+    var mine = await open("keep", null, { headers: { Cookie: here } });
+    var session = await runningSession("keep", row.key);
+
+    await row.change(here);
+    await sleep(200);
+
+    assert.equal(isClosed(page), true);
+    assert.equal(isClosed(mine), true, "the page reconnects");
+    assert.equal((await me(there)).status, 401);
+    assert.equal((await me(here)).status, row.keepsDevice ? 200 : 401);
+    var late = await server.connect("keep", null, { headers: { "Sec-WebSocket-Protocol": "clagentic.auth." + ticket } });
+    assert.equal(late.ok, false, "the unused ticket is gone");
+    assert.ok(session.queryInstance, "the turn goes on");
+    session.queryInstance.close();
+  });
+});
