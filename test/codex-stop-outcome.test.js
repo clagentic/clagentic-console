@@ -95,6 +95,7 @@ FakeAppServer.prototype.updateHandlerThreadId = function (h, id) { h.threadId = 
 codexAppServerModule.CodexAppServer = FakeAppServer;
 
 var codexModule = require("../lib/yoke/adapters/codex");
+var { registry: yokeRegistry } = require("../lib/yoke");
 var { createSDKBridge, getActiveLiveCount } = require("../lib/sdk-bridge");
 var { createSessionManager } = require("../lib/sessions");
 var sessionEnd = require("../lib/session-end");
@@ -289,6 +290,37 @@ Object.keys(STARTS).forEach(function (kind) {
       assert.equal(getActiveLiveCount(), kind === "a first message" ? live : live - 1, "the slot is given back");
       assert.equal(fs.readdirSync(w.sm.sessionsDir).length, file ? files - 1 : files, "no file comes");
     } });
+    startRows.push({ name: "stopped while " + when + ": it does not run, and what was sent after the Stop starts once", interrupt: "take", stored: true, run: async function (w, a) {
+      var start = await STARTS[kind](w, a, point);
+      var s = start.session;
+      w.bridge.pushMessage(s, "before the stop");
+      w.bridge.stopTurn(s, true);
+      w.bridge.pushMessage(s, "after the stop");
+      start.gate.release();
+      await start.sent;
+      await until(function () { return w.texts().indexOf("after the stop") !== -1; }, "the later message");
+      await pause();
+      assert.equal(w.texts().indexOf("held"), -1, "the stopped turn does not run");
+      assert.equal(w.texts().indexOf("before the stop"), -1);
+      assert.equal(w.texts().filter(function (t) { return t === "after the stop"; }).length, 1, "once");
+      assert.equal(s.isProcessing, true);
+    } });
+    startRows.push({ name: "its loop stopped while " + when + ": it does not run", interrupt: "take", stored: true, run: async function (w, a) {
+      var live = getActiveLiveCount();
+      var start = await STARTS[kind](w, a, point);
+      var s = start.session;
+      var loop = loopOn(w);
+      loop.loopState.active = true;
+      loop.loopState.currentSessionId = s.localId;
+      stopLoopNow(loop);
+      start.gate.release();
+      await start.sent;
+      await pause();
+      assertNotStarted(w, start);
+      assert.equal(getActiveLiveCount(), kind === "a first message" ? live : live - 1, "the slot is given back");
+      var line = yokeRegistry.get("codex").interruptMessage;
+      assert.ok(s.history.some(function (m) { return m.type === "info" && m.text === line; }), "said to be interrupted");
+    } });
     startRows.push({ name: "ended while " + when + ": it does not run", interrupt: "take", stored: true, run: async function (w, a) {
       var start = await STARTS[kind](w, a, point);
       var s = start.session;
@@ -321,6 +353,22 @@ Object.keys(STARTS).forEach(function (kind) {
   });
 });
 
+function loopOn(w) {
+  var loop = attachLoop({ cwd: tmp, slug: "p", sm: w.sm, sdk: w.bridge, send: function () {}, sendTo: function () {},
+    sendToSession: function () {}, pushModule: null, notificationsModule: null,
+    getHubSchedules: function () { return []; }, getAllProjectSessions: function () { return []; },
+    getStatus: function () {}, getLinuxUserForSession: function () { return null; },
+    onProcessingChanged: function () {}, hydrateImageRefs: function () {} });
+  loop.stopTimer();
+  return loop;
+}
+// Without the fallback that finishes a stopped loop after five seconds.
+function stopLoopNow(loop) {
+  var real = global.setTimeout;
+  global.setTimeout = function (fn, delay) { return delay === 5000 ? 0 : real.apply(null, arguments); };
+  try { loop.stopLoop(); } finally { global.setTimeout = real; }
+}
+
 var rows = [
   { name: "a waiting message cannot be started, then end-session: the others are never sent", interrupt: "take", stored: true, run: async function (w, a) {
     w.bridge.stopAllTasks(a);
@@ -342,21 +390,14 @@ var rows = [
   ...["stopLoop", "ralph_cancel_crafting"].map(function (how) {
     return { name: "a refused stop is asked again when the loop is stopped by " + how, interrupt: "refuse", stored: true, run: async function (w, a) {
       var b = await w.running("other");
-      var loop = attachLoop({ cwd: tmp, slug: "p", sm: w.sm, sdk: w.bridge, send: function () {}, sendTo: function () {},
-        sendToSession: function () {}, pushModule: null, notificationsModule: null,
-        getHubSchedules: function () { return []; }, getAllProjectSessions: function () { return []; },
-        getStatus: function () {}, getLinuxUserForSession: function () { return null; },
-        onProcessingChanged: function () {}, hydrateImageRefs: function () {} });
-      loop.stopTimer();
+      var loop = loopOn(w);
       w.bridge.stopAllTasks(a);
       await pause();
       assert.equal(a.isProcessing, true, "stays shown as running");
       if (how === "stopLoop") {
         loop.loopState.active = true;
         loop.loopState.currentSessionId = a.localId;
-        var real = global.setTimeout;
-        global.setTimeout = function (fn, delay) { return delay === 5000 ? 0 : real.apply(null, arguments); };
-        try { loop.stopLoop(); } finally { global.setTimeout = real; }
+        stopLoopNow(loop);
       } else {
         loop.loopState.craftingSessionId = a.localId;
         loop.handleLoopMessage({}, { type: "ralph_cancel_crafting" });
