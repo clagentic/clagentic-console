@@ -108,6 +108,8 @@ function fakeExecFileSync(cmd, args, options) {
   if (answered !== undefined) return answered;
   if (cmd === CODEX_STAND_IN) return "codex-cli 0.162.1\n";
   record(cmd, args, options);
+  // A row that needs git's own behaviour runs it, as whoever runs the suite.
+  if (W.realGit && cmd === "git") return real.execFileSync.apply(childProcess, arguments);
   // The process of an account that handles a loop's files is really run, as
   // whoever runs the suite: what it was to run as is read from the record.
   if (isFilesCall({ args: args || [] })) return runFilesCall(args, options);
@@ -409,6 +411,26 @@ function ownedRepo(acct) {
 // the site runs as the account.
 // ---------------------------------------------------------------------------
 
+// Enrolling and unenrolling in Clagentic: Lite, through the project's own
+// message handler.
+async function liteRound(ctx, verb, user) {
+  var ws = fakeWs(user);
+  var type = "lite_" + verb + "_result";
+  ctx.handleMessage(ws, { type: "lite_" + verb + "_project" });
+  await until(function () { return ws.inbox.some(function (m) { return m.type === type; }); }, type);
+  return ws.inbox.filter(function (m) { return m.type === type; })[0];
+}
+
+function liteSite(verb) {
+  return {
+    id: "lite " + verb, want: "clagentic-lite",
+    drive: async function (acct) {
+      var res = await liteRound(ctxFor(true), verb, userOf(acct));
+      return { refused: res.ok ? null : res.error };
+    },
+  };
+}
+
 var SPAWN_SITES = [
   {
     id: "claude worker", want: process.execPath,
@@ -508,6 +530,8 @@ var SPAWN_SITES = [
       return { refused: null, acct: { name: String(uid), uid: uid, gid: uid, groups: [], home: "/" } };
     },
   },
+  liteSite("enroll"),
+  liteSite("unenroll"),
   {
     id: "codex app-server", want: path.join(SANDBOX, "codex-bin"), extraEnv: ["MARK"],
     drive: async function (acct) {
@@ -621,6 +645,22 @@ function assertNamed(shape, text) {
   if (shape.notUnmapped) assert.doesNotMatch(String(text), /Linux account is mapped|no longer exists|user record/, "reported as a lookup failure, not as an unmapped user");
 }
 
+function refusedSite(id, ask) {
+  return {
+    id: id,
+    run: async function (shape) {
+      var b = makeBridge(true);
+      await assert.rejects(function () { return ask(b.bridge, ownedSession(shape, { cliSessionId: "cli-1" })); }, function (e) {
+        assert.equal(e.code, shape.code);
+        assertNamed(shape, e.message);
+        return true;
+      });
+      assert.equal(b.created.length, 0, "no agent runtime was created");
+      return 0;
+    },
+  };
+}
+
 var ACQUIRE_SITES = [
   {
     id: "session start and resume (sdk-bridge startQuery)",
@@ -655,6 +695,22 @@ var ACQUIRE_SITES = [
         assertNamed(shape, e.message);
         return true;
       });
+      return 0;
+    },
+  },
+  refusedSite("rewind preview (sdk-bridge rewindPreview)", function (bridge, session) { return bridge.rewindPreview(session, "uuid-1"); }),
+  refusedSite("rewind execute (sdk-bridge rewindExecuteFiles)", function (bridge, session) { return bridge.rewindExecuteFiles(session, "uuid-1"); }),
+  {
+    id: "lite enroll", needsUser: true,
+    run: async function (shape) {
+      assertNamed(shape, (await liteRound(ctxFor(true), "enroll", shape.user)).error);
+      return 0;
+    },
+  },
+  {
+    id: "lite unenroll", needsUser: true,
+    run: async function (shape) {
+      assertNamed(shape, (await liteRound(ctxFor(true), "unenroll", shape.user)).error);
       return 0;
     },
   },
@@ -859,6 +915,169 @@ ACQUIRE_SITES.forEach(function (site) {
       }
     });
   });
+});
+
+// --- Rewind: the account it runs as ------------------------------------------
+
+// An account with the uid and gid of whoever runs the suite, so that git really
+// runs, with its home inside the sandbox.
+function sandboxAccount(name) {
+  var home = fs.mkdtempSync(path.join(SANDBOX, "home-"));
+  return { name: name, uid: process.geteuid(), gid: process.getegid(), groups: [process.getegid()], home: home, shell: "/bin/bash" };
+}
+
+// A bridge whose agents start a stand-in query that says `files` changed.
+function rewindBridge(o) {
+  var created = [];
+  var granted = [];
+  var ended = [];
+  function adapterFor(vendor) {
+    return {
+      vendor: vendor,
+      createQuery: function (queryOpts) {
+        created.push({ vendor: vendor, opts: queryOpts });
+        return Promise.resolve({
+          rewindFiles: function () { return Promise.resolve({ canRewind: true, filesChanged: o.files || [] }); },
+          close: function () {},
+          _adapterState: { worker: { kill: function () { ended.push("killed"); } }, exitPromise: Promise.resolve() },
+          [Symbol.asyncIterator]: function () { return { next: function () { return Promise.resolve({ done: true }); } }; },
+        });
+      },
+      forkSession: function (id, forkOpts) { created.push({ vendor: vendor, fork: forkOpts }); return Promise.resolve({ sessionId: "forked" }); },
+    };
+  }
+  var adapters = { claude: adapterFor("claude"), codex: adapterFor("codex") };
+  var bridge = require("../lib/sdk-bridge").createSDKBridge({
+    cwd: o.cwd || PROJ, slug: "rewind", osUsers: o.osUsers, send: function () {},
+    sessionManager: { modelsByVendor: {}, sendAndRecord: function () {}, saveSessionFile: function () {}, broadcastSessionList: function () {} },
+    adapter: adapters[o.defaultVendor || "claude"], adapters: adapters,
+    ensureProjectAccess: function (session) { granted.push(session.ownerId); },
+  });
+  return { bridge: bridge, created: created, granted: granted, ended: ended };
+}
+
+function claudeOptions(b) { return b.created[0].opts.adapterOptions.CLAUDE; }
+
+var REWIND_CASES = [
+  { id: "a preview starts Claude as the session's person", osUsers: true, owned: true, ask: "rewindPreview", account: true },
+  { id: "an execute starts Claude as the session's person", osUsers: true, owned: true, ask: "rewindExecuteFiles", account: true },
+  { id: "the session's own agent is asked, whatever the project's default", osUsers: true, owned: true, ask: "rewindPreview", account: true, defaultVendor: "codex" },
+  { id: "a session with no owner keeps the console's account", osUsers: true, owned: false, ask: "rewindPreview", account: false },
+  { id: "without os-users mode no account is named", osUsers: false, owned: true, ask: "rewindPreview", account: false },
+];
+
+REWIND_CASES.forEach(function (row) {
+  test("AC1 AC5 AC6 rewind: " + row.id, async function () {
+    var acct = sandboxAccount("acct-rewinder");
+    var user = userOf(acct);
+    W = newWorld({ accounts: [acct], users: { [user.id]: user } });
+    try {
+      var b = rewindBridge({ osUsers: row.osUsers, defaultVendor: row.defaultVendor });
+      var session = { localId: 21, vendor: "claude", history: [], cliSessionId: "cli-21", ownerId: row.owned ? user.id : null };
+      await b.bridge[row.ask](session, "uuid-1");
+      assert.equal(b.created.length, 1);
+      assert.equal(b.created[0].vendor, "claude");
+      assert.equal(claudeOptions(b).linuxUser, row.account ? acct.name : undefined);
+      assert.deepEqual(b.granted, row.account ? [user.id] : [], "the account is given the project first");
+      assert.deepEqual(b.ended, ["killed"], "the temporary query's worker is ended");
+    } finally {
+      W = null;
+    }
+  });
+});
+
+test("AC5 a fork by an agent that keeps its own threads is asked for as the session's person", async function () {
+  var acct = sandboxAccount("acct-forker");
+  var user = userOf(acct);
+  W = newWorld({ accounts: [acct], users: { [user.id]: user } });
+  try {
+    var b = rewindBridge({ osUsers: true });
+    await b.bridge.forkSession({ localId: 22, vendor: "codex", history: [], cliSessionId: "cli-22", ownerId: user.id }, null);
+    assert.equal(b.created[0].fork.linuxUser, acct.name);
+  } finally {
+    W = null;
+  }
+});
+
+// A repository with one changed file, whose own config names a diff program
+// that leaves a mark when it runs, unless `program` is false.
+function repositoryWithDiffProgram(o) {
+  var repo = fs.mkdtempSync(path.join(SANDBOX, "marked-"));
+  var git = function () { real.execFileSync("git", Array.prototype.slice.call(arguments), { cwd: repo, stdio: "pipe", env: { PATH: REAL_PATH, HOME: repo, GIT_CONFIG_NOSYSTEM: "1" } }); };
+  var marker = repo + ".ran";
+  var program = repo + ".sh";
+  fs.writeFileSync(program, "#!/bin/sh\necho ran > '" + marker + "'\n", { mode: 0o755 });
+  git("init", "-q");
+  fs.writeFileSync(path.join(repo, "file.txt"), "before\n");
+  git("add", "file.txt");
+  git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "first");
+  if (!o || o.program !== false) git("config", "diff.external", program);
+  fs.writeFileSync(path.join(repo, "file.txt"), "after\n");
+  return { repo: repo, marker: marker };
+}
+
+var CHANGE_SHOWN = /^-before\n\+after$/m;
+
+// One row per way a preview's diff is asked for in os-users mode. A row that
+// expects no diff is refused, so no git is started for it.
+var DIFF_CASES = [
+  { id: "for a session with an owner", owned: true, diff: CHANGE_SHOWN },
+  { id: "for a session with no owner", owned: false, diff: /nothing was started/, refused: true },
+];
+
+async function previewOf(repo, osUsers, ownerId) {
+  var b = rewindBridge({ osUsers: osUsers, cwd: repo, files: ["file.txt"] });
+  var out = await b.bridge.rewindPreview({ localId: 23, vendor: "claude", history: [], cliSessionId: "cli-23", ownerId: ownerId }, "uuid-1");
+  return out.diffs["file.txt"];
+}
+
+DIFF_CASES.forEach(function (row) {
+  test("AC2 AC5 the rewind preview's diff runs no program the repository names: " + row.id, async function () {
+    var acct = sandboxAccount("acct-reader");
+    var user = userOf(acct);
+    var made = repositoryWithDiffProgram();
+    W = newWorld({ accounts: [acct], users: { [user.id]: user }, realGit: true });
+    try {
+      var diff = await previewOf(made.repo, true, row.owned ? user.id : null);
+      assert.equal(fs.existsSync(made.marker), false, "the program the repository names did not run");
+      assert.match(diff, row.diff);
+      if (row.refused) assert.deepEqual(allGitCalls(), [], "no git was started");
+    } finally {
+      W = null;
+    }
+  });
+});
+
+test("AC6 os-users off: the rewind preview's diff follows the user's own git configuration", async function () {
+  var made = repositoryWithDiffProgram({ program: false });
+  var home = fs.mkdtempSync(path.join(SANDBOX, "own-home-"));
+  fs.writeFileSync(path.join(home, ".gitconfig"), "[diff]\n\tnoprefix = true\n");
+  var savedHome = process.env.HOME;
+  process.env.HOME = home;
+  W = newWorld({ realGit: true });
+  try {
+    var diff = await previewOf(made.repo, false, null);
+    assert.match(diff, /^diff --git file\.txt file\.txt$/m);
+    assert.match(diff, CHANGE_SHOWN);
+  } finally {
+    W = null;
+    process.env.HOME = savedHome;
+  }
+});
+
+test("AC6 os-users off: lite enroll and unenroll are started with the console's identity and environment", async function () {
+  W = newWorld({});
+  try {
+    var user = userOf(PLAIN);
+    await liteRound(ctxFor(false), "enroll", user);
+    await liteRound(ctxFor(false), "unenroll", user);
+    assert.deepEqual(W.calls.map(function (c) { return [c.command, c.args[0], c.options]; }), [
+      ["clagentic-lite", "enroll", { timeout: 30000 }],
+      ["clagentic-lite", "unenroll", { timeout: 30000 }],
+    ]);
+  } finally {
+    W = null;
+  }
 });
 
 // --- AC5 at the lookup itself ------------------------------------------------
