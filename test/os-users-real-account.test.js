@@ -200,7 +200,7 @@ test("an entry that has the copy's name, a link included, is left as it is", { s
   });
 });
 
-test("a session folder that is a link to a folder of root leaves that folder's owner and content alone", { skip: SKIP }, async function () {
+test("a session folder that is a link: what it leads to stays as it is", { skip: SKIP }, async function () {
   var info = account();
   var root = rootFolder();
   await inSandboxHome(info, async function (home) {
@@ -213,7 +213,7 @@ test("a session folder that is a link to a folder of root leaves that folder's o
   });
 });
 
-test("a shell file that leads to a file of root leaves that file's owner and content alone", { skip: SKIP }, async function () {
+test("a shell file that is a link: what it leads to stays as it is", { skip: SKIP }, async function () {
   var info = account();
   var root = rootFolder();
   await inSandboxHome(info, async function (home) {

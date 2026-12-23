@@ -50,8 +50,9 @@ var REVOKE = ["-R -x u:alice", "-R -d -x u:alice"];
 // `w.linkOwners` and `w.folderOwners` map a path to the uid it reads as
 // belonging to: the first when it is looked at, the second when it is opened. A
 // folder that is looked at is the console account's with mode 755, unless
-// `w.linkOwners` or `w.modes` say otherwise. What the console logs is collected in `w.lines`. The world
-// lasts until `fn` is over, also when it returns a promise.
+// `w.linkOwners` or `w.modes` say otherwise. What the console logs is collected
+// in `w.lines`. The world lasts until `fn` is over, also when it returns a
+// promise.
 function inWorld(w, fn) {
   var real = { lstatSync: fs.lstatSync, fstatSync: fs.fstatSync, openSync: fs.openSync, readlinkSync: fs.readlinkSync };
   var realConsole = { log: console.log, error: console.error };

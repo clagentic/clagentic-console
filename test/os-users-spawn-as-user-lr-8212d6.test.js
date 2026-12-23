@@ -1028,6 +1028,7 @@ var SESSION_ROWS = [
   { id: "a file has the copy's name", ask: "rewind", before: function (s) { fs.mkdirSync(s.dir, { recursive: true }); fs.writeFileSync(s.copy, "theirs"); }, copy: "theirs", processes: 0 },
   { id: "a link has the copy's name", ask: "start", before: function (s) { fs.mkdirSync(s.dir, { recursive: true }); fs.symlinkSync(s.elsewhere, s.copy); }, copy: null, link: true, processes: 0 },
   { id: "a file takes the name while the process starts", ask: "rewind", meanwhile: function (s) { fs.mkdirSync(s.dir, { recursive: true }); fs.writeFileSync(s.copy, "theirs"); }, copy: "theirs", processes: 1 },
+  { id: "an unfinished copy of an earlier start is there", ask: "rewind", before: function (s) { fs.mkdirSync(s.dir, { recursive: true }); fs.writeFileSync(s.copy + ".part", "half"); }, copy: MINE, processes: 1 },
   { id: "the conversation cannot be read", ask: "rewind", source: "folder", copy: null, processes: 2, logs: /EISDIR/ },
   { id: "the account's process fails", ask: "start", fail: { stderr: "no room left" }, copy: null, noFolder: true, processes: 2, logs: /no room left/ },
   { id: "the account's process does not end in time", ask: "rewind", fail: { code: "ETIMEDOUT" }, copy: null, noFolder: true, processes: 2, logs: /it did not end in time/ },
