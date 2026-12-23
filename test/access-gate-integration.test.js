@@ -11,6 +11,8 @@
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
+var fs = require("fs");
+var path = require("path");
 var cred = require("../lib/mcp-bridge-credential");
 var harness = require("./access-harness");
 
@@ -313,6 +315,24 @@ test("the HTTP file route needs the fileBrowser permission", async function () {
   assert.equal((await H.request("GET", "/p/pub/api/file?path=a.png", null)).status, 401);
   assert.equal((await H.request("GET", "/p/pub/api/file?path=" + encodeURIComponent("../priv/secret.png"), "alice")).status, 403);
   assert.equal((await H.request("GET", "/p/pub/api/file?path=" + encodeURIComponent("a.png\u0000.txt"), "alice")).status, 403);
+});
+
+test("a project image is answered with a policy that runs nothing", async function () {
+  var svg = path.join(H.dirs.pub, "b.svg");
+  fs.writeFileSync(svg, '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+  try {
+    for (var row of [["b.svg", "image/svg+xml"], ["a.png", "image/png"]]) {
+      var res = await H.request("GET", "/p/pub/api/file?path=" + row[0], "alice");
+      assert.equal(res.status, 200, row[0]);
+      assert.equal(res.headers["content-type"], row[1]);
+      assert.equal(res.headers["content-security-policy"],
+        "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:", row[0]);
+      assert.equal(res.headers["x-content-type-options"], "nosniff");
+      assert.equal(res.headers["cache-control"], "no-cache");
+    }
+  } finally {
+    fs.unlinkSync(svg);
+  }
 });
 
 test("the single-user owner reads files and the global CLAUDE.md as before", async function () {

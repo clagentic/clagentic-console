@@ -739,6 +739,16 @@ Git history, diff and file-at-commit (`lib/project-git.js`) take only hex revisi
 
 **Names that come from outside** (vendor names, tab ids, MCP server names and call ids, request ids, file names shown in the file tree) never index a plain object: tables keyed by them are prototype-less maps, vendor names are checked against the vendors the daemon can build, and a result for an extension or MCP call is accepted only from the socket the call was sent to.
 
+## HTML the console did not write
+
+Replies, Markdown files, a loop's prompt files, plans, mentions, run output and skill pages reach the page as HTML. It is cleaned in one module, `lib/public/modules/clean-html.js`, and no other module calls the cleaning library; a test reads the page's sources to hold that.
+
+- **Content** (`cleanContentHtml`) keeps a listed set of HTML elements and attributes. It keeps no style, id, name, `data-*` or `aria-*` attribute, the only class is a code block's `language-*`, and the only form control is a task list's read-only box. A link to another site opens in a new tab with `rel="noopener noreferrer"`; a link within this console stays in the same tab.
+- **Diagrams** (`cleanDiagramSvg`) are SVG and are cleaned with the library's SVG profile.
+- Without the cleaning library, showing such HTML is an error.
+- **Tooltips with HTML** are set with `setHtmlTooltip` (`lib/public/modules/tooltip.js`). A `data-tip` attribute holds text.
+- **Project images** are answered by `GET /api/file` with their own Content-Security-Policy (`sandbox` and `default-src 'none'`, plus inline style and `data:` images and fonts). A file opened as a page runs no script and is not of the console's origin; shown as an image it looks as it would without the policy.
+
 ## Operator Prompts
 
 Every tool call goes through a vendor-neutral approval gate, and every other point where an agent waits on the operator (plan approval, AskUserQuestion, an MCP elicitation) uses the same machinery.

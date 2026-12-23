@@ -187,7 +187,13 @@ function setupGlobals() {
   Object.defineProperty(global, "navigator", { configurable: true, value: { userAgent: "node-test-stub", clipboard: {} } });
   global.marked = { use: function () {}, parse: function (s) { return s; } };
   global.mermaid = { initialize: function () {} };
-  global.DOMPurify = { sanitize: function (s) { return s; } };
+  // The page asks the cleaning library for a tree; the stand-in's tree holds the
+  // string it was given.
+  global.DOMPurify = {
+    sanitize: function (s, config) {
+      return config && config.RETURN_DOM ? { innerHTML: s, querySelectorAll: function () { return []; } } : s;
+    },
+  };
   global.hljs = { highlightElement: function () {} };
   global.twemoji = { parse: function () {} };
   global.location = { pathname: "/p/test/" };
