@@ -106,7 +106,7 @@ The console never sets project trust (`projects."<path>".trust_level`). An untru
 
 ### 3. One bridge server per conversation
 
-The app-server's own config does not name the bridge server. `codex.js` `withToolBridge` adds it to the `config` of `thread/start`, `thread/resume` and `thread/fork`, under the dotted key `mcp_servers.clay-tools`, with the session's bridge credential in its `env`. The key must stay dotted: a nested `mcp_servers` table in a conversation's config replaces the servers the process config names. Codex starts one process of a tool server per conversation, so each conversation reaches `/p/{slug}/api/mcp-bridge` as its own session.
+The app-server's own config does not name the bridge server. `codex.js` `withToolBridge` adds it to the `config` of `thread/start`, `thread/resume` and `thread/fork`, under the dotted key `mcp_servers.clay-tools`, with the session's bridge credential in its `env`. The key must stay dotted: a nested `mcp_servers` table in a conversation's config replaces the servers the process config names. Codex starts one process of a tool server per conversation, so each conversation reaches `/p/{slug}/api/mcp-bridge` as its own session. The console's port and TLS are given to the adapter when a project's adapters are made (`yoke.createAdapters`), so an app-server the adapter starts by itself gives the bridge the same address.
 
 A resume of a conversation that is still loaded ignores the config, so a session keeps one credential for as long as the daemon runs. A fork given no config has no tools of the console, so a fork and a rewind name the credential too: a rewind that of the same session, a fork one reserved for the new session and bound to it when the fork is back.
 

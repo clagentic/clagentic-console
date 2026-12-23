@@ -30,6 +30,8 @@ FakeAppServer.prototype.respond = function () {};
 FakeAppServer.prototype.send = function (method, params) {
   sent.push({ method: method, params: params });
   if (method === "thread/fork") return Promise.resolve({ thread: { id: "forked", turns: [{ id: "turn-1" }] } });
+  if (method === "thread/start") return Promise.resolve({ thread: { id: "started" } });
+  if (method === "thread/resume") return Promise.resolve({ thread: { id: params.threadId } });
   if (method === "initialize") return Promise.resolve({ userAgent: "clagentic-console/0.162.1 (Ubuntu 24.4.0; x86_64) test", codexHome: "/h/.codex", platformFamily: "unix", platformOs: "linux" });
   if (method === "model/list") return Promise.resolve({ data: [{ model: "m", displayName: "M", isDefault: true }] });
   if (method === "skills/list") return Promise.resolve({ data: [] });
@@ -227,5 +229,53 @@ test("the real app-server start keeps a server token out of argv and the log", a
     console.log = realLog;
     if (adapter) await adapter.shutdown();
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("every app-server the adapter starts gives the bridge the console's own port and TLS", async function () {
+  var yoke = require("../lib/yoke");
+  var codex = yoke.registry.get("codex");
+  var realProbe = codex.probeInstalled;
+  codex.probeInstalled = function () { return true; };
+  yoke.invalidateAuthCache();
+  var rows = [{ port: 4100, tls: false }, { port: 4101, tls: true }];
+  try {
+    for (var row of rows) {
+      var dir = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-address-"));
+      var ctx = require("../lib/project").createProjectContext({
+        cwd: dir, slug: "address-" + row.port, port: row.port, tls: row.tls, currentVersion: "0.0.0",
+        notificationsModule: { handleNotificationMessage: function () { return false; } },
+      });
+      try {
+        var session = ctx.sm.createSession({ vendor: "codex", activate: false });
+        var expected = ["--port", String(row.port), "--slug", "address-" + row.port].concat(row.tls ? ["--tls"] : []);
+        for (var method of ["thread/start", "thread/resume", "thread/fork"]) {
+          var serversBefore = servers.length;
+          var sentBefore = sent.length;
+          if (method === "thread/fork") {
+            await ctx.sdk.forkSession(session, null, { lastTurnId: "turn-1" }, { sameSession: true });
+          } else {
+            await ctx.sdk.startQuery(session, "go", undefined, null, "human");
+          }
+          var call = null;
+          for (var i = 0; i < 100 && !call; i++) {
+            call = sent.slice(sentBefore).filter(function (c) { return c.method === method; })[0];
+            if (!call) await harness.settle(20);
+          }
+          assert.equal(servers.length, serversBefore + 1, method + " on port " + row.port + " started an app-server of its own");
+          assert.deepEqual(call.params.config["mcp_servers.clay-tools"].args.slice(1), expected, method);
+          session.cliSessionId = "started";
+          if (session.queryInstance) session.queryInstance.abort();
+          await harness.settle(150);
+          await ctx.reclaimIdleAdapters(0);
+        }
+      } finally {
+        await ctx.destroy({ reason: "test" });
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  } finally {
+    codex.probeInstalled = realProbe;
+    yoke.invalidateAuthCache();
   }
 });
