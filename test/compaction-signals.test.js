@@ -118,6 +118,48 @@ test("nearing compaction: below margin, within margin, past it, auto off, fields
   assert.equal(isNearingCompaction(null), false);
 });
 
+var HEADER_NOTE_CASES = [
+  { name: "near auto-compaction", total: 95000, compacting: false, near: true },
+  { name: "below the margin", total: 50000, compacting: false, near: false },
+  { name: "near and compacting", total: 95000, compacting: true, near: true },
+];
+
+test("the compaction notes stay in the header as text, and the context popover says when auto-compaction is near", async function () {
+  var fake = require("./fake-dom-prompt-cards");
+  var { HtmlElement } = require("./helpers/html-dom");
+  fake.setupGlobals();
+  var byId = {};
+  var statusArea = null;
+  document.createElement = function (tag) {
+    var el = new HtmlElement(tag);
+    el.removeAttribute = function () {};
+    return el;
+  };
+  document.getElementById = function (id) { return byId[id] || (byId[id] = new HtmlElement("div")); };
+  document.querySelector = function () { return statusArea; };
+  var { createStore, store } = await import(fake.moduleUrl("store.js"));
+  var panels = await import(fake.moduleUrl("app-panels.js"));
+
+  HEADER_NOTE_CASES.forEach(function (c) {
+    statusArea = new HtmlElement("div");
+    createStore({ headerContextEl: null, richContextUsage: null, sessionCompacting: false });
+    panels.initPanels();
+    store.set({ sessionCompacting: c.compacting });
+    store.set({ richContextUsage: { totalTokens: c.total, maxTokens: 200000, isAutoCompactEnabled: true, autoCompactThreshold: 100000 } });
+
+    var meter = statusArea.querySelector(".header-context");
+    var words = meter.querySelector(".header-context-nearing");
+    assert.equal(words.textContent, "Nearing auto-compaction", c.name);
+    assert.equal(words.classList.contains("hidden"), !c.near, c.name);
+    var chip = statusArea.querySelector(".header-compacting");
+    assert.equal(!!chip && chip.textContent.indexOf("Compacting context...") !== -1, c.compacting, c.name);
+
+    meter._listeners.mouseenter[0]();
+    var popover = meter.querySelector(".context-usage-popover");
+    assert.equal(popover.innerHTML.indexOf("Nearing auto-compaction") !== -1, c.near, c.name);
+  });
+});
+
 test("the active session's compacting state is read from the session list", async function () {
   var { compactingFromSessionList } = await import(COMPACTION_STATE_URL);
   var list = [{ id: 1, compacting: true }, { id: 2 }];
