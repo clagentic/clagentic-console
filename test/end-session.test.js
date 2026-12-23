@@ -18,6 +18,7 @@ var { createScheduledInputService } = require("../lib/scheduled-input/service");
 var { createRateLimitResume } = require("../lib/scheduled-input/rate-limit-resume");
 var fakes = require("./scheduled-input-fakes");
 var liveness = require("../lib/session-liveness");
+var { attachPromptResponses } = require("../lib/project-prompt-responses");
 var testFeed = require("./helpers/test-feed");
 
 // The activity feed every end's notice is told to.
@@ -731,6 +732,42 @@ limitRows.forEach(function (row) {
         t.adapter.starts.forEach(function (x) { x.release(); x.finish(); });
       }
       await settle();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+// ---- a plan approved with a cleared context ----
+
+[
+  { name: "ended", close: function (w, s) { endIt(w, s); }, opened: 0 },
+  { name: "deleted", close: function (w, s) { w.store.deleteSession(s.localId); }, opened: 0 },
+  { name: "left as it is", close: function () {}, opened: 1 },
+].forEach(function (row) {
+  test("a plan approved with a cleared context, its session " + row.name + " before the new one is opened", async function () {
+    var home = fs.mkdtempSync(path.join(os.tmpdir(), "end-plan-"));
+    try {
+      var w = storeWorld(home);
+      var s = storedSession(w.store, "sess-plan");
+      var release;
+      s.streamPromise = new Promise(function (resolve) { release = resolve; });
+      var started = [];
+      var told = [];
+      var ws = {};
+      var responses = attachPromptResponses({
+        sm: w.store, sdk: { startQuery: function (x) { started.push(x); } },
+        send: function () {}, sendTo: function (to, m) { told.push(m); }, sendToSession: function () {},
+        getSessionForWs: function () { return s; }, ensureProjectAccessForSession: function () { return null; },
+      });
+      var prompt = promptsFor(w.store).open(s, "plan", { toolName: "ExitPlanMode", toolInput: { plan: "p" } }, { toolUseId: "tu-plan" });
+      responses.handlePromptMessage(ws, { type: "prompt_response", kind: "plan", requestId: prompt.requestId, decision: "allow_clear_context", planContent: "step one" });
+      row.close(w, s);
+      release();
+      await settle();
+      assert.equal(started.length, row.opened);
+      var why = told.filter(function (m) { return m.type === "error" && /plan was not started/.test(m.text); });
+      assert.equal(why.length, row.opened ? 0 : 1);
+    } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }
   });
