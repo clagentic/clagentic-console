@@ -416,7 +416,7 @@ function heldAdapter(holdInit) {
       var finish;
       var over = new Promise(function (resolve) { finish = resolve; });
       var handle = {
-        _adapterState: { worker: { kill: function () { start.killed = true; } }, exitPromise: Promise.resolve() },
+        _adapterState: { worker: (start.worker = { kill: function () { start.killed = true; } }), exitPromise: Promise.resolve() },
         pushMessage: function (text) { start.texts.push(text); },
         close: function () { start.closed = true; finish({ done: true }); },
         endInput: function () {},
@@ -455,6 +455,8 @@ var heldRows = [
   { name: "ended: the turn does not run, the session is not running, history and end record stay", run: async function (w, s, adapter, first) {
     await sent(w, s, "behind it");
     assert.equal(endIt(w, s).result, "ended");
+    // A worker reused from an earlier turn is the session's while the start runs.
+    s.worker = adapter.starts[0].worker;
     adapter.starts[0].release();
     await first;
     await settle();
@@ -463,6 +465,7 @@ var heldRows = [
     assert.deepEqual(textsRun(adapter), []);
     assert.equal(s.isProcessing, false);
     assert.equal(s.queryInstance || null, null);
+    assert.equal(s.worker || null, null, "the session does not keep the worker");
     assert.equal(metaOf(w.store, "sess-held").endedBy, "user");
     assert.equal(s.history[0].text, "hello");
   } },
@@ -489,6 +492,17 @@ var heldRows = [
     endIt(w, s);
     adapter.starts[1].release();
     await settle();
+    assert.deepEqual(textsRun(adapter), []);
+    assert.equal(s.isProcessing, false);
+  } },
+  { name: "ended, a message waiting, then the session is torn down: nothing runs", run: async function (w, s, adapter, first) {
+    endIt(w, s);
+    await sent(w, s, "afterwards");
+    s.destroying = true;
+    adapter.starts[0].release();
+    await first;
+    await settle();
+    assert.equal(adapter.starts.length, 1);
     assert.deepEqual(textsRun(adapter), []);
     assert.equal(s.isProcessing, false);
   } },
