@@ -344,6 +344,27 @@ test("an interrupt while the command runs aborts the signal the adapter was give
   });
 });
 
+test("a stop picked by who typed it ends the approval wait, and a running command", async function () {
+  for (var command of [NEEDS_PROMPT, READ_ONLY]) {
+    await withShell({ run: function () { return new Promise(function () {}); } }, async function (h) {
+      h.ws._clagenticUser = { id: "typer" };
+      await h.say(command);
+      h.handler.stopWhere(function (personId) { return personId === "somebody else"; });
+      await settle();
+      assert.equal(h.recorded().length, 0, "another person's stop leaves it");
+      h.handler.stopWhere(function (personId, session) { return personId === "typer" && session === h.session; });
+      await settle();
+      if (command === NEEDS_PROMPT) {
+        assert.equal(h.runs.length, 0);
+        assert.equal(h.server.heldPromptIds().length, 0, "the question is withdrawn");
+        assert.equal(h.recorded().length, 1);
+      } else {
+        assert.equal(h.runs[0].signal.aborted, true);
+      }
+    });
+  }
+});
+
 test("a second command while one runs is refused; a stop with nothing running does nothing", async function () {
   await withShell({ run: function () { return new Promise(function () {}); } }, async function (h) {
     await h.say(READ_ONLY);

@@ -22,7 +22,7 @@ var PIN = "123456";
 var NEW_PIN = "654321";
 
 // Each row that takes something away has its own person, so rows do not meet.
-var PEOPLE = ["deleted", "removed", "closed", "handed", "noterm", "nosched", "starter", "bridge", "pins", "reset", "unread", "owner", "member", "watcher"];
+var PEOPLE = ["deleted", "removed", "closed", "handed", "noterm", "nosched", "starter", "bridge", "pins", "reset", "unread", "owner", "member", "watcher", "moved", "queued", "resumer", "rewound", "pushed", "later"];
 var PERMS = { terminal: true, scheduledTasks: true };
 
 function project(slug, extra) {
@@ -43,12 +43,19 @@ var PROJECTS = [
   project("p-unread"),
   project("p-kept", { ownerKey: "owner" }),
   project("p-watch", { files: { "seen.txt": "one\n" } }),
+  project("p-moved", { visibility: "private", ownerKey: "moved", allowedKeys: ["alice"] }),
+  project("p-queue", { visibility: "private", allowedKeys: ["queued", "alice"] }),
+  project("p-resume"),
+  project("p-rewind"),
+  project("p-push", { visibility: "private", allowedKeys: ["pushed"] }),
+  project("p-later"),
 ];
 
 var server = null;
 var ctxs = {};
 var access = {};
 var lookupBroken = false;
+var pushes = [];
 
 function sleep(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
 
@@ -83,6 +90,12 @@ test.before(async function () {
       onProjectOwnerChanged: function (slug, ownerId) { access[slug].ownerId = ownerId; },
     },
     beforeServer: function () {
+      // Nothing leaves the machine; what would have is kept.
+      require("web-push").sendNotification = function (sub, json) {
+        var type = JSON.parse(json).type;
+        if (type !== "test") pushes.push({ endpoint: sub.endpoint, type: type });
+        return Promise.resolve();
+      };
       var yoke = require("../lib/yoke");
       yoke.createAdapters = function (opts) {
         return { adapters: { claude: yoke.createAdapter({ vendor: "claude", cwd: opts.cwd }) }, auth: { claude: true } };
@@ -165,6 +178,13 @@ var CHANGES = [
     back: function () { return admin("PUT", "/api/admin/projects/p-closed/visibility", { visibility: "public" }); } },
   { name: "the owner of a private project is changed", key: "handed", slug: "p-handed", gone: true,
     change: function () { return admin("PUT", "/api/admin/projects/p-handed/owner", { userId: id("admin") }); } },
+  { name: "the ownership is handed over from a page", key: "moved", slug: "p-moved", gone: true,
+    change: async function () {
+      var page = await open("p-moved", "admin");
+      page.send({ type: "transfer_project_owner", userId: id("admin") });
+      await page.waitFor(function (m) { return m.type === "project_owner_changed"; });
+      page.ws.close();
+    } },
   { name: "the terminal permission is taken away", key: "noterm", slug: "p-noterm", gone: false,
     change: function () { return admin("PUT", "/api/admin/users/" + id("noterm") + "/permissions", { permissions: { fileBrowser: true, scheduledTasks: true } }); },
     back: function () { return admin("PUT", "/api/admin/users/" + id("noterm") + "/permissions", { permissions: PERMS }); } },
@@ -370,7 +390,7 @@ test("a scheduled text that falls due is not sent late, and stays to be sent by 
   var listed = function () { return service.armedForSession("p-starter", session); };
   service.tick();
   await until(function () { return listed().some(function (r) { return !!r.notSent; }); }, "the text to be marked");
-  assert.match(listed()[0].notSent, /owner no longer has access/);
+  assert.equal(listed()[0].notSent, "the owner of this session had no access to this project when it was due");
   assert.equal(listed()[0].firedCount, 0);
 
   access["p-starter"].visibility = "public";
@@ -408,6 +428,16 @@ test("a running loop stops and a schedule says why once its person may no longer
   var scheduled = function () { return ctx.getSchedules().filter(function (r) { return r.id === "loop_s"; })[0]; };
   assert.match(scheduled().notRunning, /scheduled tasks/);
   assert.equal(scheduled().runs.length, 0, "no run is counted");
+  var store = require("../lib/users");
+  var read = store.readStoredUsers;
+  var reads = 0;
+  store.readStoredUsers = function () { reads++; return read(); };
+  try {
+    ctx.getSchedules();
+  } finally {
+    store.readStoredUsers = read;
+  }
+  assert.equal(reads, 1, "one read of the user file for the list");
   page.send({ type: "schedule_create", data: {} });
   await page.waitFor(function (m) { return m.type === "error" && /not permitted/.test(m.text); });
 
@@ -448,6 +478,17 @@ var UNREADABLE = [
   { name: "the access record cannot be read", break: function () { lookupBroken = true; }, mend: function () { lookupBroken = false; } },
 ];
 
+// The look the server takes after a change, over the same projects.
+function lookAtRights() {
+  var users = require("../lib/users");
+  require("../lib/rights").createRights({
+    users: users,
+    projectAccess: require("../lib/project-access").createProjectAccess({ users: users, onGetProjectAccess: lookup, isMultiUser: users.isMultiUser }),
+    osUsers: false,
+    projects: new Map(Object.keys(ctxs).map(function (slug) { return [slug, ctxs[slug]]; })),
+  }).look();
+}
+
 test("nothing that runs is ended while rights cannot be read", async function (t) {
   var page = await open("p-unread", "unread");
   var session = await runningSession("p-unread", "unread");
@@ -456,7 +497,7 @@ test("nothing that runs is ended while rights cannot be read", async function (t
     await t.test(UNREADABLE[i].name, async function () {
       UNREADABLE[i].break(usersFile());
       try {
-        server.relay.lookAtRights();
+        lookAtRights();
         // A list built for every page asks who may see what.
         server.relay.broadcastAll({ type: "projects_updated", projects: server.relay.getProjects() });
         await sleep(400);
@@ -469,6 +510,166 @@ test("nothing that runs is ended while rights cannot be read", async function (t
     });
   }
   session.queryInstance.close();
+});
+
+// --- What else follows a change ---------------------------------------------
+
+function recordOf(slug, recordId) {
+  return server.relay.scheduledInput.list(slug, { state: "any" }).inputs.filter(function (r) { return r.id === recordId; })[0];
+}
+
+function armResume(slug, session, at) {
+  var made = server.relay.scheduledInput.armResume(slug, session, { at: at, text: "continue", note: "resume" });
+  assert.equal(made.ok, true, made.reason);
+  return made.record.id;
+}
+
+test("a due text and resume wait while the user file cannot be read, and are sent once it can", async function () {
+  var service = server.relay.scheduledInput;
+  var ctx = ctxs["p-later"];
+  var one = ctx.sm.createSessionRaw({ ownerId: id("later") });
+  var two = ctx.sm.createSessionRaw({ ownerId: id("later") });
+  var made = service.create("p-later", { target: { sessionId: String(one.localId), sessionIdKind: "console" }, session: one, kind: "once", text: "due", createdBy: "test", at: Date.now() + 300 });
+  assert.equal(made.ok, true, made.reason);
+  var resume = armResume("p-later", two, Date.now() + 300);
+  var file = usersFile();
+  fs.copyFileSync(file, file + ".away");
+  fs.writeFileSync(file, "{");
+  var waiting = function (recordId) { return /could not be checked/.test(recordOf("p-later", recordId).lastOutcome || ""); };
+  try {
+    service.tick();
+    await until(function () { return waiting(made.record.id) && waiting(resume); }, "both to wait");
+  } finally {
+    fs.renameSync(file + ".away", file);
+  }
+  [made.record.id, resume].forEach(function (recordId) {
+    var record = recordOf("p-later", recordId);
+    assert.equal(record.state, "armed");
+    assert.equal(record.notSent, undefined);
+    assert.equal(record.firedCount, 0);
+  });
+  // The timer tries again by itself.
+  for (var i = 0; i < 100 && !(one.queryInstance && two.queryInstance); i++) await sleep(250);
+  assert.ok(one.queryInstance, "the text was sent");
+  assert.ok(two.queryInstance, "the session was resumed");
+  one.queryInstance.close();
+  two.queryInstance.close();
+});
+
+test("the automatic resume ends when the session's owner loses access", async function () {
+  var session = await runningSession("p-resume", "resumer");
+  var resume = armResume("p-resume", session, Date.now() + 3600000);
+  access["p-resume"].allowedUsers = [];
+  await admin("PUT", "/api/admin/projects/p-resume/visibility", { visibility: "private" });
+  assert.equal(recordOf("p-resume", resume).state, "ended");
+});
+
+test("a rewind of a session whose owner has no access is refused to whoever asks, and starts nothing", async function () {
+  var session = ctxs["p-rewind"].sm.createSessionRaw({ ownerId: id("rewound") });
+  session.cliSessionId = "cli-rewound";
+  var page = await open("p-rewind", "admin");
+  page.send({ type: "switch_session", id: session.localId });
+  await page.waitFor(function (m) { return m.type === "session_switched" && m.id === session.localId; });
+  await admin("PUT", "/api/admin/projects/p-rewind/visibility", { visibility: "private" });
+  await sleep(400);
+  var queries = (globalThis.__fakeAgentSdkQueries || []).length;
+  for (var type of ["rewind_preview", "rewind_execute"]) {
+    page.inbox.length = 0;
+    page.send({ type: type, uuid: "u1" });
+    await page.waitFor(function (m) { return m.type === "rewind_error" && /owner no longer has access/.test(m.text); });
+  }
+  assert.equal((globalThis.__fakeAgentSdkQueries || []).length, queries, "no process started");
+});
+
+test("queued loop messages of a removed person are dropped and the others are kept", async function () {
+  var dir = server.dirs["p-queue"];
+  fs.mkdirSync(path.join(dir, ".claude", "loops", "loop_q"), { recursive: true });
+  fs.writeFileSync(path.join(dir, ".claude", "loops", "loop_q", "PROMPT.md"), "do it\n");
+  fs.writeFileSync(path.join(dir, ".claude", "loops", "loop_q", "LOOP.json"), JSON.stringify({ loopMode: "simple" }));
+  ["init -q", "-c user.email=t@example.invalid -c user.name=t commit -q --allow-empty -m start"].forEach(function (args) {
+    childProcess.execFileSync("git", args.split(" "), { cwd: dir });
+  });
+  ctxs["p-queue"].importSchedule({ id: "loop_q", name: "task", source: "ralph", personId: id("alice") });
+  var mine = await open("p-queue", "alice");
+  var theirs = await open("p-queue", "queued");
+  mine.send({ type: "loop_registry_rerun", id: "loop_q" });
+  await mine.waitFor(function (m) { return m.type === "loop_iteration"; });
+  theirs.send({ type: "loop_message", text: "from the person removed" });
+  mine.send({ type: "loop_message", text: "from the other" });
+  await mine.waitFor(function (m) { return m.type === "loop_pending_messages" && m.messages.length === 2; });
+  mine.inbox.length = 0;
+
+  await admin("PUT", "/api/admin/projects/p-queue/users", { allowedUsers: [id("alice")] });
+
+  var left = await mine.waitFor(function (m) { return m.type === "loop_pending_messages"; });
+  assert.deepEqual(left.messages.map(function (m) { return m.text; }), ["from the other"]);
+  mine.send({ type: "loop_stop" });
+  await mine.waitFor(function (m) { return m.type === "loop_finished"; }, 8000);
+});
+
+test("push about a project is withheld from somebody who lost it, sent while that cannot be checked, and a deleted person's devices are forgotten", async function () {
+  var push = server.relay.notifyEnv().push;
+  push.addSubscription({ endpoint: "https://push.invalid/device" }, null, id("pushed"));
+  var send = function (slug) {
+    pushes.length = 0;
+    push.sendPushToUser(id("pushed"), { type: "response_done", title: "t", body: "b", target: { slug: slug } });
+    return pushes.length;
+  };
+  assert.equal(send("p-push"), 1);
+  await admin("PUT", "/api/admin/projects/p-push/users", { allowedUsers: [] });
+  assert.equal(send("p-push"), 0, "lost");
+  var file = usersFile();
+  fs.copyFileSync(file, file + ".away");
+  fs.writeFileSync(file, "{");
+  try {
+    assert.equal(send("p-push"), 1, "cannot be checked");
+  } finally {
+    fs.renameSync(file + ".away", file);
+  }
+  await admin("DELETE", "/api/admin/users/" + id("pushed"));
+  fs.copyFileSync(file, file + ".away");
+  fs.writeFileSync(file, "{");
+  try {
+    assert.equal(send(null), 0, "no device is left to send to");
+  } finally {
+    fs.renameSync(file + ".away", file);
+  }
+});
+
+// What one project ends, over stand-ins: a Linux account needs no host account
+// to have changed or gone.
+var ACCOUNTS = [
+  { name: "the account is changed", now: "second", ends: true },
+  { name: "the account is removed", now: null, ends: true },
+  { name: "the account is the same", now: "first", ends: false },
+];
+
+test("a changed or removed Linux account ends the session and the terminal that ran as it", async function (t) {
+  var createProjectRights = require("../lib/project-rights").createProjectRights;
+  for (var row of ACCOUNTS) {
+    await t.test(row.name, async function () {
+      var closed = false;
+      var session = { localId: 1, ownerId: "u1", lastLinuxUser: "first", isProcessing: true, history: [],
+        queryInstance: { close: function () { closed = true; } } };
+      var terminals = [{ ownerUserId: "u1", linuxUser: "first" }];
+      var cancelled = 0;
+      var lines = [];
+      var rights = createProjectRights({
+        slug: "s", osUsers: true, clients: new Set(), users: require("../lib/users"),
+        sm: { sessions: new Map([[1, session]]), sendAndRecord: function (s, e) { lines.push(e.text); }, saveSessionFile: function () {} },
+        tm: { closeWhere: function (picks) { var n = terminals.filter(picks).length; terminals = terminals.filter(function (x) { return !picks(x); }); return n; } },
+        loop: { loopState: {}, dropQueued: function () {} },
+        userShell: { stopWhere: function () {} },
+        scheduledInput: { cancelResume: function () { cancelled++; } },
+        sendTermLists: function () {}, sendSchedules: function () {},
+      });
+      rights.cutRights(function () { return { may: "yes", user: { id: "u1", linuxUser: row.now } }; })();
+      assert.equal(closed, row.ends);
+      assert.equal(terminals.length, row.ends ? 0 : 1);
+      assert.equal(lines.some(function (l) { return /Linux account/.test(l); }), row.ends);
+      assert.equal(cancelled, 0, "the owner keeps access, so the automatic resume stays");
+    });
+  }
 });
 
 // --- Logins ------------------------------------------------------------------
