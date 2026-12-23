@@ -98,6 +98,9 @@ var codexModule = require("../lib/yoke/adapters/codex");
 var { createSDKBridge, getActiveLiveCount } = require("../lib/sdk-bridge");
 var { createSessionManager } = require("../lib/sessions");
 var sessionEnd = require("../lib/session-end");
+var { createSessionInput } = require("../lib/session-input");
+var { createOutboundLedger } = require("../lib/outbound-ledger");
+var { attachLoop } = require("../lib/project-loop");
 
 var tmp = fs.mkdtempSync(path.join(os.tmpdir(), "codex-stop-"));
 var localIds = 0;
@@ -138,15 +141,20 @@ async function world(stored) {
     onProcessingChanged: function () {}, getConfig: null, getRightsRefusal: function () { return rights.refusal; },
   });
 
-  // A session with a turn under way, as a message from the page starts it.
-  async function running(text) {
+  function create() {
     var session = stored ? sm.createSession({ vendor: "codex", activate: false }) : {
       localId: ++localIds, vendor: "codex", history: [], blocks: {}, sentToolResults: {},
       pendingPermissions: {}, pendingAskUser: {}, pendingElicitations: {}, activeTaskToolIds: {}, messageUUIDs: [],
       told: [], _isCountedLive: false,
     };
-    session.isProcessing = true;
     if (!stored) sm.sessions.set(session.localId, session);
+    return session;
+  }
+
+  // A session with a turn under way, as a message from the page starts it.
+  async function running(text) {
+    var session = create();
+    session.isProcessing = true;
     var before = turnsOf().length;
     await bridge.startQuery(session, text, null, null);
     await until(function () { return turnsOf().length > before; }, "the turn of " + text);
@@ -178,7 +186,46 @@ async function world(stored) {
     return servers.reduce(function (all, s) { return all.concat(s.calls.filter(function (c) { return c.method === "turn/start"; })); }, []);
   }
   function texts() { return turnsOf().map(function (c) { return c.params.input[0].text; }); }
-  return { bridge: bridge, sm: sm, adapter: adapter, running: running, say: say, taken: taken, texts: texts, binary: binary, rights: rights };
+  // end-session and send-input, as the daemon's socket calls them.
+  var input = createSessionInput({
+    getProject: function () {
+      return { cwd: tmp, sm: sm, sdk: bridge, send: function () {}, onProcessingChanged: function () {},
+        getLinuxUserForSession: function () { return null; } };
+    },
+    outboundLedger: createOutboundLedger({ getBaseDir: function () { return tmp; }, now: Date.now,
+      log: { error: function () {}, warn: function () {}, log: function () {} } }),
+    now: Date.now,
+  });
+  function end(session) { return input.endSession({ projectSlug: "p", sessionId: String(session.localId) }); }
+  function send(session, prompt) { return input.sendInput({ projectSlug: "p", sessionId: String(session.localId), prompt: prompt }); }
+
+  // Keeps a start back until the row lets it go: at the adapter's createQuery,
+  // or earlier, at its init, while the agent is being made ready and the start
+  // has no abort signal yet.
+  function holdStart(point) {
+    var gate = { reached: false, made: false, closed: false };
+    var held = new Promise(function (resolve, reject) { gate.release = resolve; gate.fail = reject; });
+    var create = adapter.createQuery;
+    adapter.createQuery = function (queryOpts) {
+      adapter.createQuery = create;
+      return create.call(adapter, queryOpts).then(function (handle) {
+        gate.made = true;
+        var close = handle.close;
+        handle.close = function () { gate.closed = true; return close.apply(this, arguments); };
+        return handle;
+      });
+    };
+    var real = adapter[point];
+    if (point === "init") sm.modelsByVendor = {};
+    adapter[point] = function (arg) {
+      adapter[point] = real;
+      gate.reached = true;
+      return held.then(function () { return real.call(adapter, arg); });
+    };
+    return gate;
+  }
+
+  return { create: create, end: end, send: send, holdStart: holdStart, bridge: bridge, sm: sm, adapter: adapter, running: running, say: say, taken: taken, texts: texts, binary: binary, rights: rights };
 }
 
 function count(session, type) { return session.told.filter(function (m) { return m.type === type; }).length; }
@@ -196,7 +243,129 @@ function assertStillRunning(session) {
   assert.equal(unconfirmed(session), 1, "one line");
 }
 
+// A turn that is being started and has no query yet: the first message of a
+// new session, or one that waited for a's stopped turn.
+var STARTS = {
+  "a first message": async function (w, a, point) {
+    var session = w.create();
+    var gate = w.holdStart(point);
+    var sent = w.send(session, "held");
+    await until(function () { return gate.reached; }, "the start");
+    return { session: session, gate: gate, sent: sent };
+  },
+  "a waiting message": async function (w, a, point) {
+    w.bridge.stopAllTasks(a);
+    w.bridge.pushMessage(a, "held");
+    var gate = w.holdStart(point);
+    await until(function () { return gate.reached; }, "the start of the waiting message");
+    return { session: a, gate: gate };
+  },
+};
+var POINTS = { init: "while the agent is made ready", createQuery: "while the query is made" };
+
+function assertNotStarted(w, start) {
+  assert.equal(w.texts().indexOf("held"), -1, "no turn runs");
+  assert.ok(!start.gate.made || start.gate.closed, "no query stays open");
+  assert.equal(start.session.isProcessing, false, "not shown as running");
+  assert.equal(start.session.queryInstance || null, null);
+}
+
+var startRows = [];
+Object.keys(STARTS).forEach(function (kind) {
+  Object.keys(POINTS).forEach(function (point) {
+    var when = kind + " is being started (" + POINTS[point] + ")";
+    startRows.push({ name: "deleted while " + when + ": no turn runs and nothing is saved", interrupt: "take", stored: true, run: async function (w, a) {
+      var live = getActiveLiveCount();
+      var start = await STARTS[kind](w, a, point);
+      var s = start.session;
+      var file = s.cliSessionId ? path.join(w.sm.sessionsDir, s.cliSessionId + ".jsonl") : null;
+      if (file) w.sm.saveSessionFile(s);
+      var files = fs.readdirSync(w.sm.sessionsDir).length;
+      w.sm.deleteSession(s.localId);
+      start.gate.release();
+      await start.sent;
+      await pause();
+      assertNotStarted(w, start);
+      assert.equal(getActiveLiveCount(), kind === "a first message" ? live : live - 1, "the slot is given back");
+      assert.equal(fs.readdirSync(w.sm.sessionsDir).length, file ? files - 1 : files, "no file comes");
+    } });
+    startRows.push({ name: "ended while " + when + ": it does not run", interrupt: "take", stored: true, run: async function (w, a) {
+      var start = await STARTS[kind](w, a, point);
+      var s = start.session;
+      if (kind === "a waiting message") w.bridge.pushMessage(s, "behind it");
+      assert.equal(w.end(s).result, "ended");
+      var history = s.history.length;
+      start.gate.release();
+      await start.sent;
+      await pause();
+      assertNotStarted(w, start);
+      assert.equal(w.texts().indexOf("behind it"), -1);
+      assert.equal((s.pendingMessages || []).length, 0);
+      assert.equal(s.endedBy, "user", "the end record stays");
+      assert.ok(s.history.length >= history, "the history stays");
+    } });
+    [["has not returned", "release"], ["is about to fail", "fail"]].forEach(function (how) {
+      startRows.push({ name: "a message sent after the end of " + when + ", as the old start " + how[0] + ": it alone starts, once", interrupt: "take", stored: true, run: async function (w, a) {
+        var start = await STARTS[kind](w, a, point);
+        var s = start.session;
+        w.end(s);
+        await w.send(s, "afterwards");
+        start.gate[how[1]](new Error("no Codex"));
+        await until(function () { return w.texts().indexOf("afterwards") !== -1; }, "the later message");
+        await pause();
+        assert.equal(w.texts().filter(function (t) { return t === "afterwards"; }).length, 1, "once");
+        assert.equal(w.texts().indexOf("held"), -1, "nothing from before the end");
+        assert.equal(s.isProcessing, true);
+      } });
+    });
+  });
+});
+
 var rows = [
+  { name: "a waiting message cannot be started, then end-session: the others are never sent", interrupt: "take", stored: true, run: async function (w, a) {
+    w.bridge.stopAllTasks(a);
+    w.bridge.pushMessage(a, "first waiting");
+    w.bridge.pushMessage(a, "second waiting");
+    var gate = w.holdStart("createQuery");
+    await until(function () { return gate.reached; }, "the start of the waiting message");
+    gate.fail(new Error("no Codex"));
+    await ended(a);
+    await pause();
+    assert.equal(w.end(a).result, "already-ended");
+    await w.send(a, "afterwards");
+    var later = await w.taken("afterwards");
+    later.server.complete(a.cliSessionId, later.turnId({ threadId: a.cliSessionId }));
+    await pause();
+    assert.equal(w.texts().indexOf("second waiting"), -1);
+  } },
+  ...startRows,
+  ...["stopLoop", "ralph_cancel_crafting"].map(function (how) {
+    return { name: "a refused stop is asked again when the loop is stopped by " + how, interrupt: "refuse", stored: true, run: async function (w, a) {
+      var b = await w.running("other");
+      var loop = attachLoop({ cwd: tmp, slug: "p", sm: w.sm, sdk: w.bridge, send: function () {}, sendTo: function () {},
+        sendToSession: function () {}, pushModule: null, notificationsModule: null,
+        getHubSchedules: function () { return []; }, getAllProjectSessions: function () { return []; },
+        getStatus: function () {}, getLinuxUserForSession: function () { return null; },
+        onProcessingChanged: function () {}, hydrateImageRefs: function () {} });
+      loop.stopTimer();
+      w.bridge.stopAllTasks(a);
+      await pause();
+      assert.equal(a.isProcessing, true, "stays shown as running");
+      if (how === "stopLoop") {
+        loop.loopState.active = true;
+        loop.loopState.currentSessionId = a.localId;
+        var real = global.setTimeout;
+        global.setTimeout = function (fn, delay) { return delay === 5000 ? 0 : real.apply(null, arguments); };
+        try { loop.stopLoop(); } finally { global.setTimeout = real; }
+      } else {
+        loop.loopState.craftingSessionId = a.localId;
+        loop.handleLoopMessage({}, { type: "ralph_cancel_crafting" });
+      }
+      await pause();
+      assert.equal(a.server.calls.filter(function (c) { return c.method === "turn/interrupt"; }).length, 2, "asked again");
+      b.server.complete(b.threadId, b.turnId);
+    } };
+  }),
   { name: "a stop Codex takes ends the turn with nothing added", interrupt: "take", run: async function (w, a) {
     w.bridge.stopAllTasks(a);
     await ended(a);
@@ -408,6 +577,7 @@ var rows = [
       w.say(a, "waiting");
       w.sm[remove](remove === "deleteSessionsBulk" ? [a.localId] : a.localId);
       assert.equal(fs.existsSync(file), false);
+      assert.equal(a.server.calls.filter(function (c) { return c.method === "turn/interrupt"; }).length, 2, "asked again");
       b.server.complete(b.threadId, b.turnId);
       await until(function () { return a.server.stopped; }, "the process to be ended");
       await pause();
