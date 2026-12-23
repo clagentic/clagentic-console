@@ -290,10 +290,10 @@ test("only what the page states changes a committed entry", async function () {
       ["claude-opus-9", "Suspended"],
       ["claude-mythos-5", "Retired"],
     ],
-    history: [HISTORY[0]],
+    history: [[["January 1, 2999", "claude-opus-4-5-20251101", ["claude-opus-5-6", "claude-opus-5-5"]]]],
   }), catalogText(committed));
   assert.equal(result.code, 0, result.output);
   assert.deepEqual(statusesOf(JSON.parse(result.after).models), Object.assign({}, committed, { "claude-opus-5": "deprecated" }),
-    "a recommendation and an unknown state word change nothing, and an unknown state adds nothing");
+    "a recommendation, an unknown state word and a retirement still ahead retire nothing");
   assert.match(result.stdout, /^::warning .*claude-opus-4-8.*claude-opus-9/m);
 });
