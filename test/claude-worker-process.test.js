@@ -47,7 +47,7 @@ REWIND_TIMING.forEach(function (row) {
     var worker = await startWorkerProcess({ prefix: "clagentic-worker-test-", waitMs: WAIT_MS, env: env });
     try {
       worker.send({ type: "query_start", prompt: null, options: { cwd: os.tmpdir() } });
-      worker.send({ type: "rewind_files", requestId: "r-1", uuid: "u-1", opts: { dryRun: true } });
+      worker.send({ type: "rewind_files", requestId: "r-1", uuid: "u-1", opts: { dryRun: true }, awaitQuery: true });
       var answer = await worker.next(function (m) { return m.type === "rewind_files_response"; }, "rewind_files_response");
       assert.equal(answer.requestId, "r-1");
       assert.equal(!!answer.result, !!row.expected.result);
@@ -60,9 +60,11 @@ REWIND_TIMING.forEach(function (row) {
 
 [{ type: "query_done" }, { type: "query_error", error: "the query failed" }].forEach(function (end) {
   test("a rewind the worker never answered is refused at " + end.type, async function () {
-    var relay = { send: function () {}, onMessage: function (fn) { relay.handler = fn; }, process: null, exitPromise: null };
+    var sent = [];
+    var relay = { send: function (msg) { sent.push(msg); }, onMessage: function (fn) { relay.handler = fn; }, process: null, exitPromise: null };
     var handle = claudeAdapter._test_createWorkerQueryHandle(relay, null, null, null);
     var rewind = handle.rewindFiles("u-1", { dryRun: true });
+    assert.equal(sent[0].awaitQuery, true, "the worker is asked to wait for its query");
     relay.handler(end);
     await assert.rejects(rewind, /ended before the rewind was answered/);
   });
