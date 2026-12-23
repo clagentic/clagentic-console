@@ -113,6 +113,9 @@ export function query({ prompt, options }) {
       emit({ type: "fake_probe", call: "applyFlagSettings", args: settings });
       if (settings.effortLevel === "max") throw new Error("organization effort limit");
     },
+    async rewindFiles(uuid, opts) {
+      return { canRewind: true, filesChanged: [], asked: { uuid, opts } };
+    },
     async setPermissionMode(mode) {
       emit({ type: "fake_probe", call: "setPermissionMode", args: mode });
       if (mode === "bypassPermissions") {

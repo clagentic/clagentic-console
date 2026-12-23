@@ -7,8 +7,11 @@
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
+var fs = require("fs");
 var os = require("os");
+var path = require("path");
 var { startWorkerProcess } = require("./helpers/worker-process");
+var claudeAdapter = require("../lib/yoke/adapters/claude");
 
 var WAIT_MS = 20000;
 
@@ -27,6 +30,43 @@ async function withQuery(fn) {
     await worker.stop();
   }
 }
+
+var REWIND_TIMING = [
+  { id: "right behind query_start, while the SDK is still loading", env: { FAKE_AGENT_SDK_LOAD_MS: "200" }, expected: { result: true } },
+  { id: "behind a query_start whose SDK fails to load", env: { FAKE_AGENT_SDK_FAIL_ONCE: "fail-once" }, failOnce: true, expected: { error: true } },
+];
+
+REWIND_TIMING.forEach(function (row) {
+  test("a rewind asked " + row.id + " is answered", async function () {
+    var env = Object.assign({}, row.env);
+    var dir = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-worker-rewind-"));
+    if (row.failOnce) {
+      env.FAKE_AGENT_SDK_FAIL_ONCE = path.join(dir, "fail-once");
+      fs.writeFileSync(env.FAKE_AGENT_SDK_FAIL_ONCE, "");
+    }
+    var worker = await startWorkerProcess({ prefix: "clagentic-worker-test-", waitMs: WAIT_MS, env: env });
+    try {
+      worker.send({ type: "query_start", prompt: null, options: { cwd: os.tmpdir() } });
+      worker.send({ type: "rewind_files", requestId: "r-1", uuid: "u-1", opts: { dryRun: true } });
+      var answer = await worker.next(function (m) { return m.type === "rewind_files_response"; }, "rewind_files_response");
+      assert.equal(answer.requestId, "r-1");
+      assert.equal(!!answer.result, !!row.expected.result);
+      assert.equal(!!answer.error, !!row.expected.error);
+    } finally {
+      await worker.stop();
+    }
+  });
+});
+
+[{ type: "query_done" }, { type: "query_error", error: "the query failed" }].forEach(function (end) {
+  test("a rewind the worker never answered is refused at " + end.type, async function () {
+    var relay = { send: function () {}, onMessage: function (fn) { relay.handler = fn; }, process: null, exitPromise: null };
+    var handle = claudeAdapter._test_createWorkerQueryHandle(relay, null, null, null);
+    var rewind = handle.rewindFiles("u-1", { dryRun: true });
+    relay.handler(end);
+    await assert.rejects(rewind, /ended before the rewind was answered/);
+  });
+});
 
 test("a tool-permission ask in the worker reaches the daemon with its presentation hints, and the answer comes back", async function () {
   await withQuery(async function (worker) {
