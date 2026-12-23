@@ -515,6 +515,39 @@ var ROWS = [
       assert.match(h.notice(), /removed: notes\/up\.json/);
     },
   },
+  {
+    name: "a link to the old link of its own path is led to where that one leads",
+    posix: true,
+    run: function (h, t) {
+      var disk = makeOutside(t, "s.jsonl", "a session");
+      h.write("console/.migrated", "");
+      fs.symlinkSync(disk, h.at("sessions"));
+      fs.symlinkSync(h.at("sessions"), h.at("console/sessions"));
+      h.start();
+      runPrinted(h.notice());
+      fs.unlinkSync(h.at("sessions"));
+      assert.equal(h.read("console/sessions/s.jsonl"), "a session");
+      assert.equal(h.notice(), null);
+    },
+  },
+  {
+    name: "links that lead to each other's old place are named without a command and keep their files",
+    posix: true,
+    run: function (h, t) {
+      var sessions = makeOutside(t, "s", "a session");
+      var images = makeOutside(t, "s", "an image");
+      h.write("console/.migrated", "");
+      fs.symlinkSync(sessions, h.at("sessions"));
+      fs.symlinkSync(images, h.at("images"));
+      fs.symlinkSync(h.at("images"), h.at("console/sessions"));
+      fs.symlinkSync(h.at("sessions"), h.at("console/images"));
+      h.start();
+      runPrinted(h.notice());
+      assert.equal(h.read("console/sessions/s"), "an image");
+      assert.equal(h.read("console/images/s"), "a session");
+      assert.match(h.notice(), /No command is printed for sessions, images: /);
+    },
+  },
 ];
 
 ROWS.forEach(function (row) {
