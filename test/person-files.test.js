@@ -19,12 +19,13 @@ test.after(function () { fs.rmSync(SANDBOX, { recursive: true, force: true }); }
 
 // The reading process, with a stand-in for how it ends.
 var standIn = null;
+var limitMs = 0;    // a shorter time limit for a stand-in that never ends
 var realExecFile = childProcess.execFile;
 var started = 0;
 childProcess.execFile = function (command, args, options, done) {
   started++;
   if (!standIn) return realExecFile.apply(this, arguments);
-  return realExecFile(command, ["-e", standIn(options)], Object.assign({}, options, { timeout: Math.min(options.timeout, 500) }), done);
+  return realExecFile(command, ["-e", standIn(options)], Object.assign({}, options, { timeout: limitMs || options.timeout }), done);
 };
 
 var personFiles = require("../lib/person-files");
@@ -91,7 +92,7 @@ test("folders are answered by ending and by the file of each subfolder, inside t
 });
 
 var FAILURES = [
-  ["it does not end", function () { return "setTimeout(function () {}, 30000)"; }, /did not end in time/],
+  ["it does not end", function () { return "setTimeout(function () {}, 30000)"; }, /did not end in time/, 500],
   ["it fails", function () { return "console.error('no such luck'); process.exit(1)"; }, /no such luck/],
   ["it answers with too much", function (options) { return "process.stdout.write('x'.repeat(" + (options.maxBuffer + 1) + "))"; }, /answered with too much/],
   ["its answer is not one", function () { return "process.stdout.write('{')"; }, /could not be understood/],
@@ -102,6 +103,7 @@ test("a reading process that fails leaves everything out, says why, and holds up
   t.mock.method(console, "warn", function (line) { lines.push(line); });
   for (var row of FAILURES) {
     standIn = row[1];
+    limitMs = row[3] || 0;
     var turned = false;
     setImmediate(function () { turned = true; });
     var answers = await personFiles.readAs(WHO, "table", [{ file: place("ordinary") }]);
