@@ -10,6 +10,7 @@ var assert = require("node:assert/strict");
 var fs = require("fs");
 var path = require("path");
 var harness = require("./access-harness");
+var { createProjectBrowser } = require("../lib/project-browser");
 var {
   standIns, toolLibrary, codexServers, contextOf, browser, openSession, until, claudeTurn,
   credentialOf, threadCalls, codexTurn, bridge, bridgeNames, callTool,
@@ -195,6 +196,52 @@ test("the last of a person's browsers is used, then the other one, then none", a
     var read = await callTool(query, "clay-browser", "browser_read_page", { tabId: 7 });
     assert.deepEqual(read, { direct: row.expect, relayed: row.expect });
   }
+});
+
+test("a connection asked about while it closes is still announced when its close arrives", async function () {
+  var ctx = contextOf(H, "pub");
+  async function offering(name) {
+    var c = await H.connect("pub", "alice");
+    c.send({ type: "browser_tab_list", tabs: [{ id: 7, url: "https://" + name + ".example.test/" }] });
+    c.send({ type: "mcp_servers_available", hostConnected: true, servers: [{ name: name, tools: [] }] });
+    await harness.settle(120);
+    return c;
+  }
+  var first = await offering("of-first");
+  var second = await offering("of-second");
+  var closing = Array.from(ctx.clients).pop();
+  Object.defineProperty(closing, "readyState", { configurable: true, get: function () { return 2; } });
+  await claudeTurn(H, "pub", openSession(H, "pub", "alice", "claude"));
+  delete closing.readyState;
+  var seen = first.inbox.length;
+  second.ws.close();
+  await harness.settle(200);
+  var states = first.inbox.slice(seen).filter(function (m) { return m.type === "mcp_servers_state"; });
+  assert.ok(states.length > 0, "the other connection is told");
+  assert.deepEqual(states.pop().servers.map(function (s) { return s.name; }), ["of-first"]);
+  first.ws.close();
+  await harness.settle(100);
+});
+
+test("a report of a closed connection is gone after the next connection reports, that of a closing one is not", function () {
+  var announced = 0;
+  var browsers = createProjectBrowser({
+    isMultiUser: function () { return false; },
+    getAllUsers: function () { return []; },
+    onChange: function () { announced++; },
+  });
+  var closed = { readyState: 1 };
+  var closing = { readyState: 1 };
+  browsers.reportTabs(closed, []);
+  browsers.reportTabs(closing, []);
+  closed.readyState = 3;
+  closing.readyState = 2;
+  browsers.reportTabs({ readyState: 1 }, []);
+  var before = announced;
+  browsers.drop(closed);
+  assert.equal(announced, before, "the closed one is gone already");
+  browsers.drop(closing);
+  assert.equal(announced, before + 1, "the closing one waits for its close");
 });
 
 test("closing a connection rejects the calls that wait on it, and only those", async function () {
