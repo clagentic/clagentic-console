@@ -14,6 +14,7 @@ var SENTENCE = /not a valid host name/;
 var H = null;
 var mails = [];
 var onboarding = null;
+var proxied = null;
 
 test.before(async function () {
   H = await harness.start({
@@ -36,9 +37,16 @@ test.before(async function () {
   // options that hold no certificate: only the plain server is asked here.
   onboarding = require("../lib/server").createServer({ port: 0, tlsOptions: {}, onGetProjectAccess: function () { return { error: "none" }; } });
   await new Promise(function (resolve) { onboarding.onboardingServer.listen(0, "127.0.0.1", resolve); });
+  // A console behind a proxy it is told to trust.
+  proxied = require("../lib/server").createServer({ port: 0, trustedProxy: true, onGetProjectAccess: function () { return { error: "none" }; } });
+  await new Promise(function (resolve) { proxied.server.listen(0, "127.0.0.1", resolve); });
 });
 
 test.after(async function () {
+  if (proxied) {
+    await proxied.destroyAll();
+    await new Promise(function (resolve) { proxied.server.close(resolve); });
+  }
   if (onboarding) {
     await onboarding.destroyAll();
     await new Promise(function (resolve) { onboarding.onboardingServer.close(resolve); });
@@ -97,8 +105,17 @@ test("the setup page, the install guide, the onboarding server and invites name 
       assert.ok(setup.text.indexOf('href="https://' + row.hostname + ':2633"') !== -1, "onboarding setup page");
       var moved = await values.rawRequest(plainPort, { path: "/elsewhere", host: row.host });
       assert.equal(moved.headers.location, "https://" + row.hostname + ":2633/setup");
-      var proxied = await values.rawRequest(H.port, { path: "/setup", host: row.host, headers: { "X-Forwarded-Proto": "https" } });
-      assert.equal(proxied.status, 200);
+      var forwarded = { "X-Forwarded-Proto": "https" };
+      var proxyPort = proxied.server.address().port;
+      for (var guide of ["/setup", "/pwa"]) {
+        var behind = await values.rawRequest(proxyPort, { path: guide, host: row.host, headers: forwarded });
+        assert.ok(behind.text.indexOf('href="https://' + row.hostname + ':2633"') !== -1, guide + " behind a proxy");
+      }
+      var linked = JSON.parse((await values.rawRequest(proxyPort, {
+        method: "POST", path: ADMIN_PATHS[0][1], json: {}, host: row.host,
+        headers: Object.assign({ Cookie: H.cookies.alice }, forwarded),
+      })).text);
+      assert.equal(linked.url, "http://" + (row.inviteHost || row.host) + "/invite/" + linked.invite.code);
       var made = JSON.parse((await askAdmin(ADMIN_PATHS[0][1], undefined, row.host)).text);
       assert.equal(made.url, "http://" + (row.inviteHost || row.host) + "/invite/" + made.invite.code);
       var mailed = JSON.parse((await askAdmin(ADMIN_PATHS[1][1], ADMIN_PATHS[1][2], row.host)).text);
