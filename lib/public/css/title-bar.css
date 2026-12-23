@@ -673,4 +673,44 @@
   margin-right: var(--space-4);
 }
 .header-context.nearing .header-context-label { color: var(--warning); }
-.header-context-nearing { font-size: var(--font-size-2xs); color: var(--warning); white-space: nowrap; }
+.header-context-nearing {
+  font-size: var(--font-size-2xs);
+  color: var(--warning);
+  white-space: nowrap;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* The header shows the words of one note at a time, and only from 1024 px up:
+   those of compacting while the context is compacting, those of the meter
+   otherwise. Elsewhere the meter keeps its width, and below 1024 px compacting
+   is an icon. Words that are not shown stay in the document for screen
+   readers. */
+@media (min-width: 1024px) {
+  .status:not(:has(.header-compacting)) .header-context.nearing { width: auto; }
+  .status:not(:has(.header-compacting)) .header-context.nearing .header-context-bar { flex: 0 0 var(--space-20); }
+  .status:not(:has(.header-compacting)) .header-context-nearing {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip-path: none;
+  }
+  .header-compacting .lucide { display: none; }
+}
+
+@media not all and (min-width: 1024px) {
+  .header-compacting { display: inline-flex; position: relative; }
+  .header-compacting .lucide { width: 14px; height: 14px; }
+  .header-compacting-words {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
