@@ -100,6 +100,7 @@ var { createSessionManager } = require("../lib/sessions");
 var sessionEnd = require("../lib/session-end");
 var { createSessionInput } = require("../lib/session-input");
 var { createOutboundLedger } = require("../lib/outbound-ledger");
+var { attachLoop } = require("../lib/project-loop");
 
 var tmp = fs.mkdtempSync(path.join(os.tmpdir(), "codex-stop-"));
 var localIds = 0;
@@ -338,6 +339,33 @@ var rows = [
     assert.equal(w.texts().indexOf("second waiting"), -1);
   } },
   ...startRows,
+  ...["stopLoop", "ralph_cancel_crafting"].map(function (how) {
+    return { name: "a refused stop is asked again when the loop is stopped by " + how, interrupt: "refuse", stored: true, run: async function (w, a) {
+      var b = await w.running("other");
+      var loop = attachLoop({ cwd: tmp, slug: "p", sm: w.sm, sdk: w.bridge, send: function () {}, sendTo: function () {},
+        sendToSession: function () {}, pushModule: null, notificationsModule: null,
+        getHubSchedules: function () { return []; }, getAllProjectSessions: function () { return []; },
+        getStatus: function () {}, getLinuxUserForSession: function () { return null; },
+        onProcessingChanged: function () {}, hydrateImageRefs: function () {} });
+      loop.stopTimer();
+      w.bridge.stopAllTasks(a);
+      await pause();
+      assert.equal(a.isProcessing, true, "stays shown as running");
+      if (how === "stopLoop") {
+        loop.loopState.active = true;
+        loop.loopState.currentSessionId = a.localId;
+        var real = global.setTimeout;
+        global.setTimeout = function (fn, delay) { return delay === 5000 ? 0 : real.apply(null, arguments); };
+        try { loop.stopLoop(); } finally { global.setTimeout = real; }
+      } else {
+        loop.loopState.craftingSessionId = a.localId;
+        loop.handleLoopMessage({}, { type: "ralph_cancel_crafting" });
+      }
+      await pause();
+      assert.equal(a.server.calls.filter(function (c) { return c.method === "turn/interrupt"; }).length, 2, "asked again");
+      b.server.complete(b.threadId, b.turnId);
+    } };
+  }),
   { name: "a stop Codex takes ends the turn with nothing added", interrupt: "take", run: async function (w, a) {
     w.bridge.stopAllTasks(a);
     await ended(a);
@@ -549,6 +577,7 @@ var rows = [
       w.say(a, "waiting");
       w.sm[remove](remove === "deleteSessionsBulk" ? [a.localId] : a.localId);
       assert.equal(fs.existsSync(file), false);
+      assert.equal(a.server.calls.filter(function (c) { return c.method === "turn/interrupt"; }).length, 2, "asked again");
       b.server.complete(b.threadId, b.turnId);
       await until(function () { return a.server.stopped; }, "the process to be ended");
       await pause();
