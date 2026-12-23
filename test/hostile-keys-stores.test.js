@@ -15,6 +15,30 @@ var SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-hostile-keys-"));
 process.env.CLAGENTIC_CONSOLE_HOME = path.join(SANDBOX, "data");
 process.env.HOME = path.join(SANDBOX, "home");
 
+// The Codex adapter binds its app-server class when it is first loaded, so the
+// stand-in is put in place before anything else requires it.
+function StandInAppServer() {
+  this.started = false;
+  this.resolution = { path: "codex", version: "0.162.1", source: "path" };
+}
+StandInAppServer.prototype.start = function () { this.started = true; return Promise.resolve(); };
+StandInAppServer.prototype.stop = function () { this.started = false; };
+StandInAppServer.prototype.notify = function () {};
+StandInAppServer.prototype.respond = function () {};
+StandInAppServer.prototype.addEventHandler = function (fn, threadId) {
+  this.handler = { fn: fn, threadId: threadId || null };
+  return this.handler;
+};
+StandInAppServer.prototype.removeEventHandler = function () {};
+StandInAppServer.prototype.updateHandlerThreadId = function () {};
+StandInAppServer.prototype.send = function (method) {
+  if (method === "initialize") return Promise.resolve({ userAgent: "clagentic-console/0.162.1 test" });
+  if (method === "model/list") return Promise.resolve({ data: [{ model: "gpt-test", isDefault: true }] });
+  return Promise.resolve({ data: [] });
+};
+require("../lib/yoke/codex-app-server").CodexAppServer = StandInAppServer;
+var codexAdapter = require("../lib/yoke/adapters/codex");
+
 var { createSessionManager } = require("../lib/sessions");
 var { promptsFor } = require("../lib/prompt-registry");
 var { sanitizeAllowedTools } = require("../lib/utils");
@@ -194,7 +218,13 @@ test("removing or calling a server named like an inherited property does not thr
 // --- lists kept by a name from a folder or a browser --------------------------
 
 var EventEmitter = require("events");
+var WebSocket = require("ws");
+var { spawn } = require("child_process");
 var { attachHTTP } = require("../lib/project-http");
+var { discoverWorkflows } = require("../lib/sdk-workflow-discovery");
+var { discoverSkillsWithMeta, mergeSkillsWithMeta } = require("../lib/sdk-skill-discovery");
+var daemonReady = require("./helpers/daemon-readiness");
+var { makeMigratedHome } = require("./helpers/migrated-home");
 
 var PROJECT = path.join(SANDBOX, "listed-project");
 var FOLDERS = NAMES.concat(["plain"]);
@@ -209,6 +239,12 @@ function skillFolders(base, description, version) {
 }
 skillFolders(process.env.HOME, "from home", "1.0.0");
 skillFolders(PROJECT, "from project", "2.0.0");
+
+var WORKFLOWS = path.join(SANDBOX, "workflow-project");
+fs.mkdirSync(path.join(WORKFLOWS, ".claude", "workflows"), { recursive: true });
+FOLDERS.forEach(function (name) {
+  fs.writeFileSync(path.join(WORKFLOWS, ".claude", "workflows", name + ".md"), "---\ndescription: " + name + "\n---\n");
+});
 
 // The built-in objects of the process. What a case adds to them is removed
 // again, so that one case cannot answer for the next.
@@ -235,11 +271,12 @@ async function addedToShared(run) {
   return { added: added, result: result };
 }
 
-function route(method, url, body) {
-  var routes = attachHTTP({
-    cwd: PROJECT, slug: "listed", sm: { sessions: new Map() },
-    getOsUserInfoForReq: function () { return null; },
-  });
+function projectContext() {
+  return { cwd: PROJECT, slug: "listed", sm: { sessions: new Map() }, getOsUserInfoForReq: function () { return null; } };
+}
+
+function route(method, url, body, context) {
+  var routes = attachHTTP(context || projectContext());
   var req = new EventEmitter();
   req.method = method;
   req._clagenticAdmit = function () { return { user: null }; };
@@ -268,16 +305,21 @@ var LISTS = [
     },
   },
   {
-    name: "a skill update check answers for each name it is asked about",
-    run: function () {
-      return route("POST", "/api/check-skill-updates", {
-        skills: FOLDERS.map(function (name) { return { name: name, url: "none", scope: "project" }; }),
-      });
+    name: "a skill update check answers for each name it is asked about, and keeps each answer",
+    run: async function () {
+      var context = projectContext();
+      var asked = { skills: FOLDERS.map(function (name) { return { name: name, url: "none", scope: "project" }; }) };
+      var first = await route("POST", "/api/check-skill-updates", asked, context);
+      var again = await route("POST", "/api/check-skill-updates", asked, context);
+      return { first: first, again: again, kept: Object.keys(context._skillCheckCache) };
     },
-    check: function (answer) {
-      assert.deepEqual(answer.results, FOLDERS.map(function (name) {
+    check: function (got) {
+      var expected = FOLDERS.map(function (name) {
         return { name: name, installed: true, installedVersion: "1.0.0", remoteVersion: "", status: "ok" };
-      }));
+      });
+      assert.deepEqual(got.first.results, expected);
+      assert.deepEqual(got.again.results, expected);
+      assert.deepEqual(got.kept.sort(), FOLDERS.map(function (name) { return name + ":1.0.0"; }).sort());
     },
   },
   {
@@ -294,6 +336,119 @@ var LISTS = [
     },
   },
   {
+    name: "presence is kept per person within a project",
+    run: function () {
+      var presence = require("../lib/user-presence");
+      return FOLDERS.map(function (person) {
+        var seen = { before: presence.getPresence("people", person) };
+        presence.setPresence("people", person, 7, null);
+        seen.set = Object.assign({}, presence.getPresence("people", person));
+        presence.clearSession("people", 7);
+        seen.ended = Object.assign({}, presence.getPresence("people", person));
+        presence.clearPresence("people", person);
+        seen.after = presence.getPresence("people", person);
+        return seen;
+      });
+    },
+    check: function (got) {
+      got.forEach(function (seen) {
+        assert.deepEqual(seen, {
+          before: null, set: { sessionId: 7, mateDm: null }, ended: { sessionId: null, mateDm: null }, after: null,
+        });
+      });
+    },
+  },
+  {
+    name: "presence read from disk is kept per person",
+    run: function () {
+      var config = require("../lib/config");
+      config.ensureConfigDir();
+      fs.writeFileSync(path.join(config.CONFIG_DIR, "user-presence.json"),
+        JSON.stringify({ saved: { someone: { sessionId: 3, mateDm: null } } }));
+      var modulePath = require.resolve("../lib/user-presence");
+      delete require.cache[modulePath];
+      var presence = require(modulePath);
+      return { saved: presence.getPresence("saved", "someone"), others: NAMES.map(function (p) { return presence.getPresence("saved", p); }) };
+    },
+    check: function (got) {
+      assert.deepEqual(Object.assign({}, got.saved), { sessionId: 3, mateDm: null });
+      got.others.forEach(function (entry) { assert.equal(entry, null); });
+    },
+  },
+  {
+    name: "each workflow file is listed under its name",
+    run: function () { return discoverWorkflows(WORKFLOWS, process.env.HOME); },
+    check: function (list) {
+      assert.deepEqual(list.map(function (w) { return w.name; }).sort(), FOLDERS.slice().sort());
+    },
+  },
+  {
+    name: "each skill an agent reports or a folder holds is listed under its name",
+    run: function () {
+      return { reported: mergeSkillsWithMeta(FOLDERS, []), found: mergeSkillsWithMeta([], discoverSkillsWithMeta(PROJECT)) };
+    },
+    check: function (got) {
+      [got.reported, got.found].forEach(function (list) {
+        assert.deepEqual(list.map(function (s) { return s.name; }).sort(), FOLDERS.slice().sort());
+      });
+    },
+  },
+  {
+    name: "a Codex adapter offers each skill folder as a command",
+    run: async function () {
+      var adapter = codexAdapter.createCodexAdapter({ cwd: PROJECT, slug: "listed", binaryProbe: {
+        locate: function () { return null; }, fileId: function () { return null; },
+      } });
+      try {
+        return await adapter.init({ runtimeEnv: null });
+      } finally {
+        await adapter.shutdown();
+      }
+    },
+    check: function (ready) {
+      var offered = ready.slashCommands.filter(function (c) { return c.type === "skill"; });
+      assert.deepEqual(offered.map(function (c) { return c.name; }).sort(), FOLDERS.slice().sort());
+    },
+  },
+  {
+    name: "a Codex turn carries each skill it names",
+    run: async function () {
+      var server = new StandInAppServer();
+      server.started = true;
+      var input = null;
+      server.send = function (method, params) {
+        if (method === "thread/start") return Promise.resolve({ thread: { id: "t1" } });
+        if (method === "turn/start") {
+          input = params.input;
+          setImmediate(function () { server.handler.fn({ method: "turn/completed", params: { threadId: "t1" } }); });
+        }
+        return Promise.resolve({});
+      };
+      var handle = codexAdapter._test_createCodexQueryHandle(server, {
+        model: "gpt-test", cwd: PROJECT, homeOverride: process.env.HOME, toolPolicy: "allow-all",
+      });
+      handle.pushMessage(FOLDERS.map(function (name) { return "$" + name; }).join(" "));
+      var deadline = Date.now() + 5000;
+      while (!input && Date.now() < deadline) await new Promise(function (resolve) { setTimeout(resolve, 5); });
+      handle.close();
+      return input;
+    },
+    check: function (input) {
+      var named = input.filter(function (i) { return i.type === "skill"; });
+      assert.deepEqual(named.map(function (i) { return i.name; }).sort(), FOLDERS.slice().sort());
+    },
+  },
+  {
+    name: "a folder icon set from the page is saved under the folder's name",
+    run: function () { return saveFolderIcons(FOLDERS); },
+    check: function (saved) {
+      FOLDERS.forEach(function (name) {
+        assert.equal(Object.prototype.hasOwnProperty.call(saved, name), true, name);
+        assert.deepEqual(saved[name], { icon: "x" }, name);
+      });
+    },
+  },
+  {
     name: "a sign-in code is looked up per address",
     run: function () {
       var smtp = require("../lib/smtp");
@@ -304,6 +459,59 @@ var LISTS = [
     },
   },
 ];
+
+// A real daemon over a home of its own: an administrator signs in, sends
+// set_folder_icon for each name, and the settings file is read back.
+async function saveFolderIcons(names) {
+  var home = makeMigratedHome("clagentic-folders-");
+  var projectDir = path.join(home.home, "project");
+  fs.mkdirSync(projectDir);
+  fs.writeFileSync(path.join(home.consoleDir, "users.json"),
+    JSON.stringify({ multiUser: true, setupCode: "FOLDERS1", users: [], invites: [], smtp: null }), { mode: 0o600 });
+  var daemon = null;
+  var port = null;
+  var ws = null;
+  try {
+    port = await daemonReady.startOnFreePort(async function (p) {
+      fs.writeFileSync(home.configFile, JSON.stringify({
+        port: p, host: "127.0.0.1", tls: false,
+        projects: [{ path: projectDir, slug: "folders", addedAt: Date.now(), visibility: "public" }],
+      }), { mode: 0o600 });
+      daemon = spawn(process.execPath, [path.join(__dirname, "..", "lib", "daemon.js")], { env: home.env, stdio: ["ignore", "pipe", "pipe"] });
+      var log = daemonReady.captureLog(daemon);
+      await daemonReady.waitForDaemonListening(daemon, log.getLog, 20000);
+      await daemonReady.waitForServer(p, 10000);
+      return p;
+    }, function () { return daemon; }, 5);
+    var body = JSON.stringify({ setupCode: "FOLDERS1", username: "folderadmin", pin: "123456" });
+    var setup = await daemonReady.boundedRequest("setup", 10000, {
+      hostname: "127.0.0.1", port: port, path: "/auth/setup", method: "POST",
+      headers: { "Content-Type": "application/json" }, body: body,
+    });
+    assert.equal(setup.status, 200, setup.body);
+    // The user file is written after the answer.
+    await new Promise(function (resolve) { setTimeout(resolve, 200); });
+    ws = new WebSocket("ws://127.0.0.1:" + port + "/p/folders/ws", { headers: { Cookie: setup.headers["set-cookie"][0].split(";")[0] } });
+    await new Promise(function (resolve, reject) { ws.once("open", resolve); ws.once("error", reject); });
+    var answers = 0;
+    ws.on("message", function (data) {
+      if (JSON.parse(String(data)).type === "set_folder_icon_result") answers++;
+    });
+    names.forEach(function (name) { ws.send(JSON.stringify({ type: "set_folder_icon", folderName: name, icon: "x" })); });
+    var deadline = Date.now() + 10000;
+    var saved = {};
+    while (Date.now() < deadline) {
+      saved = JSON.parse(fs.readFileSync(home.configFile, "utf8")).folderMeta || {};
+      if (answers === names.length && Object.keys(saved).length === names.length) break;
+      await new Promise(function (resolve) { setTimeout(resolve, 100); });
+    }
+    return saved;
+  } finally {
+    if (ws) ws.terminate();
+    if (daemon) await daemonReady.killAndWait(daemon);
+    fs.rmSync(home.home, { recursive: true, force: true });
+  }
+}
 
 LISTS.forEach(function (row) {
   test(row.name, async function () {
