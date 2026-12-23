@@ -131,6 +131,11 @@ function popoverOpen(s) { return !s.popover.classList.contains("hidden"); }
 
 var VIEWS = ["month", "week"];
 
+// The server's answer to a form request.
+function answerTo(request, result) {
+  return Object.assign({ request: request.type, formId: request.formId }, result);
+}
+
 var ACTIONS = [
   { name: "Edit opens the edit modal for the record",
     run: function (s) {
@@ -152,9 +157,9 @@ var ACTIONS = [
       assert.equal(form.classList.contains("hidden"), false, "open while the answer is to come");
       fire(submit);
       assert.equal(s.sent.length, 1, "not sent twice meanwhile");
-      s.config.handleScheduleFormAsked();
+      s.config.handleScheduleFormAsked(s.sent[0]);
       assert.equal(form.classList.contains("hidden"), false, "open through a question");
-      s.config.handleScheduleFormResult({ request: "loop_registry_update", ok: true });
+      s.config.handleScheduleFormResult(answerTo(s.sent[0], { ok: true }));
       assert.equal(form.classList.contains("hidden"), true, "closed once taken");
       return [s.sent[0]];
     } },
@@ -166,7 +171,7 @@ var ACTIONS = [
       ["sched-create-date", "sched-create-date-picker"].forEach(function (id) { s.byId[id].value = "2999-01-01"; });
       s.byId["sched-create-task"].value = "loop_a";
       fire(submit);
-      s.config.handleScheduleFormResult({ request: "loop_registry_update", ok: false, text: "Record not found" });
+      s.config.handleScheduleFormResult(answerTo(s.sent[0], { ok: false, text: "Record not found" }));
       assert.equal(s.byId["sched-create-error"].textContent, "Record not found");
       assert.equal(form.classList.contains("hidden"), false);
       fire(submit);
@@ -185,13 +190,40 @@ var ACTIONS = [
       ["sched-create-date", "sched-create-date-picker"].forEach(function (id) { s.byId[id].value = "2999-01-01"; });
       s.byId["sched-create-task"].value = "loop_a";
       fire(submit);
-      s.config.handleScheduleFormAsked();
-      s.config.handleScheduleFormResent({ type: "loop_registry_update" });
+      s.config.handleScheduleFormAsked(s.sent[0]);
+      s.config.handleScheduleFormResent(s.sent[0]);
       fire(submit);
       assert.equal(s.sent.length, 1, "not sent again after a yes");
-      s.config.handleScheduleFormAsked();
+      s.config.handleScheduleFormAsked(s.sent[0]);
       fire(submit);
       assert.equal(s.sent.length, 2, "sent again after a cancel");
+      return s.sent.slice();
+    } },
+  { name: "a form closed and opened again takes neither the answer nor the question of the one before",
+    run: function (s) {
+      var form = s.byId["schedule-create-popover"];
+      var submit = s.byId["sched-create-submit"];
+      function open() {
+        fire(eventFor(s, "s1"));
+        fire(popoverButton(s, "edit"));
+        ["sched-create-date", "sched-create-date-picker"].forEach(function (id) { s.byId[id].value = "2999-01-01"; });
+        s.byId["sched-create-task"].value = "loop_a";
+        fire(submit);
+      }
+      fire(popoverButton(s, "edit"));
+      ["sched-create-date", "sched-create-date-picker"].forEach(function (id) { s.byId[id].value = "2999-01-01"; });
+      s.byId["sched-create-task"].value = "loop_a";
+      fire(submit);
+      s.config.closeCreateModal();
+      open();
+      assert.notEqual(s.sent[0].formId, s.sent[1].formId, "each request has its own id");
+      s.config.handleScheduleFormAsked(s.sent[0]);
+      s.config.handleScheduleFormResult(answerTo(s.sent[0], { ok: true }));
+      assert.equal(form.classList.contains("hidden"), false, "the open form stays");
+      fire(submit);
+      assert.equal(s.sent.length, 2, "and is not sent twice");
+      s.config.handleScheduleFormResult(answerTo(s.sent[1], { ok: true }));
+      assert.equal(form.classList.contains("hidden"), true, "its own answer closes it");
       return s.sent.slice();
     } },
   { name: "Pause sends loop_registry_toggle",

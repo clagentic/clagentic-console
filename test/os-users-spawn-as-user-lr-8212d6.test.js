@@ -2010,9 +2010,9 @@ LOOP_PERSON_ROWS.push({ id: "a saved run without its text is not resumed and say
     tickWithSetpriv(h);
     var running = h.engine.loopState.loopId;
     var records = h.engine.loopRegistry.getAll().length;
-    personSocket(h, PLAIN)(wizard);
+    personSocket(h, PLAIN)(Object.assign({ formId: 7 }, wizard));
     var answer = h.sent.filter(function (m) { return m.type === "loop_form_result"; })[0];
-    assert.equal(answer.ok, false);
+    assert.deepEqual([answer.ok, answer.formId], [false, 7], "the answer carries the form's id");
     assert.match(answer.text, /A loop is already running in this project: rec\./);
     assert.equal(h.engine.loopState.loopId, running);
     assert.equal(h.engine.loopRegistry.getAll().length, records);

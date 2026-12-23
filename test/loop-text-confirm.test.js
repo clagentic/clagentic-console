@@ -103,6 +103,7 @@ var WIZARD_ROWS = [
   { name: "a refusal keeps the form open, with its text and the reason", result: { ok: false, text: "A loop is already running in this project: rec." }, open: true, says: "A loop is already running in this project: rec." },
   { name: "a lost connection keeps the form open and it can be sent again", lost: true, open: true, says: "The connection was lost before the console answered. Check your loops, then send it again." },
   { name: "a taken loop closes the form", result: { ok: true }, open: false, says: "" },
+  { name: "the answer to an earlier form leaves the open one, which is not sent twice", stale: true, result: { ok: true }, open: true, says: "" },
 ];
 
 test("the new-loop form waits for its answer", async function (t) {
@@ -128,7 +129,11 @@ test("the new-loop form waits for its answer", async function (t) {
     click(next); click(next); click(next); click(next);
     assert.equal(sent.length, 1, row.name + ": sent once while the answer is to come");
     if (row.lost) store.set({ connected: false });
-    else mod.handleWizardResult(row.result);
+    else mod.handleWizardResult(Object.assign({ formId: row.stale ? sent[0].formId - 1 : sent[0].formId }, row.result));
+    if (row.stale) {
+      click(next);
+      assert.equal(sent.length, 1, row.name);
+    }
     assert.equal(global.document.body.contains(element("ralph-wizard")) && !element("ralph-wizard").classList.contains("hidden"), row.open, row.name);
     assert.equal(element("ralph-task").value, "typed task", row.name);
     assert.equal(element("ralph-wizard-error").textContent, row.says, row.name);
