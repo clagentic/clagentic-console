@@ -2397,6 +2397,15 @@ LOOP_PERSON_ROWS.push(
     assert.equal(h.broadcast.filter(contents).length, on ? 0 : 3);
   } });
 
+  [true, false].forEach(function (fails) {
+    LOOP_PERSON_ROWS.push({ id: "a start with settings that " + (fails ? "cannot be saved leaves" : "are saved stores") + " the tool approval choice" + mode, drive: function () {
+      var h = loopCase(U_GROUPED, on, fails ? function (dir) { fs.mkdirSync(path.join(dir, "LOOP.json")); } : null);
+      var send = answering(h, GROUPED);
+      send({ type: "loop_start", maxIterations: 1, settings: { model: "m" }, approveToolsAutomatically: false });
+      assert.equal(h.record().approveToolsAutomatically === false, !fails);
+      assert.equal(h.made.length, fails ? 0 : 1);
+    } });
+  });
 });
 
 LOOP_PERSON_ROWS.forEach(function (row) {
