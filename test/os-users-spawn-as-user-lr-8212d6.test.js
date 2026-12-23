@@ -1000,8 +1000,8 @@ test("AC5 a fork by an agent that keeps its own threads is asked for as the sess
 });
 
 // A repository with one changed file, whose own config names a diff program
-// that leaves a mark when it runs.
-function repositoryWithDiffProgram() {
+// that leaves a mark when it runs, unless `program` is false.
+function repositoryWithDiffProgram(o) {
   var repo = fs.mkdtempSync(path.join(SANDBOX, "marked-"));
   var git = function () { real.execFileSync("git", Array.prototype.slice.call(arguments), { cwd: repo, stdio: "pipe", env: { PATH: REAL_PATH, HOME: repo, GIT_CONFIG_NOSYSTEM: "1" } }); };
   var marker = repo + ".ran";
@@ -1011,20 +1011,25 @@ function repositoryWithDiffProgram() {
   fs.writeFileSync(path.join(repo, "file.txt"), "before\n");
   git("add", "file.txt");
   git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "first");
-  git("config", "diff.external", program);
+  if (!o || o.program !== false) git("config", "diff.external", program);
   fs.writeFileSync(path.join(repo, "file.txt"), "after\n");
   return { repo: repo, marker: marker };
 }
 
 var CHANGE_SHOWN = /^-before\n\+after$/m;
 
-// One row per way a preview's diff is asked for. A row that expects no diff is
-// refused, so no git is started for it.
+// One row per way a preview's diff is asked for in os-users mode. A row that
+// expects no diff is refused, so no git is started for it.
 var DIFF_CASES = [
-  { id: "for a session with an owner", osUsers: true, owned: true, diff: CHANGE_SHOWN },
-  { id: "for a session with no owner, without os-users mode", osUsers: false, owned: false, diff: CHANGE_SHOWN },
-  { id: "for a session with no owner, in os-users mode", osUsers: true, owned: false, diff: /nothing was started/, refused: true },
+  { id: "for a session with an owner", owned: true, diff: CHANGE_SHOWN },
+  { id: "for a session with no owner", owned: false, diff: /nothing was started/, refused: true },
 ];
+
+async function previewOf(repo, osUsers, ownerId) {
+  var b = rewindBridge({ osUsers: osUsers, cwd: repo, files: ["file.txt"] });
+  var out = await b.bridge.rewindPreview({ localId: 23, vendor: "claude", history: [], cliSessionId: "cli-23", ownerId: ownerId }, "uuid-1");
+  return out.diffs["file.txt"];
+}
 
 DIFF_CASES.forEach(function (row) {
   test("AC2 AC5 the rewind preview's diff runs no program the repository names: " + row.id, async function () {
@@ -1033,15 +1038,31 @@ DIFF_CASES.forEach(function (row) {
     var made = repositoryWithDiffProgram();
     W = newWorld({ accounts: [acct], users: { [user.id]: user }, realGit: true });
     try {
-      var b = rewindBridge({ osUsers: row.osUsers, cwd: made.repo, files: ["file.txt"] });
-      var out = await b.bridge.rewindPreview({ localId: 23, vendor: "claude", history: [], cliSessionId: "cli-23", ownerId: row.owned ? user.id : null }, "uuid-1");
+      var diff = await previewOf(made.repo, true, row.owned ? user.id : null);
       assert.equal(fs.existsSync(made.marker), false, "the program the repository names did not run");
-      assert.match(out.diffs["file.txt"], row.diff);
+      assert.match(diff, row.diff);
       if (row.refused) assert.deepEqual(allGitCalls(), [], "no git was started");
     } finally {
       W = null;
     }
   });
+});
+
+test("AC6 os-users off: the rewind preview's diff follows the user's own git configuration", async function () {
+  var made = repositoryWithDiffProgram({ program: false });
+  var home = fs.mkdtempSync(path.join(SANDBOX, "own-home-"));
+  fs.writeFileSync(path.join(home, ".gitconfig"), "[diff]\n\tnoprefix = true\n");
+  var savedHome = process.env.HOME;
+  process.env.HOME = home;
+  W = newWorld({ realGit: true });
+  try {
+    var diff = await previewOf(made.repo, false, null);
+    assert.match(diff, /^diff --git file\.txt file\.txt$/m);
+    assert.match(diff, CHANGE_SHOWN);
+  } finally {
+    W = null;
+    process.env.HOME = savedHome;
+  }
 });
 
 test("AC6 os-users off: lite enroll and unenroll are started with the console's identity and environment", async function () {
