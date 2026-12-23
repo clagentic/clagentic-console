@@ -99,6 +99,9 @@ Wires all modules, sets up session manager and SDK bridge, dispatches messages.
 | `daemon-env-settings.js` | Where the shared and per-project environment texts are stored (`sharedEnv`, a project's `envrc`) and the callbacks the Settings pages use; removes a project's text when its owner changes |
 | `idle-adapter-reaper.js` | The daemon's timer that has each project context end the agent runtimes (Codex app-servers) its adapters keep while nothing uses them |
 | `ws-schema.js` | WebSocket message type registry (328 message types, informational) |
+| `schedule-color.js` | What a schedule's colour is: a hex colour or none |
+| `request-host.js` | The host a request names in its `Host` header |
+| `html-text.js` | Escaping for the HTML the server makes: text, attribute values and script literals |
 | `server-hub-sessions.js` | `computeAllProjectSessions` — pure cross-project session gather + per-user access filter for the Home Hub recent-sessions list, extracted from `lib/server.js`'s `getAllProjectSessions` for direct unit testability |
 
 
@@ -211,6 +214,7 @@ Bootstraps UI, initializes store, wires remaining Tier 3 modules. All business l
 | `subagent-view.js` | The subagent list and the read-only transcript of one subagent (`list_subagents`, `get_subagent_messages`); the Task tool card's Transcript link opens it |
 | `instructions-panel.js` | Project Settings > Instructions: the file list the server sends (`instructions_list`), a viewer and editor per file (`instructions_read`), the diff before save and the base-hash save (`instructions_write`); registers its own three result handlers |
 | `instructions-diff.js` | DOM-free line diff and context collapsing for the Instructions panel's save review |
+| `schedule-color.js` | The page's copy of `lib/schedule-color.js` |
 | `scheduler.js` | Scheduler coordinator: init, open/close, calendar views (month/week), detail view, crafting mode, sidebar task list, cron utilities |
 | `scheduler-config.js` | Schedule create/edit modal, delete dialog, cron builder, recurrence/interval UI, calendar date picker, preview events |
 | `scheduler-history.js` | Run history rendering, schedule event message handlers (registry updates, run started/finished, loop scheduled) |
