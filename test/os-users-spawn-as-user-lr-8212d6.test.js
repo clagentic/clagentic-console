@@ -1016,19 +1016,32 @@ function repositoryWithDiffProgram() {
   return { repo: repo, marker: marker };
 }
 
-test("AC2 AC5 the rewind preview's diff does not run a diff program the repository names, and shows the change", async function () {
-  var acct = sandboxAccount("acct-reader");
-  var user = userOf(acct);
-  var made = repositoryWithDiffProgram();
-  W = newWorld({ accounts: [acct], users: { [user.id]: user }, realGit: true });
-  try {
-    var b = rewindBridge({ osUsers: true, cwd: made.repo, files: ["file.txt"] });
-    var out = await b.bridge.rewindPreview({ localId: 23, vendor: "claude", history: [], cliSessionId: "cli-23", ownerId: user.id }, "uuid-1");
-    assert.equal(fs.existsSync(made.marker), false, "the program the repository names did not run");
-    assert.match(out.diffs["file.txt"], /^-before\n\+after$/m);
-  } finally {
-    W = null;
-  }
+var CHANGE_SHOWN = /^-before\n\+after$/m;
+
+// One row per way a preview's diff is asked for. A row that expects no diff is
+// refused, so no git is started for it.
+var DIFF_CASES = [
+  { id: "for a session with an owner", osUsers: true, owned: true, diff: CHANGE_SHOWN },
+  { id: "for a session with no owner, without os-users mode", osUsers: false, owned: false, diff: CHANGE_SHOWN },
+  { id: "for a session with no owner, in os-users mode", osUsers: true, owned: false, diff: /nothing was started/, refused: true },
+];
+
+DIFF_CASES.forEach(function (row) {
+  test("AC2 AC5 the rewind preview's diff runs no program the repository names: " + row.id, async function () {
+    var acct = sandboxAccount("acct-reader");
+    var user = userOf(acct);
+    var made = repositoryWithDiffProgram();
+    W = newWorld({ accounts: [acct], users: { [user.id]: user }, realGit: true });
+    try {
+      var b = rewindBridge({ osUsers: row.osUsers, cwd: made.repo, files: ["file.txt"] });
+      var out = await b.bridge.rewindPreview({ localId: 23, vendor: "claude", history: [], cliSessionId: "cli-23", ownerId: row.owned ? user.id : null }, "uuid-1");
+      assert.equal(fs.existsSync(made.marker), false, "the program the repository names did not run");
+      assert.match(out.diffs["file.txt"], row.diff);
+      if (row.refused) assert.deepEqual(allGitCalls(), [], "no git was started");
+    } finally {
+      W = null;
+    }
+  });
 });
 
 test("AC6 os-users off: lite enroll and unenroll are started with the console's identity and environment", async function () {
