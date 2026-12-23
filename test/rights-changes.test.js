@@ -117,8 +117,27 @@ test.before(async function () {
   server.relay.forEachProject(function (ctx, slug) { ctxs[slug] = ctx; });
 });
 
+// Printed only if the process is still here a few seconds after the last test:
+// what is keeping it, and which child processes are alive. Unref'd, so the note
+// itself keeps nothing.
+function reportLingering() {
+  var children;
+  try {
+    children = fs.readdirSync("/proc/self/task").flatMap(function (tid) {
+      return fs.readFileSync("/proc/self/task/" + tid + "/children", "utf8").split(" ").filter(Boolean);
+    }).map(function (pid) {
+      return pid + " " + fs.readFileSync("/proc/" + pid + "/cmdline", "utf8").split("\0").join(" ").trim();
+    });
+  } catch (e) {
+    children = "not readable: " + e.message;
+  }
+  process.stderr.write("still running after the last test: " +
+    JSON.stringify({ resources: process.getActiveResourcesInfo(), children: children }) + "\n");
+}
+
 test.after(async function () {
   if (server) await server.stop();
+  setTimeout(reportLingering, 3000).unref();
 });
 
 async function open(slug, key, opts) {
