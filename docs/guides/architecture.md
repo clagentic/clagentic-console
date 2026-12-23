@@ -961,7 +961,7 @@ Slugs are auto-generated from the directory name. Duplicates get `-2`, `-3`, etc
 
 User-defined MCP servers from `~/.clagentic/mcp.json` are loaded on top.
 
-For Codex sessions, built-in MCPs are exposed through a stdio bridge (`yoke/mcp-bridge-server.js`), which proxies tool list / call back to the daemon over HTTP at `/api/mcp-bridge`.
+For Codex sessions, built-in MCPs are exposed through a stdio bridge (`yoke/mcp-bridge-server.js`), which proxies tool list / call back to the daemon over HTTP at `/p/{slug}/api/mcp-bridge`. Each conversation is given its own bridge server, with a credential that stands for its session, so the list and the calls are those of that session.
 
 For deeper MCP details, see [MCP-IMPLEMENTATION.md](./MCP-IMPLEMENTATION.md).
 

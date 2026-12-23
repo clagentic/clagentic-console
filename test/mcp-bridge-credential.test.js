@@ -41,19 +41,36 @@ var harness = require("./access-harness");
 
 // --- helper ---
 
-test("a credential verifies for its own project only", function () {
-  var a = cred.credentialFor("alpha");
+test("a credential stands for its own session in its own project only", function () {
+  var session = { localId: 1 };
+  var a = cred.credentialFor("alpha", session);
   assert.match(a, /^[0-9a-f]{64}$/);
-  assert.equal(cred.verifyCredential("alpha", a), true);
-  assert.equal(cred.verifyCredential("beta", a), false);
-  assert.notEqual(a, cred.credentialFor("beta"));
+  assert.equal(cred.credentialFor("alpha", session), a, "a session keeps its credential");
+  assert.equal(cred.sessionFor("alpha", a), session);
+  assert.equal(cred.sessionFor("beta", a), null);
+  assert.notEqual(a, cred.credentialFor("alpha", { localId: 2 }));
+  cred.forget(session);
+  assert.equal(cred.sessionFor("alpha", a), null);
 });
 
-test("verification refuses without throwing on any wrong input", function () {
-  var inputs = [undefined, null, "", "x", "x".repeat(10000), 42, {}, ["a"], cred.credentialFor("alpha") + "0"];
+test("a credential reserved for a session to come is refused until it is bound", function () {
+  var reserved = cred.reserve("alpha");
+  assert.equal(cred.sessionFor("alpha", reserved.token), null);
+  var session = { localId: 3 };
+  reserved.bind(session);
+  assert.equal(cred.sessionFor("alpha", reserved.token), session);
+  assert.equal(cred.credentialFor("alpha", session), reserved.token);
+  cred.forget(session);
+});
+
+test("a wrong value is refused without throwing", function () {
+  var session = { localId: 4 };
+  var good = cred.credentialFor("alpha", session);
+  var inputs = [undefined, null, "", "x", "x".repeat(10000), 42, {}, ["a"], good + "0"];
   inputs.forEach(function (v) {
-    assert.doesNotThrow(function () { assert.equal(cred.verifyCredential("alpha", v), false); });
+    assert.doesNotThrow(function () { assert.equal(cred.sessionFor("alpha", v), null); });
   });
+  cred.forget(session);
 });
 
 // --- server request path ---
@@ -90,19 +107,32 @@ test("a wrong credential is not admitted", async function () {
   assert.equal(res.status, 401);
 });
 
-test("the credential for the project is admitted to the bridge handler", async function () {
-  var res = await H.request("POST", "/p/alpha/api/mcp-bridge", null, ACTION, { [cred.HEADER_NAME]: cred.credentialFor("alpha") });
+// The credential of a new session of one of the harness's projects.
+function credentialOfSession(slug) {
+  var ctx = null;
+  H.relay.forEachProject(function (c, s) { if (s === slug) ctx = c; });
+  var session = ctx.sm.createSession({ ownerId: H.people.admin.id, activate: false });
+  return cred.credentialFor(slug, session);
+}
+
+test("the credential of a session is admitted to the bridge handler", async function () {
+  var res = await H.request("POST", "/p/alpha/api/mcp-bridge", null, ACTION, { [cred.HEADER_NAME]: credentialOfSession("alpha") });
   assert.equal(res.status, 400, "reached the handler, which rejects the unknown action");
 });
 
 test("the credential for another project is refused", async function () {
-  var res = await H.request("POST", "/p/beta/api/mcp-bridge", null, ACTION, { [cred.HEADER_NAME]: cred.credentialFor("alpha") });
+  var res = await H.request("POST", "/p/beta/api/mcp-bridge", null, ACTION, { [cred.HEADER_NAME]: credentialOfSession("alpha") });
+  assert.equal(res.status, 401);
+});
+
+test("a login without a credential names no session and is refused", async function () {
+  var res = await H.request("POST", "/p/alpha/api/mcp-bridge", "admin", { action: "list_tools" });
   assert.equal(res.status, 401);
 });
 
 // --- Codex adapter hand-over ---
 
-test("the codex adapter hands the credential to the bridge child through the environment, not the config", async function () {
+test("the codex adapter puts no credential in the app-server's config or environment", async function () {
   var dir = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-cred-"));
   var adapter;
   try {
@@ -110,13 +140,9 @@ test("the codex adapter hands the credential to the bridge child through the env
     adapter = codexModule.createCodexAdapter({ cwd: dir, slug: "alpha" });
     await adapter.init({ runtimeEnv: null });
     var server = servers[servers.length - 1];
-    var token = cred.credentialFor("alpha");
-    var bridge = server.opts.config.mcp_servers["clay-tools"];
-    assert.equal(server.opts.secretEnv[cred.ENV_NAME], token);
     assert.equal(server.opts.env, undefined);
-    assert.deepEqual(bridge.env_vars, [cred.ENV_NAME]);
-    assert.equal(JSON.stringify(server.opts.config).includes(token), false, "the config becomes --config argv and is logged");
-    assert.equal(JSON.stringify(bridge.args).includes(token), false);
+    assert.equal(server.opts.secretEnv, undefined);
+    assert.equal(((server.opts.config || {}).mcp_servers || {})["clay-tools"], undefined);
   } finally {
     if (adapter) await adapter.shutdown();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -136,71 +162,13 @@ test("a server auth token never reaches the app-server argv or the bridge env", 
     assert.equal(argv.includes(secret), false);
     assert.equal(argv.includes("CLAY_AUTH_TOKEN"), false);
     assert.equal(JSON.stringify(server.opts).includes(secret), false);
-    assert.equal(server.opts.config.mcp_servers["clay-tools"].env, undefined);
   } finally {
     if (adapter) await adapter.shutdown();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("with no slug the adapter configures no clay-tools bridge and no secretEnv", async function () {
-  var dir = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-cred-"));
-  var adapter;
-  try {
-    var codexModule = require("../lib/yoke/adapters/codex");
-    adapter = codexModule.createCodexAdapter({ cwd: dir });
-    await adapter.init({ runtimeEnv: null });
-    var server = servers[servers.length - 1];
-    var mcp = (server.opts.config && server.opts.config.mcp_servers) || {};
-    assert.equal(mcp["clay-tools"], undefined);
-    assert.equal(server.opts.secretEnv, undefined);
-  } finally {
-    if (adapter) await adapter.shutdown();
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("the real app-server start keeps the credential and server token out of argv and the log", async function () {
-  var secret = "server-auth-token-value-0123456789";
-  var dir = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-cred-"));
-  var adapter;
-  var spawned = null;
-  var logged = [];
-  var realLog = console.log;
-  try {
-    var codexModule = require("../lib/yoke/adapters/codex");
-    adapter = codexModule.createCodexAdapter({ cwd: dir, slug: "alpha" });
-    await adapter.init({ runtimeEnv: null, clayAuthToken: secret });
-    var opts = Object.assign({}, servers[servers.length - 1].opts, {
-      commandDeps: {
-        spawn: function (file, args, options) {
-          spawned = { file: file, args: args, env: options.env };
-          var proc = new EventEmitter();
-          proc.stdout = new PassThrough();
-          proc.stderr = new PassThrough();
-          return proc;
-        },
-      },
-    });
-    var real = new RealCodexAppServer("/usr/local/bin/codex", opts);
-    console.log = function () { logged.push(Array.prototype.join.call(arguments, " ")); };
-    try { await real.start(); } finally { console.log = realLog; }
-    var token = cred.credentialFor("alpha");
-    var argv = spawned.args.join(" ");
-    var text = argv + "\n" + logged.join("\n");
-    assert.equal(text.includes(secret), false);
-    assert.equal(text.includes(token), false);
-    assert.equal(text.includes("CLAY_AUTH_TOKEN"), false);
-    assert.equal(spawned.env[cred.ENV_NAME], token, "the credential reaches the child through its environment");
-    real.proc.stdout.end();
-  } finally {
-    console.log = realLog;
-    if (adapter) await adapter.shutdown();
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("the bridge admitted on its credential alone, with no cookie", async function () {
-  var res = await H.request("POST", "/p/alpha/api/mcp-bridge", null, { action: "list_tools" }, { [cred.HEADER_NAME]: cred.credentialFor("alpha") });
+test("the bridge is admitted on its credential alone, with no cookie", async function () {
+  var res = await H.request("POST", "/p/alpha/api/mcp-bridge", null, { action: "list_tools" }, { [cred.HEADER_NAME]: credentialOfSession("alpha") });
   assert.equal(res.status, 200);
 });

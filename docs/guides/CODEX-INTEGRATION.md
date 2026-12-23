@@ -104,13 +104,11 @@ Which keys exist depends on the Codex version that is running; `codex-protocol.j
 
 The console never sets project trust (`projects."<path>".trust_level`). An untrusted project supplies no project `AGENTS.md` on Codex 0.150.0 and later; the user trusts a project through Codex itself, as with the Codex CLI.
 
-### 3. Global MCP bridge endpoint
+### 3. One bridge server per conversation
 
-The bridge server (`mcp-bridge-server.js`) is spawned by Codex at app-server init time. It captures the project slug at spawn and keeps it forever. Codex adapter is a **singleton** across sessions, so if the user switches projects, the bridge still uses the old slug.
+The app-server's own config does not name the bridge server. `codex.js` `withToolBridge` adds it to the `config` of `thread/start`, `thread/resume` and `thread/fork`, under the dotted key `mcp_servers.clay-tools`, with the session's bridge credential in its `env`. Codex starts one process of a tool server per conversation, so each conversation reaches `/p/{slug}/api/mcp-bridge` as its own session.
 
-**Solution**: bridge calls the global endpoint `/api/mcp-bridge` (not `/p/{slug}/api/mcp-bridge`). The global endpoint picks any project context with a bridge handler. This works because a single Clagentic: Console server usually has one active project doing Codex work at a time.
-
-Do not revert to project-scoped URLs unless you also redesign the Codex adapter lifecycle.
+A resume of a conversation that is still loaded ignores the config, so a session keeps one credential for as long as the daemon runs. A fork given no config has no tools of the console, so a fork and a rewind name the credential too: a rewind that of the same session, a fork one reserved for the new session and bound to it when the fork is back.
 
 ### 4. Bridge tool list: always re-fetch
 
