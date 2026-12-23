@@ -401,6 +401,11 @@ test("a dropped reply is worded by its cause: a turn that did not take it, or th
   var id3 = chat(env)[2].messageId;
   answer(env, id3, "dropped", { text: "query closed", cause: "closed" });
   assert.ok(sysText().some(function (t) { return /session ended before this message was delivered/.test(t); }));
+
+  type(env, "turn stopped");
+  var id4 = chat(env)[3].messageId;
+  answer(env, id4, "dropped", { text: "turn stopped", cause: "stopped" });
+  assert.ok(sysText().some(function (t) { return /turn was stopped before this message was delivered/.test(t); }));
 });
 
 var TRACKED_ID = "5e1f5e1f-0000-4000-8000-000000000001";
