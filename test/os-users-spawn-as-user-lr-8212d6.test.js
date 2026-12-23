@@ -108,6 +108,9 @@ function fakeExecFileSync(cmd, args, options) {
   if (answered !== undefined) return answered;
   if (cmd === CODEX_STAND_IN) return "codex-cli 0.162.1\n";
   record(cmd, args, options);
+  // The process of an account that handles a loop's files is really run, as
+  // whoever runs the suite: what it was to run as is read from the record.
+  if (isFilesCall({ args: args || [] })) return runFilesCall(args, options);
   var failure = W.failOn ? W.failOn(args || []) : null;
   if (failure) throw failure;
   if (W.onRun) W.onRun(args || [], options || {});
@@ -115,6 +118,22 @@ function fakeExecFileSync(cmd, args, options) {
   if ((args || []).indexOf("config") !== -1) return "";
   var asAccount = cmd === process.execPath || isSetpriv(cmd) || (options && options.uid !== undefined);
   return asAccount ? W.output : "";
+}
+
+// loop-files.js is loaded only after the recorder is in place.
+function isFilesCall(call) {
+  var script = require("../lib/loop-files").SCRIPT;
+  return !!script && call.args.indexOf(script) !== -1;
+}
+
+// `W.files`, when a row sets it, changes how that process behaves.
+function runFilesCall(args, options) {
+  var opts = Object.assign({}, options);
+  delete opts.uid;
+  delete opts.gid;
+  var script = args[args.length - 1];
+  if (W.files) return W.files(script, opts);
+  return real.execFileSync(process.execPath, ["-e", script], opts);
 }
 
 function fakeChild() {
@@ -1109,7 +1128,7 @@ function fakeRelay() {
 // `restarted`: a second engine on the saved state, which the harness leaves as loaded.
 function loopHarness(repo, osUsersOn, restarted) {
   var noop = function () {};
-  var h = { sent: [], started: [], sessions: new Map(), next: 1, made: [] };
+  var h = { sent: [], broadcast: [], direct: [], started: [], sessions: new Map(), next: 1, made: [] };
   var ctx = {
     cwd: repo, slug: "loop-git", osUsers: osUsersOn,
     sm: {
@@ -1126,7 +1145,8 @@ function loopHarness(repo, osUsersOn, restarted) {
       recordHistoryEntry: function (sess, obj) { sess.history.push(obj); },
     },
     sdk: { startQuery: function (session, text) { h.started.push({ session: session, text: text }); } },
-    send: function (msg) { h.sent.push(msg); }, sendTo: function (ws, msg) { h.sent.push(msg); }, sendToSession: noop,
+    send: function (msg) { h.sent.push(msg); h.broadcast.push(msg); },
+    sendTo: function (ws, msg) { h.sent.push(msg); h.direct.push({ ws: ws, msg: msg }); }, sendToSession: noop,
     pushModule: null, notificationsModule: null,
     getHubSchedules: function () { return []; }, getAllProjectSessions: function () { return []; },
     getStatus: noop, getLinuxUserForSession: function () { return null; }, onProcessingChanged: noop, hydrateImageRefs: noop,
@@ -1430,9 +1450,13 @@ function personSocket(h, acct) {
 function loopWorld(fn) {
   W = newWorld({ accounts: [GROUPED, PLAIN], output: "abc123\n", users: {} });
   [GROUPED, PLAIN].forEach(function (a) { W.users["u-" + a.name] = userOf(a); });
+  // The stand-in setpriv is found first, for the accounts with groups.
+  var path0 = process.env.PATH;
+  process.env.PATH = BIN_WITH + path.delimiter + path0;
+  function restore() { W = null; process.env.PATH = path0; }
   var out;
-  try { out = fn(); } catch (e) { W = null; throw e; }
-  return Promise.resolve(out).finally(function () { W = null; });
+  try { out = fn(); } catch (e) { restore(); throw e; }
+  return Promise.resolve(out).finally(restore);
 }
 
 function asked(h, from) {
@@ -2026,6 +2050,7 @@ LOOP_PERSON_ROWS.push({ id: "without os-users mode nothing is asked and nothing 
   h.engine.loopRegistry.getAll().forEach(function (r) { assert.ok(!("textPrint" in r)); });
   var saved = await savedWhen(h.repo, function (s) { return s.active === true; });
   ["promptText", "judgeText", "approveTools"].forEach(function (k) { assert.ok(!(k in saved), k); });
+  assert.deepEqual(filesCalls(), [], "no process handles the files");
   put("PROMPT.md", "changed again")(path.dirname(loopPath(h, "x")));
   var next = loopHarness(h.repo, false, true);
   withoutWatchdogs(function () { next.engine.resumeLoop(); });
@@ -2178,6 +2203,200 @@ LOOP_PERSON_ROWS.push({ id: "a start after a preview asks", drive: function () {
       if (release) release.kill("SIGKILL");
     }
   } });
+});
+
+// --- A loop's files and accounts ---------------------------------------------
+
+function filesCalls() { return W.calls.filter(isFilesCall); }
+
+// What the console itself does in the project while `fn` runs.
+var OWN_CALLS = ["readFileSync", "openSync", "writeFileSync", "mkdirSync", "renameSync", "rmSync", "rmdirSync", "unlinkSync", "readdirSync", "accessSync", "watch"];
+
+function consoleTouches(repo, fn) {
+  var touched = [];
+  var originals = {};
+  OWN_CALLS.forEach(function (name) {
+    originals[name] = fs[name];
+    fs[name] = function (target) {
+      if (String(target).indexOf(path.join(repo, ".claude")) === 0) touched.push(name + " " + target);
+      return originals[name].apply(fs, arguments);
+    };
+  });
+  try { fn(); } finally { OWN_CALLS.forEach(function (name) { fs[name] = originals[name]; }); }
+  return touched;
+}
+
+function assertAs(calls, acct) {
+  assert.ok(calls.length > 0, "a process handled the files");
+  calls.forEach(function (call) { assert.deepEqual(problems(call, acct), []); });
+}
+
+[
+  { id: "they make a loop", msg: { type: "ralph_wizard_complete", data: { name: "n", task: "t", mode: "own", promptText: "p", judgeText: "j" } } },
+  { id: "they look at it", msg: { type: "loop_registry_files", id: "loop_rec" } },
+  { id: "they preview it", msg: { type: "ralph_preview_files" } },
+  { id: "they save it", msg: { type: "loop_registry_save_files", id: "loop_rec", prompt: "saved" } },
+  { id: "they start it", msg: { type: "loop_start", maxIterations: 1, settings: { model: "m" } } },
+  { id: "they run it again", msg: { type: "loop_registry_rerun", id: "loop_rec" } },
+  { id: "they schedule it", msg: { type: "schedule_create", data: { name: "s", taskId: "loop_rec", cron: "0 0 1 1 *" } } },
+  { id: "they cancel it", msg: { type: "ralph_wizard_cancel" } },
+].forEach(function (row) {
+  LOOP_PERSON_ROWS.push({ id: "a person's files are handled by a process of their account when " + row.id, drive: function () {
+    var h = loopCase(U_GROUPED);
+    var from = filesCalls().length;
+    var send = personSocket(h, GROUPED);
+    var touched = consoleTouches(h.repo, function () { send(row.msg); });
+    assert.deepEqual(touched, [], "the console itself does nothing in the project");
+    assertAs(filesCalls().slice(from), GROUPED);
+  } });
+});
+
+LOOP_PERSON_ROWS.push(
+  { id: "the loop engine has no file call of its own on a loop's folder", drive: function () {
+    var source = fs.readFileSync(path.join(__dirname, "..", "lib", "project-loop.js"), "utf8");
+    var other = source.split("\n").filter(function (line) {
+      return /\bfs\.\w+\(/.test(line) && !/_loopStatePath|"\.claude", "(PROMPT|JUDGE)\.md"/.test(line);
+    });
+    assert.deepEqual(other, []);
+  } },
+  { id: "a due schedule whose person has no user record reads nothing and says why", drive: function () {
+    var h = loopCase("u-nobody");
+    var from = filesCalls().length;
+    var touched = consoleTouches(h.repo, function () { tickWithSetpriv(h); });
+    assert.deepEqual(touched, []);
+    assert.equal(filesCalls().length, from);
+    assert.match(h.engine.getSchedules()[0].notRunning, /its person no longer has a user record/);
+  } },
+  { id: "the look at a start of the console reads a loop as its person, and takes up no folder without a record", drive: function () {
+    var h = loopCase(U_GROUPED, true, put("LOOP.json", "{}"));
+    // Written again, so that nothing read before this start still stands.
+    put("LOOP.json", "{}")(path.dirname(loopPath(h, "x")));
+    var from = filesCalls().length;
+    var next;
+    var touched = consoleTouches(h.repo, function () { withSetpriv(function () { next = loopHarness(h.repo, true, true); }); });
+    assert.deepEqual(touched, []);
+    assertAs(filesCalls().slice(from), GROUPED);
+    assert.deepEqual([next.engine.loopState.loopId, next.engine.loopState.phase], ["loop_rec", "approval"]);
+    h.engine.loopRegistry.remove("loop_rec");
+    fs.rmSync(stateFile(h.repo), { force: true });
+    var later = loopHarness(h.repo, true, true);
+    assert.equal(later.engine.loopState.loopId, null);
+  } },
+  { id: "the look at a start reads nothing for a person without a usable account, and the list says why", drive: function () {
+    var h = loopCase(U_GROUPED, true, put("LOOP.json", "{}"));
+    fs.rmSync(stateFile(h.repo), { force: true });
+    delete W.users[U_GROUPED];
+    var from = filesCalls().length;
+    var next = loopHarness(h.repo, true, true);
+    assert.equal(filesCalls().length, from);
+    assert.equal(next.engine.loopState.phase, "idle");
+    assert.match(next.engine.getSchedules()[0].notRunning, /its person no longer has a user record/);
+  } },
+  { id: "a loop being prepared is waited for by reading as its person, without a watch of the folder", drive: async function () {
+    var h = loopCase(null);
+    var send = personSocket(h, GROUPED);
+    var from = filesCalls().length;
+    var watched = consoleTouches(h.repo, function () { send({ type: "ralph_wizard_complete", data: { name: "n", task: "t" } }); });
+    try {
+      assert.deepEqual(watched, []);
+      var folder = path.join(h.repo, ".claude", "loops", h.engine.loopState.loopId);
+      put("PROMPT.md", "p")(folder);
+      put("JUDGE.md", "j")(folder);
+      await until(function () { return h.engine.loopState.phase === "approval"; }, "the files to be seen");
+      assertAs(filesCalls().slice(from), GROUPED);
+      delete W.users[U_GROUPED];
+      var before = filesCalls().length;
+      await until(function () { return sentTypes(h).indexOf("loop_error") !== -1; }, "the reason");
+      await new Promise(function (resolve) { setTimeout(resolve, 1200); });
+      assert.equal(filesCalls().length, before);
+      assert.equal(sentTypes(h).filter(function (t) { return t === "loop_error"; }).length, 1, "said once");
+    } finally {
+      h.engine.stopClaudeDirWatch();
+    }
+  } },
+  { id: "bytes that differ under the same stat values are read and noticed", drive: function () {
+    var h = loopCase(U_GROUPED);
+    var file = loopPath(h, "PROMPT.md");
+    var stat = fs.statSync;
+    var frozen = stat(file);
+    assert.equal(h.engine.getSchedules()[0].notRunning, undefined);
+    fs.writeFileSync(file, "Do the task!");
+    fs.statSync = function (target) { return target === file ? frozen : stat.apply(fs, arguments); };
+    try {
+      tickWithSetpriv(h);
+      assert.equal(h.made.length, 0, "a due schedule");
+      assert.match(h.record().lastRunResult, FILES_CHANGED);
+      assert.match(h.engine.getSchedules()[0].notRunning, FILES_CHANGED, "the list after that read");
+      personSocket(h, GROUPED)({ type: "loop_registry_save_files", id: "loop_rec", judge: "j" });
+      personSocket(h, GROUPED)({ type: "loop_start", maxIterations: 1 });
+      assert.equal(asked(h).length, 2, "a save and a start");
+    } finally {
+      fs.statSync = stat;
+    }
+  } },
+  { id: "a list reads again only what has changed, with one process for a person", drive: function () {
+    var h = loopCase(U_GROUPED);
+    h.engine.loopRegistry.register({ id: "loop_two", name: "two", cron: "0 0 1 1 *", source: "task", personId: U_GROUPED });
+    var from = filesCalls().length;
+    h.engine.getSchedules();
+    assert.equal(filesCalls().length, from + 1, "one process for the folder not read yet");
+    h.engine.getSchedules();
+    assert.equal(h.engine.countSchedules(), 2);
+    assert.equal(filesCalls().length, from + 1, "none while nothing changed");
+    put("PROMPT.md", "a longer prompt than before")(path.dirname(loopPath(h, "x")));
+    assert.match(h.engine.getSchedules()[0].notRunning, FILES_CHANGED);
+    assert.equal(filesCalls().length, from + 2);
+  } }
+);
+
+// A process for a loop's files that does not do its work. Each is a real child
+// under the options the console gave it, with a shorter limit of time.
+[
+  { id: "does not end", run: function (script, opts) { return real.execFileSync(process.execPath, ["-e", "setTimeout(function () {}, 30000)"], Object.assign({}, opts, { timeout: 200 })); }, says: /did not end in time/ },
+  { id: "reports an error", run: function (script, opts) { return real.execFileSync(process.execPath, ["-e", "console.error('no such luck'); process.exit(1)"], opts); }, says: /no such luck/ },
+  { id: "answers with too much", run: function (script, opts) { return real.execFileSync(process.execPath, ["-e", "process.stdout.write('x'.repeat(" + (opts.maxBuffer + 1) + "))"], opts); }, says: /answered with too much/ },
+  { id: "meets a file that is too large", prepare: put("PROMPT.md", "x".repeat(1024 * 1024 + 1)), says: /PROMPT\.md is too large/ },
+].forEach(function (row) {
+  LOOP_PERSON_ROWS.push({ id: "when the process for a loop's files " + row.id + ", the page and the run are told why", drive: function () {
+    var h = loopCase(U_GROUPED);
+    if (row.prepare) row.prepare(path.dirname(loopPath(h, "x")));
+    if (row.run) W.files = row.run;
+    var from = filesCalls().length;
+    personSocket(h, GROUPED)({ type: "loop_registry_files", id: "loop_rec" });
+    var told = h.sent.filter(function (m) { return m.type === "loop_registry_error"; });
+    assert.match(told[0].text, row.says);
+    tickWithSetpriv(h);
+    assert.equal(h.made.length, 0);
+    assert.match(h.record().lastRunResult, row.says);
+    filesCalls().slice(from).forEach(function (call) {
+      assert.equal(call.options.timeout, 10000);
+      assert.equal(call.options.killSignal, "SIGKILL");
+      assert.ok(call.options.maxBuffer > 0);
+    });
+    W.files = null;
+    if (row.prepare) put("PROMPT.md", "Do the task.")(path.dirname(loopPath(h, "x")));
+    var next = loopHarness(h.repo, true);
+    tickWithSetpriv(next);
+    ran(next, GROUPED);
+  } });
+});
+
+[true, false].forEach(function (on) {
+  var mode = on ? "" : ", without os-users mode";
+  LOOP_PERSON_ROWS.push({ id: "the contents of a loop's files go " + (on ? "to the connection that asked only" : "to every connection") + mode, drive: function () {
+    var h = loopCase(U_GROUPED, on);
+    var ws = { readyState: 1, _clagenticUser: userOf(GROUPED) };
+    withSetpriv(function () {
+      h.engine.handleLoopMessage(ws, { type: "loop_registry_files", id: "loop_rec" });
+      h.engine.handleLoopMessage(ws, { type: "loop_registry_save_files", id: "loop_rec", prompt: "saved" });
+    });
+    function contents(m) { return /^loop_registry_(files_content|save_files_result)$/.test(m.type); }
+    var direct = h.direct.filter(function (d) { return contents(d.msg); });
+    assert.equal(direct.length, on ? 3 : 0);
+    direct.forEach(function (d) { assert.equal(d.ws, ws); });
+    assert.equal(h.broadcast.filter(contents).length, on ? 0 : 3);
+  } });
+
 });
 
 LOOP_PERSON_ROWS.forEach(function (row) {
