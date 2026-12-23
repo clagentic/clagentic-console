@@ -146,7 +146,7 @@ When `ws._clagenticLocal` is false, MCP processes run on the user's machine via 
 |-----------|------|---------|
 | S -> W | `mcp_tool_call` | Tool call for Extension to relay |
 | S -> W | `mcp_servers_state` | Full server state (for UI rendering) |
-| W -> S | `browser_tab_list` | Tab list and extension id of this connection's browser |
+| W -> S | `browser_tab_list` | Tab list and extension id of this connection's browser; the id is kept when it has the form of a Chrome extension id (32 letters a to p) |
 | W -> S | `mcp_servers_available` | Server list from Extension |
 | W -> S | `mcp_tool_result` | Tool result from Extension relay |
 | W -> S | `mcp_tool_error` | Tool error from Extension relay |

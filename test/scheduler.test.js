@@ -1,6 +1,15 @@
 var test = require("node:test");
 var assert = require("node:assert");
-var { parseCronField, parseCron, nextRunTime } = require("../lib/scheduler");
+var fs = require("node:fs");
+var os = require("node:os");
+var path = require("node:path");
+// The registry rows write records: they go to a throwaway data directory.
+var HOME = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-scheduler-"));
+process.env.CLAGENTIC_CONSOLE_HOME = HOME;
+var { parseCronField, parseCron, nextRunTime, createLoopRegistry } = require("../lib/scheduler");
+var values = require("./helpers/outside-values");
+
+test.after(function () { fs.rmSync(HOME, { recursive: true, force: true }); });
 
 // --- parseCronField: step validation ---
 
@@ -103,4 +112,42 @@ test("nextRunTime: returns a future timestamp for a valid expression", function 
 test("nextRunTime: returns null for a malformed expression (wrong field count)", function () {
   var result = nextRunTime("* * * *", Date.now());
   assert.strictEqual(result, null);
+});
+
+// --- The colour of a record ---
+
+var COLOR_ROWS = Object.keys(values.NOT_COLORS).map(function (name) {
+  return [name, values.NOT_COLORS[name], null];
+}).concat([["a hex colour", "#8be9fd", "#8be9fd"]]);
+
+var COLOR_WAYS = {
+  register: function (registry, color) {
+    return registry.register({ name: "r", color: color });
+  },
+  update: function (registry, color) {
+    var rec = registry.register({ name: "r", color: "#fff" });
+    return registry.update(rec.id, { color: color });
+  },
+  updateRecord: function (registry, color) {
+    var rec = registry.register({ name: "r", color: "#fff" });
+    return registry.updateRecord(rec.id, { color: color });
+  },
+  load: function (registry, color, cwd) {
+    var loops = path.join(require("../lib/config").CONFIG_DIR, "loops");
+    fs.mkdirSync(loops, { recursive: true });
+    var file = path.join(loops, require("../lib/utils").encodeCwd(cwd) + ".jsonl");
+    fs.writeFileSync(file, JSON.stringify({ id: "loop_1", name: "r", color: color }) + "\n");
+    registry.load();
+    return registry.getById("loop_1");
+  },
+};
+
+Object.keys(COLOR_WAYS).forEach(function (way, index) {
+  test("loop registry " + way + ": a record holds a hex colour or none", function () {
+    COLOR_ROWS.forEach(function (row, n) {
+      var cwd = "/colour/" + index + "/" + n;
+      var registry = createLoopRegistry({ cwd: cwd });
+      assert.strictEqual(COLOR_WAYS[way](registry, row[1], cwd).color, row[2], row[0]);
+    });
+  });
 });

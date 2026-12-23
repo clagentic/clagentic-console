@@ -335,7 +335,7 @@ test("scheduler.js: esc() applied end-to-end renders a malicious cron fallback a
 // attribute sinks (vector 2)
 // ============================================================
 
-test("scheduler.js: interval-badge and week-view background use safeColor() instead of raw ev.color (lr-cc85 vector 2)", async () => {
+test("scheduler.js: interval-badge and week-view background take their colour from scheduleColor()", async () => {
   var fs = (await import("node:fs")).default;
   var path = (await import("node:path")).default;
   var src = fs.readFileSync(path.resolve("lib/public/modules/scheduler.js"), "utf8");
@@ -348,11 +348,7 @@ test("scheduler.js: interval-badge and week-view background use safeColor() inst
     !src.includes('var evColor = ev.color || ""'),
     "week-view background must not interpolate raw ev.color into style"
   );
-  assert.ok(src.includes("safeColor(ev.color)"), "color sinks route through safeColor()");
-  assert.ok(
-    src.includes("SAFE_HEX_COLOR_RE = /^#[0-9a-f]{3,8}$/i"),
-    "a strict hex-color allowlist regex guards the color sinks"
-  );
+  assert.equal(src.split("scheduleColor(ev.color)").length, 3, "both places take the colour from the shared function");
 });
 
 test("scheduler.js: safeColor() rejects an attribute-breakout payload and accepts a valid hex color", () => {
@@ -368,7 +364,7 @@ test("scheduler.js: safeColor() rejects an attribute-breakout payload and accept
   assert.equal(safeColor(""), null);
 });
 
-test("sidebar-sessions.js: countdown item validates u.color against a strict hex regex before building the style attribute (lr-cc85 vector 2)", async () => {
+test("sidebar-sessions.js: countdown item takes its colour from scheduleColor()", async () => {
   var fs = (await import("node:fs")).default;
   var path = (await import("node:path")).default;
   var src = fs.readFileSync(path.resolve("lib/public/modules/sidebar-sessions.js"), "utf8");
@@ -382,8 +378,8 @@ test("sidebar-sessions.js: countdown item validates u.color against a strict hex
     "countdown routes u.color through a validated variable before use"
   );
   assert.ok(
-    src.includes("/^#[0-9a-f]{3,8}$/i.test(u.color)"),
-    "countdown validates u.color with a strict hex-color regex"
+    src.includes("var safeCountdownColor = scheduleColor(u.color);"),
+    "countdown takes the colour from the shared function"
   );
 });
 

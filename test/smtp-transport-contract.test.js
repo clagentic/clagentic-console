@@ -18,6 +18,8 @@ var assert = require("node:assert/strict");
 var fs = require("fs");
 var os = require("os");
 var path = require("path");
+var { JSDOM } = require("jsdom");
+var values = require("./helpers/outside-values");
 
 var SMTP_CFG = {
   host: "smtp.example.test",
@@ -145,6 +147,27 @@ test("sendOtpEmail and sendInviteEmail send through the cached configured transp
   var invite = stub.calls.sendMail[1];
   assert.equal(invite.to, "new@example.test");
   assert.match(invite.html, /https:\/\/console\.example\.test\/invite\/abc/);
+});
+
+test("an invite mail writes the inviter's name and the link as text", async function () {
+  var stub = makeStub();
+  var smtp = loadSmtpWithStub(stub);
+  smtp.saveSmtpConfig(SMTP_CFG);
+  var rows = [
+    { name: "a plain name", inviter: "Sam Example" },
+    { name: "a name with an ampersand and quotes", inviter: "Sam & " + values.QUOTE + "Alex" + values.QUOTE + "'s" },
+    { name: "a name that reads as an entity", inviter: "Sam &lt;3" },
+    { name: "a name that reads as markup", inviter: values.IMAGE },
+  ];
+  var url = "https://console.example.test/invite/a" + values.QUOTE + "&b";
+  for (var row of rows) {
+    await smtp.sendInviteEmail("new@example.test", url, row.inviter);
+    var mail = new JSDOM(stub.calls.sendMail[stub.calls.sendMail.length - 1].html).window.document;
+    assert.ok(mail.body.textContent.indexOf(row.inviter + " has invited you") !== -1, row.name);
+    assert.equal(mail.querySelectorAll("img").length, 0, row.name);
+    assert.equal(mail.querySelectorAll("a").length, 1, row.name);
+    assert.equal(mail.querySelector("a").getAttribute("href"), url, row.name);
+  }
 });
 
 test("saveSmtpConfig(null) resets the cached transporter and unconfigures SMTP", async function () {

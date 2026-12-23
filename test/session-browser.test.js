@@ -10,6 +10,7 @@ var assert = require("node:assert/strict");
 var fs = require("fs");
 var path = require("path");
 var harness = require("./access-harness");
+var values = require("./helpers/outside-values");
 var { createProjectBrowser } = require("../lib/project-browser");
 var {
   standIns, toolLibrary, codexServers, contextOf, browser, openSession, until, claudeTurn,
@@ -163,13 +164,14 @@ test("what a connection reports changes nothing for another person", async funct
   var session = openSession(H, "pub", "alice", "claude");
   var bob = await browser(H, "pub", "bob", "bob");
   var states = alice.inbox.filter(function (m) { return m.type === "mcp_servers_state"; });
-  bob.send({ type: "browser_tab_list", extensionId: "ext-bob", tabs: [{ id: 9, url: "https://bob.example.test/", title: "bob" }] });
+  var bobsId = "abcdefghijklmnopabcdefghijklmnop";
+  bob.send({ type: "browser_tab_list", extensionId: bobsId, tabs: [{ id: 9, url: "https://bob.example.test/", title: "bob" }] });
   bob.send({ type: "mcp_servers_available", hostConnected: true, servers: [{ name: "bobs-own", tools: [{ name: "echo", inputSchema: { type: "object", properties: {} } }] }] });
   await harness.settle(200);
   var later = alice.inbox.filter(function (m) { return m.type === "mcp_servers_state"; }).slice(states.length);
   later.forEach(function (m) {
     assert.equal(m.servers.filter(function (s) { return s.name === "bobs-own"; }).length, 0);
-    assert.notEqual(m.extensionId, "ext-bob");
+    assert.notEqual(m.extensionId, bobsId);
   });
   var query = await claudeTurn(H, "pub", session);
   assert.equal((await callTool(query, "clay-browser", "browser_read_page", { tabId: 7 })).direct, "page of alice");
@@ -179,6 +181,34 @@ test("what a connection reports changes nothing for another person", async funct
   assert.deepEqual(bob.commands, []);
   alice.ws.close();
   bob.ws.close();
+  await harness.settle(100);
+});
+
+test("an extension id is kept when it has the form Chrome gives, and the tabs are kept either way", async function () {
+  var carol = await browser(H, "pub", "carol", "carol");
+  var query = await claudeTurn(H, "pub", openSession(H, "pub", "carol", "claude"));
+  var good = "ponmlkjihgfedcbaponmlkjihgfedcba";
+  var rows = [
+    { name: "too short", sent: "abcdefgh", kept: null },
+    { name: "a letter past p", sent: "q".repeat(32), kept: null },
+    { name: "more behind it", sent: good + values.QUOTE + values.IMAGE, kept: null },
+    { name: "not a string", sent: [good], kept: null },
+    { name: "the form Chrome gives", sent: good, kept: good },
+    { name: "another form after a good one", sent: "abcdefgh", kept: good },
+  ];
+  var n = 0;
+  for (var row of rows) {
+    var seen = carol.inbox.filter(function (m) { return m.type === "mcp_servers_state"; }).length;
+    var title = "tab " + (n++);
+    carol.send({ type: "browser_tab_list", extensionId: row.sent, tabs: [{ id: 7, url: "https://carol.example.test/", title: title }] });
+    carol.send({ type: "mcp_servers_available", hostConnected: true, servers: [] });
+    await harness.settle(120);
+    var states = carol.inbox.filter(function (m) { return m.type === "mcp_servers_state"; }).slice(seen);
+    assert.ok(states.length, row.name);
+    states.forEach(function (m) { assert.equal(m.extensionId, row.kept, row.name); });
+    assert.match((await callTool(query, "clay-browser", "browser_list_tabs", {})).direct, new RegExp(title), row.name);
+  }
+  carol.ws.close();
   await harness.settle(100);
 });
 
