@@ -43,7 +43,6 @@ function secondAccount() {
 fs.chmodSync(SANDBOX, 0o755);
 
 var SECOND = secondAccount();
-var ROOT = IS_ROOT ? osUsers.resolveOsUserInfoByUid(0) : null;
 var SELF = SECOND || { uid: process.getuid(), gid: process.getgid(), user: "self", home: os.homedir(), shell: "/bin/sh", groups: [] };
 
 function give(dir) {
@@ -108,7 +107,7 @@ var KINDS = [
   { kind: "read", target: "closed", link: "PROMPT.md", to: "PROMPT.md",
     run: function (w, as) { return loopFiles.read(w.dir, as); },
     twin: function (w, got) { assert.equal(got.value.prompt, "own"); },
-    inFolder: function (w, got) { assert.equal(got.value.prompt, null); assert.deepEqual(got.value.unreadable, ["PROMPT.md"]); },
+    inFolder: function (w, got) { assert.equal(got.value.prompt, null); assert.deepEqual(got.value.links, ["PROMPT.md"]); },
     above: function (w, got) { assert.equal(got.value.prompt, null); assert.equal(got.value.unreadable.length, 3); } },
   { kind: "write", target: "open", link: "PROMPT.md", to: "PROMPT.md",
     run: function (w, as) {
@@ -130,7 +129,10 @@ var KINDS = [
   { kind: "wait for", target: "closed", link: "PROMPT.md", to: "PROMPT.md",
     run: function (w, as) { return loopFiles.states([{ dir: w.dir, account: as }])[0]; },
     twin: function (w, got) { assert.deepEqual(got.value.present, [true, true, false]); },
-    inFolder: function (w, got, control) { assert.notEqual(got.value.fingerprint, control.fingerprint); },
+    inFolder: function (w, got, control) {
+      assert.notEqual(got.value.fingerprint, control.fingerprint);
+      assert.deepEqual(got.value.links, ["PROMPT.md"]);
+    },
     above: function (w, got) { assert.deepEqual(got.value.present, [false, false, false]); } },
   { kind: "remove", target: "open", link: "sub", to: "",
     run: function (w, as) { return loopFiles.remove(w.dir, as); },
@@ -159,7 +161,8 @@ KINDS.forEach(function (row) {
       // The control: an account that may goes through the same link.
       var linked = place === "inFolder" && row.to === "" ? path.join(w.dir, row.link) : w.dir;
       var through = textOf(linked);
-      var control = loopFiles.read(linked, ROOT);
+      // Without an account the console reads, and follows.
+      var control = loopFiles.read(linked, null);
       assert.equal(control.prompt, through);
       assert.notEqual(through, "own");
 
@@ -169,6 +172,22 @@ KINDS.forEach(function (row) {
       assert.deepEqual(fs.readdirSync(kept).sort(), ["JUDGE.md", "PROMPT.md"]);
     });
   });
+});
+
+test("a save over a link puts a file of its own there, with the mode of a new file", function () {
+  var w = world();
+  var file = path.join(w.dir, "PROMPT.md");
+  var kept = path.join(w.base, "kept.md");
+  fs.writeFileSync(kept, "kept", { mode: 0o600 });
+  fs.rmSync(file);
+  fs.symlinkSync(kept, file);
+  var before = loopFiles.read(w.dir, SELF);
+  assert.deepEqual(before.links, ["PROMPT.md"]);
+  loopFiles.writeChanged(w.dir, before, loopFiles.withChange(before, { prompt: "saved" }), SELF);
+  assert.deepEqual([fs.lstatSync(file).isFile(), textOf(w.dir), fs.readFileSync(kept, "utf8")], [true, "saved", "kept"]);
+  var fresh = path.join(w.base, "fresh");
+  fs.writeFileSync(fresh, "");
+  assert.equal(fs.statSync(file).mode & 0o777, fs.statSync(fresh).mode & 0o777);
 });
 
 test("a save keeps the mode of the file it writes", function () {

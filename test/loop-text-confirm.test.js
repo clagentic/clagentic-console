@@ -58,6 +58,7 @@ var SHOWN_ROWS = [
   { name: "a long run of blank lines is one line that says how many", prompt: "a" + BLANK + "b", shows: "a\n(5 blank lines)\nb", found: [0, 5] },
   { name: "a character outside the basic plane", prompt: "a\u{E0041}b", shows: "a<U+E0041>b", found: [1, 0] },
   { name: "a file that cannot be read is called that", prompt: null, unreadable: ["PROMPT.md"], shows: "(cannot be read)", found: null },
+  { name: "a link is called that", prompt: null, links: ["PROMPT.md"], shows: "(a link: put a copy of the file in its place)", found: null },
 ];
 
 test("the question shows what has no visible form", async function (t) {
@@ -67,7 +68,7 @@ test("the question shows what has no visible form", async function (t) {
   var mod = await import(dom.moduleUrl("loop-text-confirm.js"));
   SHOWN_ROWS.forEach(function (row) {
     sent.length = 0;
-    mod.showLoopTextConfirm(Object.assign({}, QUESTION, { prompt: row.prompt, unreadable: row.unreadable }));
+    mod.showLoopTextConfirm(Object.assign({}, QUESTION, { prompt: row.prompt, unreadable: row.unreadable, links: row.links }));
     assert.equal(global.document.body.querySelectorAll("pre")[0].textContent, row.shows, row.name);
     var line = global.document.body.querySelectorAll(".loop-text-found")[0];
     assert.equal(line ? line.textContent : null, row.found && "Characters without a visible form, shown as markers: " + row.found[0] +

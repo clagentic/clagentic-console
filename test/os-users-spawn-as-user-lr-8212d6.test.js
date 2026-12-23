@@ -1738,6 +1738,11 @@ LOOP_PERSON_ROWS.push(
 
 // --- The text a person took on --------------------------------------------------
 
+function linkTo(file, target) {
+  fs.rmSync(file);
+  fs.symlinkSync(target, file);
+}
+
 function put(name, text) { return function (dir) { fs.writeFileSync(path.join(dir, name), text); }; }
 function drop(name) { return function (dir) { fs.rmSync(path.join(dir, name)); }; }
 
@@ -1793,6 +1798,7 @@ LOOP_PERSON_ROWS.push(
       put("PROMPT.md", "later prompt")(path.dirname(loopPath(h, "x")));
       put("JUDGE.md", "later judge")(path.dirname(loopPath(h, "x")));
       put("LOOP.json", JSON.stringify({ settings: { model: "later" } }))(path.dirname(loopPath(h, "x")));
+      linkTo(loopPath(h, "PROMPT.md"), loopPath(h, "JUDGE.md"));
     };
     h.engine.loopRegistry.updateRecord("loop_rec", { maxIterations: 2 });
     tickWithSetpriv(h);
@@ -2366,6 +2372,52 @@ LOOP_PERSON_ROWS.push(
     assert.equal(filesCalls().length, from + 2);
   } }
 );
+
+// A link in the place of one of the three files.
+["PROMPT.md", "JUDGE.md", "LOOP.json"].forEach(function (name) {
+  var says = new RegExp(name.replace(".", "\\.") + " is a link\\. A loop runs the files in its own folder: put a copy in the link's place\\.");
+  function linked(dir) {
+    var file = path.join(dir, name);
+    var aside = path.join(dir, "aside-" + name);
+    if (!fs.existsSync(file)) fs.writeFileSync(file, "{}");
+    fs.renameSync(file, aside);
+    fs.symlinkSync(aside, file);
+  }
+  [["a loop taken on", true], ["a loop of an earlier version", false]].forEach(function (which) {
+    LOOP_PERSON_ROWS.push({ id: "with a link for " + name + ", " + which[0] + " does not run, and every place says why", drive: function () {
+      var h = loopCase(U_GROUPED, true, name === "LOOP.json" ? put(name, "{}") : null);
+      if (!which[1]) delete h.record().textPrint;
+      var dir = path.dirname(loopPath(h, "x"));
+      linked(dir);
+      assert.match(h.engine.getSchedules()[0].notRunning, says, "the list");
+      tickWithSetpriv(h);
+      assert.equal(h.made.length, 0);
+      assert.match(h.record().lastRunResult, says, "the run");
+      var send = personSocket(h, GROUPED);
+      send({ type: "loop_registry_files", id: "loop_rec" });
+      assert.deepEqual(h.sent.filter(function (m) { return m.type === "loop_registry_files_content"; })[0].links, [name], "the detail view");
+      answering(h, GROUPED)({ type: "loop_start", maxIterations: 1, approveToolsAutomatically: false });
+      assert.deepEqual(asked(h)[0].links, [name], "the question");
+      assert.match(h.sent.filter(function (m) { return m.type === "loop_registry_error"; })[0].text, says, "a start");
+      assert.equal(h.made.length, 0);
+      assert.notEqual(h.record().approveToolsAutomatically, false);
+      fs.rmSync(path.join(dir, name));
+      fs.copyFileSync(path.join(dir, "aside-" + name), path.join(dir, name));
+      answering(h, GROUPED)({ type: "loop_start", maxIterations: 1 });
+      assert.equal(h.made.length, 1, "a copy in its place");
+    } });
+  });
+
+  LOOP_PERSON_ROWS.push({ id: "with a link for " + name + " and without os-users mode, the link is followed", drive: function () {
+    var h = loopCase(U_GROUPED, false, name === "LOOP.json" ? put(name, "{}") : null);
+    linked(path.dirname(loopPath(h, "x")));
+    personSocket(h, GROUPED)({ type: "loop_registry_files", id: "loop_rec" });
+    var shown = h.sent.filter(function (m) { return m.type === "loop_registry_files_content"; })[0];
+    assert.deepEqual([shown.prompt, shown.links], ["Do the task.", []]);
+    withoutWatchdogs(function () { personSocket(h, GROUPED)({ type: "loop_start", maxIterations: 1 }); });
+    assert.equal(h.started[0].text, "Do the task.");
+  } });
+});
 
 // A process for a loop's files that does not do its work. Each is a real child
 // under the options the console gave it, with a shorter limit of time.
