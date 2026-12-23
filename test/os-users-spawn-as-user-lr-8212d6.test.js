@@ -377,6 +377,7 @@ function httpRound(ctx, method, url, user, body) {
   req.url = url;
   req.headers = {};
   req._clagenticUser = user;
+  req._clagenticAdmit = function () { return { user: user }; };
   req.end(body === undefined ? undefined : JSON.stringify(body));
   var res = { status: null, body: "" };
   var done = new Promise(function (resolve) {

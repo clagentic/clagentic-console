@@ -22,6 +22,7 @@ var assert = require("node:assert/strict");
 var { EventEmitter } = require("events");
 
 var { readCappedBody, DEFAULT_BODY_CAP_BYTES } = require("../lib/utils");
+var { OPEN } = require("../lib/request-body");
 
 function makeReq() {
   var req = new EventEmitter();
@@ -32,7 +33,7 @@ function makeReq() {
 
 test("lr-f940: readCappedBody resolves with the full body when under the cap", function () {
   var req = makeReq();
-  var promise = readCappedBody(req, 1000);
+  var promise = readCappedBody(req, OPEN, 1000);
   req.emit("data", Buffer.from('{"a":1}'));
   req.emit("end");
   return promise.then(function (body) {
@@ -44,7 +45,7 @@ test("lr-f940: readCappedBody resolves with the full body when under the cap", f
 test("lr-f940: readCappedBody rejects and destroys the connection once the cap is exceeded", function () {
   var req = makeReq();
   var cap = 16; // small cap for a fast, deterministic test
-  var promise = readCappedBody(req, cap);
+  var promise = readCappedBody(req, OPEN, cap);
   var caught = null;
   var settled = promise.catch(function (err) { caught = err; });
 
@@ -65,7 +66,7 @@ test("lr-f940: readCappedBody rejects and destroys the connection once the cap i
 
 test("lr-f940: readCappedBody falls back to the exported default cap when no maxBytes is passed", function () {
   var req = makeReq();
-  var promise = readCappedBody(req);
+  var promise = readCappedBody(req, OPEN);
   // Body well under the 1 MB default — must resolve normally.
   req.emit("data", Buffer.from("small login payload"));
   req.emit("end");
@@ -86,7 +87,7 @@ test("lr-f940: exported DEFAULT_BODY_CAP_BYTES is a sane small-JSON-payload limi
 
 test("lr-f940: readCappedBody rejects on a request 'error' event without hanging", function () {
   var req = makeReq();
-  var promise = readCappedBody(req, 1000);
+  var promise = readCappedBody(req, OPEN, 1000);
   var caught = null;
   var settled = promise.catch(function (err) { caught = err; });
   req.emit("error", new Error("socket reset"));

@@ -134,13 +134,14 @@ async function start(spec) {
   /**
    * Opens a WebSocket into a project as a user. Resolves { ok: true, ws, inbox,
    * waitFor } or { ok: false, status } when the upgrade is refused.
-   * opts.headers adds or overrides request headers (Origin, Host, ...).
+   * opts.headers adds or overrides request headers (Origin, Host, ...);
+   * opts.protocols offers WebSocket subprotocols.
    */
   function connect(slug, userKey, opts) {
     opts = opts || {};
     return new Promise(function (resolve) {
       var headers = Object.assign({}, userKey ? { Cookie: cookies[userKey] } : {}, opts.headers || {});
-      var ws = new WebSocket("ws://127.0.0.1:" + port + "/p/" + slug + "/ws", { headers: headers });
+      var ws = new WebSocket("ws://127.0.0.1:" + port + "/p/" + slug + "/ws", opts.protocols || [], { headers: headers });
       var inbox = [];
       var waiters = [];
       ws.on("message", function (raw) {
