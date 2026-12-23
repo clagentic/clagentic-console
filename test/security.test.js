@@ -1240,18 +1240,12 @@ test("push addSubscription: only removes replaceEndpoint when caller owns it", f
 
 // ============================================================
 // 17. DM path traversal prevention (lr-6849)
-//     Calls the real isValidDmKey logic and dmFilePath from production modules.
-//     Removing the validation or the dmFilePath guard will break these tests.
+//     Calls the real key check and dmFilePath in lib/dm.js.
+//     Removing either one will break these tests.
 // ============================================================
 
-// Re-export the DM_KEY_RE pattern by testing via the same regex the module uses.
-// We do not expose isValidDmKey publicly; test its behavior by calling the real
-// dm.js and server-dm.js modules through a thin integration harness below, and
-// additionally validate the regex contract directly.
-
-var DM_KEY_RE_TEST = /^[A-Za-z0-9_-]+:[A-Za-z0-9_-]+$/;
-
 test("dm key pattern: accepts valid userId:otherId keys", function () {
+  var dm = require("../lib/dm");
   var valid = [
     "alice:bob",
     "user-1:user-2",
@@ -1261,11 +1255,12 @@ test("dm key pattern: accepts valid userId:otherId keys", function () {
     "a1B2_c-d:x9Y8_z-w",
   ];
   for (var i = 0; i < valid.length; i++) {
-    assert.ok(DM_KEY_RE_TEST.test(valid[i]), valid[i] + " should be accepted");
+    assert.ok(dm.isDmKey(valid[i]), valid[i] + " should be accepted");
   }
 });
 
 test("dm key pattern: rejects traversal and malformed keys", function () {
+  var dm = require("../lib/dm");
   var invalid = [
     "alice:../../../../etc/passwd",
     "alice:../dm/other",
@@ -1278,16 +1273,19 @@ test("dm key pattern: rejects traversal and malformed keys", function () {
     "alice bob:carol",
     "alice\x00bob:carol",
     "alice:bob/carol",
+    "alice:" + "b".repeat(65),
   ];
   for (var i = 0; i < invalid.length; i++) {
-    assert.ok(!DM_KEY_RE_TEST.test(invalid[i]), invalid[i] + " should be rejected");
+    assert.ok(!dm.isDmKey(invalid[i]), invalid[i] + " should be rejected");
+    assert.throws(function () { dm.dmFilePath(invalid[i]); }, /not a conversation key/, invalid[i]);
   }
+  // openDm makes its key from two ids and reads through the same check.
+  assert.throws(function () { dm.openDm("alice", "bob:extra"); }, /not a conversation key/);
 });
 
 test("dm.js dmFilePath: throws on path traversal key that bypasses caller validation", function () {
-  // Directly test the defense-in-depth guard in dmFilePath.
-  // We bypass the strict server-side validation by calling dmFilePath directly
-  // with a key that contains traversal segments after colon-to-underscore replace.
+  // Call dmFilePath directly with a key that contains traversal segments after
+  // the colon-to-underscore replace.
   // The guard must throw before any file I/O occurs.
   var dm = require("../lib/dm");
 
@@ -1299,7 +1297,7 @@ test("dm.js dmFilePath: throws on path traversal key that bypasses caller valida
   var slashTraversal = "alice:b/../../etc/x";
   assert.throws(function () {
     dm.dmFilePath(slashTraversal);
-  }, /path traversal detected/, "dmFilePath must throw on traversal key with slash");
+  }, /not a conversation key/, "dmFilePath must throw on traversal key with slash");
 });
 
 test("dm.js dmFilePath: accepts a normal key without throwing", function () {
