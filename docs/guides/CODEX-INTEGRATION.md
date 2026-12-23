@@ -149,7 +149,7 @@ A stopped turn that was asked for stays shown as running until it has ended:
 2. The stream ends when Codex answers the interrupt, the turn completes or fails, `turn/start` fails or the process exits.
 3. On a refusal, or no answer within five seconds, the adapter takes the app-server out of use for new conversations. When no turn that nobody stopped is under way on it (a `!` command counts), it ends the process, which ends the turn. Otherwise the session says once that the turn may still be running, and another Stop asks again.
 4. A conversation stays with the process that has it loaded for as long as that process lives, because Codex refuses to resume it on another one. Its turns go on there, which postpones the end; when the process ends, its query ends with it and its next message resumes the thread on a new process. A resume that arrives while the process is being ended waits for its exit. The same holds for a process retired because the Codex binary changed. A query under another environment or account does not run on it.
-5. A message sent while the turn is stopping, or while the process is being ended, waits in `session.pendingMessages` and is sent afterwards. Ending the session drops it.
+5. A message sent while the turn is stopping, or while the process is being ended, waits in `session.pendingMessages` and is sent afterwards. Ending or deleting the session drops it.
 
 With no turn asked for, and at the shutdown of the adapter, the stream ends at once. A turn nobody stopped whose process exits ends with a line that says so.
 
