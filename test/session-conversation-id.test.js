@@ -114,7 +114,10 @@ test.before(async function () {
       { key: "two", username: "two", role: "admin", linuxUser: TWO.name },
       { key: "own", username: "own", role: "admin", linuxUser: OWN.name },
     ],
-    projects: [{ slug: "p", visibility: "public", ownerKey: "one" }],
+    projects: [
+      { slug: "p", visibility: "public", ownerKey: "one" },
+      { slug: "dotted", folder: "web.site two_b", visibility: "public", ownerKey: "one" },
+    ],
     beforeServer: function () {
       browsers.standIns();
       standInClaude();
@@ -129,7 +132,7 @@ test.before(async function () {
     },
   });
   project = server.dirs.p;
-  [path.dirname(path.dirname(project)), path.dirname(project), project].forEach(function (dir) { fs.chmodSync(dir, 0o755); });
+  [path.dirname(path.dirname(project)), path.dirname(project), project, server.dirs.dotted].forEach(function (dir) { fs.chmodSync(dir, 0o755); });
   sm = browsers.contextOf(server, "p").sm;
   OWN.home = process.env.HOME;
 });
@@ -140,22 +143,25 @@ test.after(async function () {
 
 // --- Steps ---
 
-async function connect(userKey) {
-  var client = await server.connect("p", userKey);
+function managerOf(slug) { return browsers.contextOf(server, slug || "p").sm; }
+
+async function connect(userKey, slug) {
+  var client = await server.connect(slug || "p", userKey);
   client.userKey = userKey;
   await harness.settle();
   return client;
 }
 
 // A person's new session, private to them.
-async function newSession(userKey) {
-  var client = await connect(userKey);
+async function newSession(userKey, slug) {
+  var client = await connect(userKey, slug);
+  var manager = managerOf(slug);
   function switches() { return client.inbox.filter(function (m) { return m.type === "session_switched"; }); }
   var before = switches().length;
   client.send({ type: "new_session", vendor: "claude" });
   var id = (await browsers.until(function () { return switches()[before]; })).id;
-  var session = sm.sessions.get(id);
-  sm.setSessionVisibility(id, "private");
+  var session = manager.sessions.get(id);
+  manager.setSessionVisibility(id, "private");
   return { client: client, session: session };
 }
 
@@ -230,8 +236,10 @@ async function assertUntouched(id, before, ownerKey) {
   assert.equal(after.visibility, "private", "the visibility after a restart");
 }
 
-function consoleConversation(id) {
-  return path.join(process.env.HOME, ".claude", "projects", project.replace(/\//g, "-"), id + ".jsonl");
+// Where Claude keeps a conversation of the project in `cwd`, in the console's
+// own home: every character that is no letter or digit becomes "-".
+function consoleConversation(id, cwd) {
+  return path.join(process.env.HOME, ".claude", "projects", (cwd || project).replace(/[^a-zA-Z0-9]/g, "-"), id + ".jsonl");
 }
 
 function writeFile(file, content) {
@@ -345,6 +353,16 @@ test("an id of a conversation in the console's own home is not taken, and nothin
   assert.equal(bob.query.opts.resumeSessionId, "home-bob");
 });
 
+test("an id of a conversation in the console's own home is not taken in a project with a dot and a space in its path", async function () {
+  var bob = await newSession("two", "dotted");
+  await say(bob, "question");
+  await reply(bob, "dotted-bob");
+  writeFile(consoleConversation("dotted-console", server.dirs.dotted), "{}\n");
+
+  await reply(bob, "dotted-console", "an answer under that id");
+  assert.equal(bob.session.cliSessionId, "dotted-bob");
+});
+
 test("an id that nobody has is taken, and so is one the session had before", async function () {
   var alice = await sessionOn("one", "change-first");
 
@@ -370,7 +388,8 @@ test("an account whose home is the console's own takes the id of its conversatio
 });
 
 test("a session whose conversation is in the console's home keeps it, and it is copied for it", async function () {
-  writeFile(consoleConversation("before-account"), "{}\n");
+  // The folder the copy into a person's account reads.
+  writeFile(path.join(process.env.HOME, ".claude", "projects", project.replace(/\//g, "-"), "before-account.jsonl"), "{}\n");
   writeStoredRecord("before-account", "two");
   var client = await connect("two");
   client.send({ type: "resume_session", cliSessionId: "before-account" });
@@ -399,14 +418,14 @@ test("a person resumes a conversation the console holds no record of", async fun
 // --- The one way a session gets an id ---
 
 test("a session is given an id, or is told why not", function () {
-  var cwd = fs.mkdtempSync(path.join(SANDBOX, "table-"));
+  var cwd = fs.mkdtempSync(path.join(SANDBOX, "table.dir _x-"));
   var ownHome = true;
   var manager = require("../lib/sessions").createSessionManager({
     cwd: cwd, send: function () {}, agentUsesConsoleHome: function () { return ownHome; },
   });
-  var inHome = function (id) {
-    return path.join(process.env.HOME, ".claude", "projects", cwd.replace(/\//g, "-"), id + ".jsonl");
-  };
+  var inHome = function (id) { return consoleConversation(id, cwd); };
+  // Folders older namings of the same project lead to.
+  var inOlder = function (folder, id) { return path.join(process.env.HOME, ".claude", "projects", folder, id + ".jsonl"); };
   var file = function (id) { writeFile(path.join(manager.sessionsDir, id + ".jsonl"), "{}\n"); };
   try {
     var other = manager.createSessionRaw({});
@@ -423,6 +442,8 @@ test("a session is given an id, or is told why not", function () {
       { name: "the console's home, one account for all", id: "home-shared", setUp: function (id) { writeFile(inHome(id), ""); }, ok: true },
       { name: "the console's home, an account per person", id: "home-own", setUp: function (id) { writeFile(inHome(id), ""); }, apart: true, ok: false },
       { name: "the console's home, resumed or forked by the console", id: "home-made", setUp: function (id) { writeFile(inHome(id), ""); }, apart: true, how: { consoleHomeAllowed: true }, ok: true },
+      { name: "the console's home, with slashes and dots replaced", id: "home-dots", setUp: function (id) { writeFile(inOlder(cwd.replace(/[\/.]/g, "-"), id), ""); }, apart: true, ok: false },
+      { name: "the console's home, with slashes replaced", id: "home-slashes", setUp: function (id) { writeFile(inOlder(cwd.replace(/\//g, "-"), id), ""); }, apart: true, ok: false },
       { name: "nowhere yet, an account per person", id: "new-apart", apart: true, ok: true },
       { name: "a look that fails", id: "blocked", setUp: function () {
         var dir = path.dirname(inHome("blocked"));
