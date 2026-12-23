@@ -43,7 +43,7 @@ When OS-level isolation is on and a user is mapped to a Linux account, that user
 
 **Session access.** A session has an owner and a visibility. New sessions default to `shared`: any user with access to the project can see and type into the session. A `private` session is visible only to its owner. A session with no owner (opened by the local socket or a trigger file, or by a loop outside OS-level mode) is visible only to admins through the session access rule. In OS-level mode the sessions of a loop, those that write its files included, are private to the loop's person, so administrators do not see them either.
 
-**Changes of rights.** A change takes effect at once on what is open and running in the person's name, and a session whose owner has no access to its project takes no new turn. A reset or changed PIN ends the person's other logins and open pages. The details are in [architecture.md](./architecture.md#when-a-persons-rights-change).
+**Changes of rights.** A change takes effect at once on what is open and running in the person's name, and a session whose owner has no access to its project takes no new turn. A reset or changed PIN ends the person's other logins and open pages. A request whose body takes time is judged again when the body is complete, so nothing is done for a person who has lost the login, the project or the permission meanwhile. While the user file cannot be read, every login is refused. The details are in [architecture.md](./architecture.md#when-a-persons-rights-change).
 
 **What only admins do.** User management, invites, SMTP, external sign-in settings, project ownership and visibility, the global Claude instructions, and the shared environment variables.
 
