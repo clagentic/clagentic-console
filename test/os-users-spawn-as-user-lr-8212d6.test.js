@@ -435,7 +435,7 @@ var SPAWN_SITES = [
     },
   },
   {
-    id: "fsAsUser", want: process.execPath, output: '{"size":1,"isDir":false,"mtime":0}',
+    id: "fsAsUser", want: process.execPath, output: '{"result":{"size":1,"isDir":false,"mtime":0}}',
     drive: async function (acct) {
       try { osUsers.fsAsUser("stat", { file: path.join(PROJ, "f") }, osUsers.resolveOsUserInfo(acct.name)); return { refused: null }; }
       catch (e) { return { refused: e.message }; }
