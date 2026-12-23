@@ -5,11 +5,15 @@ var assert = require("node:assert");
 var path = require("path");
 var os = require("os");
 
-// Point CLAGENTIC_HOME at a temp dir so tests don't touch the real ~/.clagentic
+// Every home here is a temporary folder, so nothing reads or writes a real one.
 var tmpHome = require("fs").mkdtempSync(require("path").join(os.tmpdir(), "clagentic-config-test-"));
-process.env.CLAGENTIC_HOME = tmpHome;
+process.env.CLAGENTIC_CONSOLE_HOME = tmpHome;
+process.env.HOME = tmpHome;
+process.env.USERPROFILE = tmpHome;
+delete process.env.SUDO_USER;
 
 var config = require("../lib/config");
+var { writeMarker } = require("../lib/console-home-migrate");
 
 test("socketPath returns path inside ~/.clagentic/console/", function () {
   var sock = config.socketPath();
@@ -74,44 +78,79 @@ test("CONFIG_DIR is the console subdir, not the brand root", function () {
   );
 });
 
-test("loading config copies an unmarked home's root into console/ once, even when console/sessions/ exists", function () {
-  var fs = require("fs");
-  var spawnSync = require("child_process").spawnSync;
-  var home = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-sentinel-test-"));
-  function at() { return path.join.apply(path, [home].concat(Array.from(arguments))); }
-  function read() { return fs.readFileSync(at.apply(null, arguments), "utf8"); }
-
-  // The migration runs at require time, so each load needs a process of its own.
+// The copy runs at require time, so each load needs a process of its own.
+function loadConfigIn(home) {
+  var spawn = require("child_process").spawn;
   var env = Object.assign({}, process.env, { CLAGENTIC_CONSOLE_HOME: home, HOME: home, USERPROFILE: home });
   delete env.SUDO_USER;
-  function load() {
-    var res = spawnSync(process.execPath, ["-e", "require(process.argv[1])", require.resolve("../lib/config")], { encoding: "utf8", env: env });
-    assert.equal(res.status, 0, res.stderr);
-  }
+  return new Promise(function (resolve) {
+    var child = spawn(process.execPath, ["-e", "require(process.argv[1])", require.resolve("../lib/config")], { env: env });
+    var out = { stdout: "", stderr: "" };
+    child.stdout.on("data", function (d) { out.stdout += d; });
+    child.stderr.on("data", function (d) { out.stderr += d; });
+    child.on("close", function (status) { out.status = status; resolve(out); });
+  });
+}
 
-  try {
-    fs.mkdirSync(at("console", "sessions"), { recursive: true });
-    fs.mkdirSync(at("folder"));
-    fs.writeFileSync(at("folder", "inner.txt"), "inner");
-    fs.writeFileSync(at("root.json"), "root");
-    fs.writeFileSync(at("both.json"), "from the root");
-    fs.writeFileSync(at("console", "both.json"), "from console");
+var LOAD_ROWS = [
+  {
+    name: "copies an unmarked home into console/ once, merging folders that exist in both",
+    files: {
+      "root.json": "root", "folder/inner.txt": "inner", "both.json": "from the root", "console/both.json": "from console",
+      "sessions/projA/o.jsonl": "o", "sessions/projB/p.jsonl": "p", "console/sessions/projA/n.jsonl": "n",
+    },
+    expect: {
+      "console/root.json": "root", "console/folder/inner.txt": "inner", "console/both.json": "from console",
+      "console/sessions/projA/o.jsonl": "o", "console/sessions/projB/p.jsonl": "p", "console/sessions/projA/n.jsonl": "n",
+      "root.json": "root", "both.json": "from the root", "sessions/projA/o.jsonl": "o",
+    },
+    stderr: /copied 4 files/,
+  },
+  {
+    name: "names a file it could not copy and does not say the old files can go",
+    files: { "root.json": "root", "sessions/projB/p.jsonl": "p", "console/sessions/projB": "a file, not a folder" },
+    expect: { "console/root.json": "root" },
+    stderr: /could not copy[\s\S]*sessions[\/\\]projB/,
+    not: /cleaned up/,
+  },
+  {
+    name: "run by two processes at once leaves every file whole",
+    files: Object.fromEntries(Array.from({ length: 200 }, function (_, i) {
+      return ["sessions/p" + (i % 4) + "/" + i + ".jsonl", "session " + i];
+    })),
+    processes: 2,
+  },
+];
 
-    load();
-    assert.equal(read("console", "root.json"), "root");
-    assert.equal(read("console", "folder", "inner.txt"), "inner");
-    assert.equal(read("console", "both.json"), "from console");
-    assert.equal(read("root.json"), "root");
-    assert.equal(read("folder", "inner.txt"), "inner");
-    assert.equal(read("both.json"), "from the root");
-    assert.ok(fs.existsSync(at("console", ".migrated")), "the marker should exist");
+LOAD_ROWS.forEach(function (row) {
+  test("loading config " + row.name, async function (t) {
+    var fs = require("fs");
+    var home = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-sentinel-test-"));
+    t.after(function () { fs.rmSync(home, { recursive: true, force: true }); });
+    Object.keys(row.files).forEach(function (rel) {
+      fs.mkdirSync(path.dirname(path.join(home, rel)), { recursive: true });
+      fs.writeFileSync(path.join(home, rel), row.files[rel]);
+    });
 
-    fs.writeFileSync(at("later.json"), "later");
-    load();
-    assert.ok(!fs.existsSync(at("console", "later.json")), "a marked home must not be copied again");
-  } finally {
-    fs.rmSync(home, { recursive: true, force: true });
-  }
+    var loads = await Promise.all(Array.from({ length: row.processes || 1 }, function () { return loadConfigIn(home); }));
+    loads.forEach(function (res) {
+      assert.equal(res.status, 0, res.stderr);
+      assert.equal(res.stdout, "");
+    });
+    var expected = row.expect || Object.fromEntries(Object.keys(row.files).map(function (rel) {
+      return ["console/" + rel, row.files[rel]];
+    }));
+    Object.keys(expected).forEach(function (rel) {
+      assert.equal(fs.readFileSync(path.join(home, rel), "utf8"), expected[rel], rel);
+    });
+    if (row.stderr) assert.match(loads[0].stderr, row.stderr);
+    if (row.not) assert.doesNotMatch(loads[0].stderr, row.not);
+    assert.ok(fs.existsSync(path.join(home, "console", ".migrated")), "the marker should exist");
+
+    fs.writeFileSync(path.join(home, "later.json"), "later");
+    await loadConfigIn(home);
+    assert.ok(!fs.existsSync(path.join(home, "console", "later.json")), "a marked home must not be copied again");
+  });
 });
 
 // --- daemon liveness: the socket answering is the proof, not a visible pid ---
@@ -342,7 +381,8 @@ test("real client as an unprivileged uid: EACCES on the daemon socket is reporte
   fs.chmodSync(sock, 0o700);
   // The pre-1.5 socket path (<home>/daemon.sock), denied the same way. The
   // marker keeps the console-dir migration from touching it.
-  fs.writeFileSync(path.join(consoleDir, ".migrated"), "");
+  writeMarker(consoleDir);
+  fs.chmodSync(path.join(consoleDir, ".migrated"), 0o644);
   var oldSock = path.join(home, "daemon.sock");
   var oldServer = await new Promise(function (resolve, reject) {
     var s = net.createServer(function (c) { c.on("error", function () {}); });

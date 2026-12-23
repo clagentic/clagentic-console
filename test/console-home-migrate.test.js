@@ -1,0 +1,253 @@
+// console-home-migrate.test.js — the copy of an old console home into console/,
+// the second look at a home an earlier version copied, and what a person reads.
+// Every home is a temporary folder.
+
+"use strict";
+
+var test = require("node:test");
+var assert = require("node:assert/strict");
+var fs = require("fs");
+var path = require("path");
+var os = require("os");
+var net = require("net");
+var { spawn, spawnSync, execFileSync } = require("child_process");
+var migrate = require("../lib/console-home-migrate");
+var {
+  waitForDaemonListening,
+  captureLog,
+  killAndWait,
+  startOnFreePort,
+} = require("./helpers/daemon-readiness");
+
+var ROOT = path.resolve(__dirname, "..");
+var POSIX = process.platform !== "win32";
+
+function makeHome(t) {
+  var home = fs.mkdtempSync(path.join(os.tmpdir(), "cc-home-"));
+  t.after(function () { fs.rmSync(home, { recursive: true, force: true }); });
+  var h = {
+    home: home,
+    at: function () { return path.join.apply(path, [home].concat(Array.from(arguments))); },
+    write: function (rel, text) {
+      fs.mkdirSync(path.dirname(h.at(rel)), { recursive: true });
+      fs.writeFileSync(h.at(rel), text);
+    },
+    read: function (rel) { return fs.readFileSync(h.at(rel), "utf8"); },
+    has: function (rel) { return fs.existsSync(h.at(rel)); },
+    run: function (fsImpl) {
+      var lines = [];
+      var report = migrate.migrateConsoleHome({
+        oldDir: home, newDir: h.at("console"), fs: fsImpl, log: function (l) { lines.push(l); },
+      });
+      return { report: report, text: lines.join("\n") };
+    },
+    notice: function () { return migrate.consoleHomeNotice({ oldDir: home, newDir: h.at("console") }); },
+  };
+  return h;
+}
+
+// The environment of a process whose home is the temporary one.
+function homeEnv(home, extra) {
+  var env = Object.assign({}, process.env, { HOME: home, USERPROFILE: home }, extra);
+  delete env.SUDO_USER;
+  delete env.CLAGENTIC_HOME;
+  delete env.CLAGENTIC_CONFIG;
+  return env;
+}
+
+function failingCopyOf(name) {
+  return Object.assign({}, fs, {
+    copyFileSync: function (src) {
+      if (path.basename(src) === name) throw new Error("injected read error");
+      return fs.copyFileSync.apply(fs, arguments);
+    },
+  });
+}
+
+var ROWS = [
+  {
+    name: "a folder in both places is merged file by file, times and modes kept",
+    run: function (h) {
+      h.write("sessions/projA/o.jsonl", "old a");
+      h.write("sessions/projB/p.jsonl", "old b");
+      h.write("console/sessions/projA/n.jsonl", "new");
+      fs.utimesSync(h.at("sessions/projA/o.jsonl"), 1000000, 1000000);
+      fs.chmodSync(h.at("sessions/projA/o.jsonl"), 0o600);
+      var out = h.run();
+      assert.equal(h.read("console/sessions/projA/o.jsonl"), "old a");
+      assert.equal(h.read("console/sessions/projB/p.jsonl"), "old b");
+      assert.equal(h.read("console/sessions/projA/n.jsonl"), "new");
+      assert.equal(h.has("sessions/projA/n.jsonl"), false, "the old folder is unchanged");
+      var st = fs.statSync(h.at("console/sessions/projA/o.jsonl"));
+      assert.equal(Math.round(st.mtimeMs / 1000), 1000000);
+      if (POSIX) assert.equal(st.mode & 0o777, 0o600);
+      assert.match(out.text, /copied 2 files.*\n.*can be cleaned up/);
+    },
+  },
+  {
+    name: "a different file in both places keeps the console/ one and counts a newer old one",
+    run: function (h) {
+      h.write("console/users.json", "console");
+      h.write("users.json", "newer old");
+      fs.utimesSync(h.at("console/users.json"), 1000000, 1000000);
+      h.write("console/profile.json", "console");
+      h.write("profile.json", "older old");
+      fs.utimesSync(h.at("profile.json"), 1000000, 1000000);
+      var out = h.run();
+      assert.equal(h.read("console/users.json"), "console");
+      assert.match(out.text, /1 file in .*differ.*users\.json/);
+      assert.doesNotMatch(out.text, /cleaned up/);
+    },
+  },
+  {
+    name: "a file that appears while it is copied is not replaced",
+    run: function (h) {
+      h.write("users.json", "old");
+      h.run(Object.assign({}, fs, {
+        linkSync: function (from, to) {
+          fs.writeFileSync(to, "written meanwhile");
+          return fs.linkSync(from, to);
+        },
+      }));
+      assert.equal(h.read("console/users.json"), "written meanwhile");
+      assert.deepEqual(fs.readdirSync(h.at("console")).sort(), [".migrated", "users.json"]);
+    },
+  },
+  {
+    name: "a copy cut short gets no name under console/",
+    run: function (h) {
+      h.write("sessions/s.jsonl", "whole session");
+      var out = h.run(Object.assign({}, fs, {
+        copyFileSync: function (from, to) { fs.writeFileSync(to, "who"); },
+      }));
+      assert.deepEqual(out.report.failed, [path.join("sessions", "s.jsonl")]);
+      assert.deepEqual(fs.readdirSync(h.at("console/sessions")), []);
+    },
+  },
+  {
+    name: "one failed copy is named and tried again alone, without bringing back a deleted file",
+    run: function (h) {
+      h.write("sessions/projA/bad.jsonl", "bad");
+      h.write("sessions/projA/good.jsonl", "good");
+      var first = h.run(failingCopyOf("bad.jsonl"));
+      assert.equal(h.read("console/sessions/projA/good.jsonl"), "good");
+      assert.match(first.text, /could not copy[\s\S]*bad\.jsonl: injected read error/);
+      assert.doesNotMatch(first.text, /cleaned up/);
+      fs.unlinkSync(h.at("console/sessions/projA/good.jsonl"));
+      var second = h.run();
+      assert.equal(second.report.action, "retried");
+      assert.equal(h.read("console/sessions/projA/bad.jsonl"), "bad");
+      assert.equal(h.has("console/sessions/projA/good.jsonl"), false);
+      assert.equal(h.run().report.action, "none");
+    },
+  },
+  {
+    name: "an earlier copy with only other programs' folders left says nothing and copies nothing",
+    run: function (h) {
+      h.write("console/.migrated", "");
+      h.write("otherprogram/data.json", "theirs");
+      h.write("daemon.log", "a log");
+      h.write("sessions/s.jsonl", "same");
+      h.write("console/sessions/s.jsonl", "same");
+      var out = h.run();
+      assert.equal(out.text, "");
+      assert.equal(h.notice(), null);
+      assert.equal(h.has("console/otherprogram"), false);
+    },
+  },
+  {
+    name: "a link is copied as a link; a socket and a pipe are left out",
+    posix: true,
+    run: async function (h) {
+      h.write("sessions/real.jsonl", "r");
+      fs.symlinkSync("real.jsonl", h.at("sessions/link.jsonl"));
+      execFileSync("mkfifo", [h.at("sessions/pipe")]);
+      var server = net.createServer();
+      await new Promise(function (r) { server.listen(h.at("sessions/s.sock"), r); });
+      try {
+        var out = h.run();
+        assert.deepEqual(out.report.failed, []);
+        assert.equal(fs.readlinkSync(h.at("console/sessions/link.jsonl")), "real.jsonl");
+        assert.deepEqual(fs.readdirSync(h.at("console/sessions")).sort(), ["link.jsonl", "real.jsonl"]);
+      } finally {
+        server.close();
+      }
+    },
+  },
+];
+
+ROWS.forEach(function (row) {
+  test("console home: " + row.name, { skip: row.posix && !POSIX }, async function (t) {
+    await row.run(makeHome(t));
+  });
+});
+
+// Start a real daemon, stop it once it listens, and return what it printed.
+async function daemonStart(t, h, env) {
+  var proc = null;
+  var log = "";
+  t.after(function () { return proc && proc.exitCode === null ? killAndWait(proc) : undefined; });
+  await startOnFreePort(function (port) {
+    h.write(env.CONFIG_REL, JSON.stringify({ port: port, host: "127.0.0.1", tls: false, debug: false, projects: [] }));
+    proc = spawn(process.execPath, [path.join(ROOT, "lib", "daemon.js")], { env: env.vars, stdio: ["ignore", "pipe", "pipe"] });
+    var capture = captureLog(proc, { tagStderr: true });
+    return waitForDaemonListening(proc, capture.getLog, 20000).then(function () { log = capture.getLog(); });
+  }, function () { return proc; }, 5);
+  await killAndWait(proc);
+  return log;
+}
+
+test("daemon start: a home an earlier version copied is told what stayed behind, until it is brought over", { skip: !POSIX, timeout: 90000 }, async function (t) {
+  var h = makeHome(t);
+  h.write("console/.migrated", "");
+  h.write("sessions/projA/o.jsonl", "old");
+  h.write("sessions/projA/both.jsonl", "old, newer");
+  h.write("console/sessions/projA/both.jsonl", "console");
+  fs.utimesSync(h.at("console/sessions/projA/both.jsonl"), 1000000, 1000000);
+  var env = {
+    CONFIG_REL: "console/daemon.json",
+    vars: homeEnv(h.home, { CLAGENTIC_CONSOLE_HOME: h.home, CLAGENTIC_CONSOLE_CONFIG: h.at("console", "daemon.json") }),
+  };
+
+  var first = await daemonStart(t, h, env);
+  assert.match(first, /Only in the old place: 1 file, in: sessions\/projA\./);
+  assert.match(first, /Newer in the old place than under console\/: 1 file, in: sessions\/projA/);
+  assert.equal(h.has("console/sessions/projA/o.jsonl"), false, "nothing is copied");
+
+  var second = await daemonStart(t, h, env);
+  var command = /^.*\[config\] {3}(cp -Rpn .*)$/m.exec(second);
+  assert.ok(command, second);
+  spawnSync("sh", ["-c", command[1]]);
+  assert.equal(h.read("console/sessions/projA/o.jsonl"), "old");
+  assert.equal(h.read("console/sessions/projA/both.jsonl"), "console");
+  fs.unlinkSync(h.at("sessions/projA/both.jsonl"));
+
+  var third = await daemonStart(t, h, env);
+  assert.doesNotMatch(third, /old place/);
+});
+
+// The external-triggers step runs only for the default home, so this one daemon
+// is given its temporary home through HOME alone.
+test("daemon start: the old external-triggers folder stays when a file of it could not be copied", { skip: !POSIX, timeout: 60000 }, async function (t) {
+  var h = makeHome(t);
+  h.write(".clagentic/external-triggers/sub/a.json", "{}");
+  h.write(".clagentic/console/external-triggers/sub", "a file where the folder should be");
+  var vars = homeEnv(h.home);
+  delete vars.CLAGENTIC_CONSOLE_HOME;
+  delete vars.CLAGENTIC_CONSOLE_CONFIG;
+
+  var log = await daemonStart(t, h, { CONFIG_REL: ".clagentic/console/daemon.json", vars: vars });
+  assert.equal(fs.lstatSync(h.at(".clagentic/external-triggers")).isDirectory(), true, log);
+  assert.equal(h.read(".clagentic/external-triggers/sub/a.json"), "{}");
+});
+
+test("a command that prints JSON keeps its standard output when the home has something to say", { timeout: 30000 }, function (t) {
+  var h = makeHome(t);
+  h.write("sessions/projA/o.jsonl", "old");
+  var res = spawnSync(process.execPath, [path.join(ROOT, "bin", "cli.js"), "list-sessions"], {
+    encoding: "utf8", timeout: 20000, cwd: h.home,
+    env: homeEnv(h.home, { CLAGENTIC_CONSOLE_HOME: h.home }),
+  });
+  assert.equal(typeof JSON.parse(res.stdout).ok, "boolean", res.stdout);
+  assert.match(res.stderr, /copied 1 file /);
+});
