@@ -156,6 +156,29 @@ var ROWS = [
     },
   },
   {
+    name: "another program's file that cannot be copied is named once and not tried again",
+    run: function (h) {
+      h.write("otherprogram/theirs.db", "x");
+      var first = h.run(failingCopyOf("theirs.db"));
+      assert.match(first.text, /theirs\.db: injected read error/);
+      assert.doesNotMatch(first.text, /tried again at the next start|cleaned up/);
+      var second = h.run(failingCopyOf("theirs.db"));
+      assert.equal(second.text, "");
+      assert.equal(second.report.action, "none");
+    },
+  },
+  {
+    name: "an earlier copy with trigger files only in the old folder names neither them nor their folder",
+    run: function (h) {
+      h.write("console/.migrated", "");
+      h.write("external-triggers/a.json", "{}");
+      h.write("sessions/s.jsonl", "s");
+      h.run();
+      assert.match(h.notice(), /Only in the old place: 1 file/);
+      assert.doesNotMatch(h.notice(), /external-triggers/);
+    },
+  },
+  {
     name: "a link is copied as a link; a socket and a pipe are left out",
     posix: true,
     run: async function (h) {
@@ -201,6 +224,7 @@ test("daemon start: a home an earlier version copied is told what stayed behind,
   var h = makeHome(t);
   h.write("console/.migrated", "");
   h.write("sessions/projA/o.jsonl", "old");
+  h.write("external-triggers/waiting.json", "{}");
   h.write("sessions/projA/both.jsonl", "old, newer");
   h.write("console/sessions/projA/both.jsonl", "console");
   fs.utimesSync(h.at("console/sessions/projA/both.jsonl"), 1000000, 1000000);
@@ -217,6 +241,7 @@ test("daemon start: a home an earlier version copied is told what stayed behind,
   var second = await daemonStart(t, h, env);
   var command = /^.*\[config\] {3}(cp -Rpn .*)$/m.exec(second);
   assert.ok(command, second);
+  assert.doesNotMatch(second, /\[config\].*external-triggers/);
   spawnSync("sh", ["-c", command[1]]);
   assert.equal(h.read("console/sessions/projA/o.jsonl"), "old");
   assert.equal(h.read("console/sessions/projA/both.jsonl"), "console");
@@ -239,6 +264,59 @@ test("daemon start: the old external-triggers folder stays when a file of it cou
   var log = await daemonStart(t, h, { CONFIG_REL: ".clagentic/console/daemon.json", vars: vars });
   assert.equal(fs.lstatSync(h.at(".clagentic/external-triggers")).isDirectory(), true, log);
   assert.equal(h.read(".clagentic/external-triggers/sub/a.json"), "{}");
+});
+
+// The configuration module as the console uses it: loaded in a process of its
+// own, then saved while running. Returns what the old folder keeps and what
+// waits under console/.
+function useConfig(home, save) {
+  var vars = homeEnv(home);
+  delete vars.CLAGENTIC_CONSOLE_HOME;
+  delete vars.CLAGENTIC_CONSOLE_CONFIG;
+  var res = spawnSync(process.execPath, ["-e",
+    "var c = require(process.argv[1]); c.ensureConfigDir(); if (process.argv[2]) c.saveConfig({});",
+    path.join(ROOT, "lib", "config.js"), save ? "save" : ""], { encoding: "utf8", timeout: 20000, env: vars });
+  assert.equal(res.status, 0, res.stderr);
+  return res.stderr;
+}
+
+// The trigger has run: the console puts it away under the trigger's own id.
+var HANDLED_THEN_SAVED = [
+  "var fs = require('fs'), path = require('path'), c = require(process.argv[1]);",
+  "c.ensureConfigDir();",
+  "var dir = c.EXTERNAL_TRIGGERS_DIR;",
+  "fs.mkdirSync(path.join(dir, 'processed'), { recursive: true });",
+  "fs.renameSync(path.join(dir, 'a.json'), path.join(dir, 'processed', 'trigger-id.json'));",
+  "if (process.argv[2]) fs.writeFileSync(path.join(c.CLAGENTIC_HOME, 'external-triggers', process.argv[2]), 'second');",
+  "c.saveConfig({});",
+  "c.saveConfig({});",
+].join("\n");
+
+[
+  { name: "a handled trigger does not wait again", added: "", waiting: [] },
+  { name: "a new trigger file still comes over", added: "b.json", waiting: ["b.json"] },
+].forEach(function (row) {
+  test("old external-triggers/ folder that stays: " + row.name, { skip: !POSIX, timeout: 60000 }, function (t) {
+    var h = makeHome(t);
+    var old = ".clagentic/external-triggers";
+    var moved = ".clagentic/console/external-triggers";
+    h.write(old + "/a.json", "{}");
+    h.write(old + "/sub/kept.txt", "cannot be copied");
+    h.write(moved + "/sub", "a file where the folder should be");
+    var vars = homeEnv(h.home);
+    delete vars.CLAGENTIC_CONSOLE_HOME;
+    delete vars.CLAGENTIC_CONSOLE_CONFIG;
+
+    var res = spawnSync(process.execPath, ["-e", HANDLED_THEN_SAVED, path.join(ROOT, "lib", "config.js"), row.added],
+      { encoding: "utf8", timeout: 20000, env: vars });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stderr.split("is left as it is").length, 2, "said once: " + res.stderr);
+    useConfig(h.home, true);
+
+    assert.deepEqual(fs.readdirSync(h.at(moved)).filter(function (n) { return n.endsWith(".json"); }), row.waiting);
+    assert.deepEqual(fs.readdirSync(h.at(old)).sort(), ["a.json"].concat(row.added || [], "sub").sort());
+    assert.equal(h.read(old + "/a.json"), "{}");
+  });
 });
 
 test("a command that prints JSON keeps its standard output when the home has something to say", { timeout: 30000 }, function (t) {
