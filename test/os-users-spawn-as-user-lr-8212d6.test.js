@@ -938,6 +938,7 @@ function rewindBridge(o) {
   var created = [];
   var granted = [];
   var ended = [];
+  var recorded = [];
   function adapterFor(vendor) {
     return {
       vendor: vendor,
@@ -956,11 +957,11 @@ function rewindBridge(o) {
   var adapters = { claude: adapterFor("claude"), codex: adapterFor("codex") };
   var bridge = require("../lib/sdk-bridge").createSDKBridge({
     cwd: o.cwd || PROJ, slug: "rewind", osUsers: o.osUsers, send: function () {},
-    sessionManager: { modelsByVendor: {}, sendAndRecord: function () {}, saveSessionFile: function () {}, broadcastSessionList: function () {} },
+    sessionManager: { modelsByVendor: {}, sendAndRecord: function (session, obj) { recorded.push(obj); }, saveSessionFile: function () {}, broadcastSessionList: function () {} },
     adapter: adapters[o.defaultVendor || "claude"], adapters: adapters,
     ensureProjectAccess: function (session) { granted.push(session.ownerId); },
   });
-  return { bridge: bridge, created: created, granted: granted, ended: ended };
+  return { bridge: bridge, created: created, granted: granted, ended: ended, recorded: recorded };
 }
 
 function claudeOptions(b) { return b.created[0].opts.adapterOptions.CLAUDE; }
@@ -1019,7 +1020,8 @@ function failScripts(error) {
 }
 
 // Each row asks twice. `processes` is how many processes of the account that
-// takes, `copy` what is under the copy's name afterwards (null for nothing).
+// takes, `copy` what is under the copy's name afterwards (null for nothing). A
+// row with `shown` says in the session, each time, that the copy did not happen.
 var MINE = "the console's conversation\n";
 var SESSION_ROWS = [
   { id: "a rewind preview", ask: "rewind", copy: MINE, processes: 1 },
@@ -1029,10 +1031,11 @@ var SESSION_ROWS = [
   { id: "a link has the copy's name", ask: "start", before: function (s) { fs.mkdirSync(s.dir, { recursive: true }); fs.symlinkSync(s.elsewhere, s.copy); }, copy: null, link: true, processes: 0 },
   { id: "a file takes the name while the process starts", ask: "rewind", meanwhile: function (s) { fs.mkdirSync(s.dir, { recursive: true }); fs.writeFileSync(s.copy, "theirs"); }, copy: "theirs", processes: 1 },
   { id: "an unfinished copy of an earlier start is there", ask: "rewind", before: function (s) { fs.mkdirSync(s.dir, { recursive: true }); fs.writeFileSync(s.copy + ".part", "half"); }, copy: MINE, processes: 1 },
-  { id: "the conversation cannot be read", ask: "rewind", source: "folder", copy: null, processes: 2, logs: /EISDIR/ },
-  { id: "the conversation id has a path in it", ask: "rewind", conversationId: "../reach", copy: null, processes: 1, logs: /unsafe session id/ },
-  { id: "the account's process fails", ask: "start", fail: { stderr: "no room left" }, copy: null, noFolder: true, processes: 2, logs: /no room left/ },
-  { id: "the account's process does not end in time", ask: "rewind", fail: { code: "ETIMEDOUT" }, copy: null, noFolder: true, processes: 2, logs: /it did not end in time/ },
+  { id: "the conversation cannot be read", ask: "rewind", source: "folder", copy: null, processes: 2, logs: /EISDIR/, shown: true },
+  { id: "the conversation id has a path in it", ask: "rewind", conversationId: "../reach", copy: null, processes: 1, logs: /unsafe session id/, shown: true },
+  { id: "the account's process fails", ask: "start", fail: { stderr: "no room left" }, copy: null, noFolder: true, processes: 2, logs: /no room left/, shown: true },
+  { id: "the account's process does not end in time", ask: "rewind", fail: { code: "ETIMEDOUT" }, copy: null, noFolder: true, processes: 2, logs: /it did not end in time/, shown: true },
+  { id: "only the folder fails", ask: "rewind", source: "none", fail: { stderr: "no room left" }, copy: null, noFolder: true, processes: 2, logs: /no room left/ },
 ];
 
 SESSION_ROWS.forEach(function (row) {
@@ -1075,6 +1078,12 @@ SESSION_ROWS.forEach(function (row) {
       if (row.copy === MINE) assert.equal(fs.statSync(s.copy).mode & 0o777, 0o600);
       if (!row.noFolder) assert.deepEqual(fs.readdirSync(s.dir), row.copy !== null || row.link ? ["cli-41.jsonl"] : [], "nothing is left beside it");
       assert.equal(fs.existsSync(s.elsewhere), false);
+      var shown = b.recorded.filter(function (m) { return m.type === "error" && /could not be copied/.test(m.text); });
+      assert.equal(shown.length, row.shown ? 2 : 0, "shown once for each start");
+      shown.forEach(function (m) {
+        assert.ok(m.text.indexOf("This conversation could not be copied to your account, so it cannot be continued here. The original is unchanged. Reason: ") === 0, m.text);
+        assert.match(m.text, row.logs);
+      });
       if (row.logs) assert.match(lines.join("\n"), new RegExp("for " + acct.name + " skipped: .*" + row.logs.source));
     } finally {
       restore();
