@@ -38,8 +38,9 @@ function secondAccount() {
   }
 }
 
-// Every folder on the way to the sandbox may be searched by anybody.
-[os.tmpdir(), SANDBOX].forEach(function (dir) { fs.chmodSync(dir, 0o755); });
+// Only the folder made here is opened. Where the second account cannot search a
+// folder above it, its rows are skipped, as they are without root.
+fs.chmodSync(SANDBOX, 0o755);
 
 var SECOND = secondAccount();
 var ROOT = IS_ROOT ? osUsers.resolveOsUserInfoByUid(0) : null;
@@ -168,6 +169,15 @@ KINDS.forEach(function (row) {
       assert.deepEqual(fs.readdirSync(kept).sort(), ["JUDGE.md", "PROMPT.md"]);
     });
   });
+});
+
+test("a save keeps the mode of the file it writes", function () {
+  var w = world();
+  var file = path.join(w.dir, "PROMPT.md");
+  fs.chmodSync(file, 0o600);
+  var before = loopFiles.read(w.dir, SELF);
+  loopFiles.writeChanged(w.dir, before, loopFiles.withChange(before, { prompt: "saved" }), SELF);
+  assert.deepEqual([textOf(w.dir), fs.statSync(file).mode & 0o777], ["saved", 0o600]);
 });
 
 // --- Through the loop's own messages -----------------------------------------
