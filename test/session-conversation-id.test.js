@@ -473,6 +473,37 @@ test("a session is given an id, or is told why not", function () {
   }
 });
 
+test("a session is given an id by what lies in the folders cut short for a long project path", function () {
+  var cwd = "/srv/" + "long-project-name/".repeat(12).slice(0, 215);
+  assert.equal(cwd.length, 220);
+  var manager = require("../lib/sessions").createSessionManager({
+    cwd: cwd, send: function () {}, agentUsesConsoleHome: function () { return false; },
+  });
+  var projects = path.join(process.env.HOME, ".claude", "projects");
+  var start = cwd.replace(/[^a-zA-Z0-9]/g, "-").slice(0, 200);
+  var aside = projects + ".aside";
+  function given(id) { return manager.takeConversationId(manager.createSessionRaw({}), id).ok; }
+  try {
+    writeFile(path.join(projects, start + "-1abc2de", "cut-held.jsonl"), "{}\n");
+    writeFile(path.join(projects, start.slice(0, 199) + "x-1abc2de", "cut-other.jsonl"), "{}\n");
+    writeFile(path.join(projects, start + "-a-file"), "not a folder");
+    assert.equal(given("cut-held"), false, "a conversation in such a folder");
+    assert.equal(given("cut-free"), true, "a free id");
+    assert.equal(given("cut-other"), true, "a folder of another project");
+
+    fs.renameSync(projects, aside);
+    assert.equal(given("cut-no-projects"), true, "no projects folder");
+    writeFile(projects, "not a folder");
+    assert.equal(given("cut-unreadable"), false, "the projects folder cannot be listed");
+  } finally {
+    if (fs.existsSync(aside)) {
+      fs.rmSync(projects, { force: true });
+      fs.renameSync(aside, projects);
+    }
+    manager.destroy();
+  }
+});
+
 // --- Fork and rewind ---
 
 async function askingBob(name) {
@@ -558,6 +589,7 @@ test("an id that is not taken is said once, and the session's texts stay complet
 
   var notices = bob.session.history.filter(function (e) { return e.type === "system_info" && /conversation id/.test(e.text); });
   assert.equal(notices.length, 1, "said once");
+  assert.match(notices[0].text, /may be missing for the agent/);
   var record = stored("said-bob");
   ["first reply after", "next message", "second reply after"].forEach(function (text) {
     assert.match(record, new RegExp(text));
@@ -569,4 +601,46 @@ test("an id that is not taken is said once, and the session's texts stay complet
   assert.match(lines[0], new RegExp("session " + bob.session.localId + "\\b"));
   assert.match(lines[0], new RegExp("session " + alice.localId + "\\b"));
   assert.doesNotMatch(notices[0].text, /one|session \d/);
+});
+
+function noticesOf(session) {
+  return session.history.filter(function (e) { return e.type === "system_info" && /conversation id/.test(e.text); });
+}
+
+test("a session without an id that does not get one is told once that it is not saved", async function () {
+  await sessionOn("one", "unsaved-alice");
+  var bob = await newSession("two");
+  await say(bob, "words that no record holds");
+
+  await reply(bob, "unsaved-alice", "a first answer");
+  await reply(bob, "unsaved-alice", "a second answer");
+
+  var notices = noticesOf(bob.session);
+  assert.equal(notices.length, 1, "said once");
+  assert.match(notices[0].text, /not saved/);
+  assert.match(notices[0].text, /gone after a restart/);
+  assert.match(notices[0].text, /Start a new session/);
+});
+
+test("after a look that fails for a moment, the next id is taken and the session is saved", async function () {
+  var bob = await newSession("two");
+  await say(bob, "words before the failure");
+  var real = fs.lstatSync;
+  fs.lstatSync = function (file) {
+    if (String(file).indexOf("moment-first.jsonl") !== -1 && String(file).indexOf(".claude") !== -1) {
+      throw Object.assign(new Error("input/output error"), { code: "EIO" });
+    }
+    return real.apply(this, arguments);
+  };
+  try {
+    await reply(bob, "moment-first", "an answer during the failure");
+    assert.equal(bob.session.cliSessionId, null);
+  } finally {
+    fs.lstatSync = real;
+  }
+
+  await reply(bob, "moment-second", "an answer after it");
+  await written();
+  assert.equal(bob.session.cliSessionId, "moment-second");
+  assert.match(stored("moment-second"), /words before the failure[\s\S]*an answer during the failure[\s\S]*an answer after it/);
 });
