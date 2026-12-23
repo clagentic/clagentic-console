@@ -50,12 +50,12 @@ var CODEX_STAND_IN = path.join(SANDBOX, "codex");
 fs.writeFileSync(CODEX_STAND_IN, "#!/bin/sh\necho 'codex-cli 0.162.1'\n", { mode: 0o755 });
 process.env.CLAGENTIC_CONSOLE_CODEX_PATH = CODEX_STAND_IN;
 
-// The reading process, and one that does not end while `hang` is set.
-var hang = false;
+// The reading process, and what runs in its place while `instead` is set.
+var instead = null;
 var realExecFile = childProcess.execFile;
 childProcess.execFile = function (command, args, options, done) {
-  if (!hang || !args || args.indexOf("-e") === -1) return realExecFile.apply(this, arguments);
-  return realExecFile(process.execPath, ["-e", "setTimeout(function () {}, 30000)"], Object.assign({}, options, { uid: undefined, gid: undefined, timeout: 1500 }), done);
+  if (!instead || !args || args.indexOf("-e") === -1) return realExecFile.apply(this, arguments);
+  return realExecFile(process.execPath, ["-e", instead], Object.assign({}, options, { uid: undefined, gid: undefined, timeout: 1500 }), done);
 };
 
 var harness = require("./access-harness");
@@ -301,7 +301,7 @@ test("while a reading process hangs the console answers others, then goes on wit
   var waiting = await server.connect("p", "one");
   var other = await server.connect("p", "two");
   var c = await newSession("one", "claude");
-  hang = true;
+  instead = "setTimeout(function () {}, 30000)";
   try {
     var startsBefore = claudeStarts.length;
     waiting.send({ type: "get_agents" });
@@ -316,6 +316,20 @@ test("while a reading process hangs the console answers others, then goes on wit
     var opts = await browsers.until(function () { return claudeStarts[startsBefore]; });
     assert.equal(opts.systemPrompt, undefined);
   } finally {
-    hang = false;
+    instead = null;
+  }
+});
+
+test("a query starts without the files when the reading process answers in another shape", async function () {
+  var c = await newSession("one", "claude");
+  var before = logged.length;
+  instead = "var wants = JSON.parse(require('fs').readFileSync(0, 'utf8')).wants;" +
+    "process.stdout.write(JSON.stringify(wants.map(function () { return { text: { a: 1 } }; })));";
+  try {
+    var opts = await started(claudeStarts, function () { c.send({ type: "message", text: "go" }); });
+    assert.equal(opts.systemPrompt, undefined);
+    assert.ok(logged.slice(before).some(function (line) { return /project instructions not read as .*could not be understood/.test(line); }));
+  } finally {
+    instead = null;
   }
 });

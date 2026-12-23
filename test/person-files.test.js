@@ -91,27 +91,51 @@ test("folders are answered by ending and by the file of each subfolder, inside t
   assert.deepEqual(texts(answers[2]), ["a=of a", "out=outside"]);
 });
 
+// A stand-in that answers with `text`.
+function says(text) { return function () { return "process.stdout.write(" + JSON.stringify(text) + ")"; }; }
+
+var A_FILE = { file: place("ordinary") };
+var A_FOLDER = { dir: SANDBOX, ext: [".md"] };
+function entry(over) { return JSON.stringify([{ entries: [Object.assign({ name: "a.md", dir: SANDBOX, text: "x" }, over)] }]); }
+var ODD = /could not be understood/;
+
+// [how the reading process fails, the stand-in, the log line, what is asked for, a shorter time limit]
 var FAILURES = [
-  ["it does not end", function () { return "setTimeout(function () {}, 30000)"; }, /did not end in time/, 500],
-  ["it fails", function () { return "console.error('no such luck'); process.exit(1)"; }, /no such luck/],
-  ["it answers with too much", function (options) { return "process.stdout.write('x'.repeat(" + (options.maxBuffer + 1) + "))"; }, /answered with too much/],
-  ["its answer is not one", function () { return "process.stdout.write('{')"; }, /could not be understood/],
+  ["it does not end", function () { return "setTimeout(function () {}, 30000)"; }, /did not end in time/, A_FILE, 500],
+  ["it fails", function () { return "console.error('no such luck'); process.exit(1)"; }, /no such luck/, A_FILE],
+  ["it answers with too much", function (options) { return "process.stdout.write('x'.repeat(" + (options.maxBuffer + 1) + "))"; }, /answered with too much/, A_FILE],
+  ["its answer is not one", says("{"), ODD, A_FILE],
+  ["an answer is not an object", says("[null]"), ODD, A_FILE],
+  ["the entries are not a list", says('[{"entries":5}]'), ODD, A_FOLDER],
+  ["an entry is not an object", says('[{"entries":[null]}]'), ODD, A_FOLDER],
+  ["a text is not a string", says('[{"text":{"a":1}}]'), ODD, A_FILE],
+  ["an entry's text is not a string", says(entry({ text: 7 })), ODD, A_FOLDER],
+  ["an entry has no folder", says(entry({ dir: 7 })), ODD, A_FOLDER],
+  ["an entry's name is a path", says(entry({ name: "../a.md" })), ODD, A_FOLDER],
+  ["an entry's name has another ending", says(entry({ name: "a.txt" })), ODD, A_FOLDER],
+  ["a reason is not a string", says('[{"code":1}]'), ODD, A_FILE],
+  ["a file is answered with entries", says('[{"entries":[]}]'), ODD, A_FILE],
+  ["a folder is answered with a text", says('[{"text":"x"}]'), ODD, A_FOLDER],
 ];
 
-test("a reading process that fails leaves everything out, says why, and holds up nothing", async function (t) {
-  var lines = [];
-  t.mock.method(console, "warn", function (line) { lines.push(line); });
-  for (var row of FAILURES) {
+FAILURES.forEach(function (row) {
+  test("a reading process that fails leaves everything out, says why, and holds up nothing: " + row[0], async function (t) {
+    var lines = [];
+    t.mock.method(console, "warn", function (line) { lines.push(line); });
     standIn = row[1];
-    limitMs = row[3] || 0;
+    limitMs = row[4] || 0;
     var turned = false;
     setImmediate(function () { turned = true; });
-    var answers = await personFiles.readAs(WHO, "table", [{ file: place("ordinary") }]);
-    assert.equal(answers[0].text, undefined, row[0]);
-    assert.equal(turned, true, row[0] + ": the console went on meanwhile");
-    assert.match(lines.pop(), row[2], row[0]);
-  }
-  standIn = null;
+    try {
+      var answers = await personFiles.readAs(WHO, "table", [row[3]]);
+      assert.deepEqual(answers, [{ code: "ENOENT", entries: [] }]);
+      assert.equal(turned, true, "the console went on meanwhile");
+      assert.equal(lines.length, 1);
+      assert.match(lines[0], row[2]);
+    } finally {
+      standIn = null;
+    }
+  });
 });
 
 test("without a usable account nothing is read or started, and the log says it once", async function (t) {
