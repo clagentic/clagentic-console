@@ -17,6 +17,7 @@ var cli = require("../lib/cli/session-subcommands");
 var scheduleCli = require("../lib/cli/schedule-input-subcommands");
 var agentUsage = require("../lib/cli/agent-usage");
 var compact = require("../lib/cli/compact-output");
+var { writeMarker } = require("../lib/console-home-migrate");
 var { exitFlushed } = require("../lib/cli/output");
 var { printDaemonJson } = require("../lib/cli/ipc-subcommands");
 
@@ -405,7 +406,7 @@ test("usage source: the session verbs and schedule-input subcommands read it", f
 function quietHome(prefix) {
   var home = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   fs.mkdirSync(path.join(home, "console"), { recursive: true });
-  fs.writeFileSync(path.join(home, "console", ".migrated"), "");
+  writeMarker(path.join(home, "console"));
   fs.writeFileSync(path.join(home, "console", "recent-projects.json"), "[]");
   return home;
 }

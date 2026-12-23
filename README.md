@@ -116,6 +116,19 @@ Enable multi-user mode in System Settings to activate OS-level isolation (Linux)
 
 For remote access, use a tunnel — Tailscale, Cloudflare Tunnel, or your existing VPN.
 
+## After an upgrade: the move into console/
+
+The console keeps its data in `~/.clagentic/console/`. Older versions kept it in `~/.clagentic/` itself. The first start of a newer version copies the old data into `console/`, file by file. The copy changes nothing in the old place; the one exception is the old `external-triggers/` folder, which is replaced by a link to the new one once everything in it is under `console/`. A link of your own that leads out of the old place keeps leading to the same target. Other products share `~/.clagentic/`, so not everything there belongs to the console.
+
+The messages go to the daemon log and to the terminal of a start by hand:
+
+- **"could not copy"** names each file that did not make it. The console's own files are tried again at the next start; a file of another program is named once. Keep the old files.
+- **"differ from the one under console/"** means both places hold the file with different content. The one under `console/` is kept. Compare them before you remove anything.
+- **"an earlier upgrade left files"** appears on a home that an earlier version copied. The console looks for this once, at its first start after the upgrade. That copy skipped every folder that already existed under `console/`, so session files could stay behind while its message said the old files could be cleaned up. Nothing is copied for you, because you may have deleted a file since. To bring the files over, stop the console (`clagentic-console --shutdown`) and run the command the message prints. It never replaces a file under `console/`. The message stops when the files are under `console/` or gone from the old place.
+- **"external-triggers is left as it is"** means a file of the old trigger folder is not under `console/`. Triggers are brought over once each, and not at all when the console has already handled or expired one with the same id. No printed command copies a trigger.
+
+Remove the console's old files only when a start reports nothing left behind and you have checked your sessions. Keep `console/` and the folders of other programs.
+
 ## CLI Options
 
 ```bash

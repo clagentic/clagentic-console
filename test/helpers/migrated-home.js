@@ -10,6 +10,8 @@ var fs = require("fs");
 var path = require("path");
 var os = require("os");
 
+var { writeMarker } = require("../../lib/console-home-migrate");
+
 var CHECKOUT = path.resolve(__dirname, "..", "..");
 
 function makeMigratedHome(prefix) {
@@ -17,7 +19,7 @@ function makeMigratedHome(prefix) {
   var consoleDir = path.join(home, "console");
   var configFile = path.join(consoleDir, "daemon.json");
   fs.mkdirSync(consoleDir);
-  fs.writeFileSync(path.join(consoleDir, ".migrated"), "");
+  writeMarker(consoleDir);
   var env = Object.assign({}, process.env, {
     CLAGENTIC_CONSOLE_HOME: home,
     CLAGENTIC_CONSOLE_CONFIG: configFile,
