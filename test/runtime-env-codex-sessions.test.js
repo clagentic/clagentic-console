@@ -72,7 +72,7 @@ function storeAnswer(method, params) {
       through = at + 1;
     }
     if (threadStore.onFork) threadStore.onFork();
-    var id = "fork-" + threadStore.nextFork++;
+    var id = threadStore.forkId || "fork-" + threadStore.nextFork++;
     var copied = thread.turns.slice(0, through);
     // How a server may number a fork's turns, and where it says so.
     var mode = threadStore.forkMode;
@@ -436,6 +436,47 @@ test("a rewound session is one session on the new thread after a reload, with th
     assert.equal(threadStore.threads[forked.cliSessionId].name, "the source name", "the fork carries the source thread's name");
     assert.deepEqual(turnsOf("thread-fork-" + n), ["t1", "t2"], "the source thread is whole");
     assert.deepEqual(forked.messageUUIDs.map(function (m) { return m.turnId; }), row.lastTurnId === "t1" ? ["t1", "t1"] : ["t1", "t1", "t2", "t2"], "the turn ids survive the copy");
+  });
+});
+
+// An agent names a fork with an id the shared check refuses. A Claude fork is
+// made by a stand-in; the Codex rows go through the thread store.
+[
+  { name: "a Codex fork is refused and makes no session", vendor: "codex", ask: "fork" },
+  { name: "a Claude fork is refused and makes no session", vendor: "claude", ask: "fork" },
+  { name: "a Codex rewind fails and the session stays on its thread", vendor: "codex", ask: "rewind" },
+].forEach(function (row, n) {
+  test("a new thread's id that does not pass is not used: " + row.name, async function () {
+    var threadId = "thread-unsafe-" + n;
+    var session = sessionWithTwoTurns(threadId);
+    session.vendor = row.vendor;
+    alpha.sm.saveSessionFile(session);
+    var history = session.history.length;
+    var sessions = alpha.sm.sessions.size;
+    var done;
+    threadStore.forkId = "../outside";
+    if (row.vendor === "claude") adaptersOfProject.claude = { vendor: "claude", forkSession: function () { return Promise.resolve({ sessionId: "../outside" }); } };
+    try {
+      if (row.ask === "rewind") {
+        done = await rewind(session, "u2");
+      } else {
+        ownerWs.inbox.length = 0;
+        ownerWs.send({ type: "switch_session", id: session.localId });
+        await ownerWs.waitFor(function (m) { return m.type === "session_switched"; });
+        ownerWs.inbox.length = 0;
+        ownerWs.send({ type: "fork_session", uuid: "u2" });
+        done = await ownerWs.waitFor(function (m) { return m.type === "fork_complete" || m.type === "error"; });
+      }
+    } finally {
+      delete threadStore.forkId;
+      delete adaptersOfProject.claude;
+    }
+    assert.match(done.text, row.ask === "rewind" ? /^Rewind failed: unsafe session id/ : /^Fork failed: unsafe session id/);
+    assert.equal(alpha.sm.sessions.size, sessions, "no session was made");
+    assert.equal(session.cliSessionId, threadId);
+    assert.equal(session.history.length, history, "the conversation is whole");
+    var files = sessionFilesOf(session.localId);
+    assert.deepEqual(files.map(function (f) { return f.file; }), [threadId + ".jsonl"]);
   });
 });
 

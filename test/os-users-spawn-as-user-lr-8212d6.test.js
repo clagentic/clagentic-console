@@ -1030,6 +1030,7 @@ var SESSION_ROWS = [
   { id: "a file takes the name while the process starts", ask: "rewind", meanwhile: function (s) { fs.mkdirSync(s.dir, { recursive: true }); fs.writeFileSync(s.copy, "theirs"); }, copy: "theirs", processes: 1 },
   { id: "an unfinished copy of an earlier start is there", ask: "rewind", before: function (s) { fs.mkdirSync(s.dir, { recursive: true }); fs.writeFileSync(s.copy + ".part", "half"); }, copy: MINE, processes: 1 },
   { id: "the conversation cannot be read", ask: "rewind", source: "folder", copy: null, processes: 2, logs: /EISDIR/ },
+  { id: "the conversation id has a path in it", ask: "rewind", conversationId: "../reach", copy: null, processes: 1, logs: /unsafe session id/ },
   { id: "the account's process fails", ask: "start", fail: { stderr: "no room left" }, copy: null, noFolder: true, processes: 2, logs: /no room left/ },
   { id: "the account's process does not end in time", ask: "rewind", fail: { code: "ETIMEDOUT" }, copy: null, noFolder: true, processes: 2, logs: /it did not end in time/ },
 ];
@@ -1042,7 +1043,8 @@ SESSION_ROWS.forEach(function (row) {
     var realHome = config.REAL_HOME;
     config.REAL_HOME = fs.mkdtempSync(path.join(SANDBOX, "console-user-"));
     var slug = PROJ.replace(/\//g, "-");
-    var theirs = path.join(config.REAL_HOME, ".claude", "projects", slug, "cli-41.jsonl");
+    var conversationId = row.conversationId || "cli-41";
+    var theirs = path.join(config.REAL_HOME, ".claude", "projects", slug, conversationId + ".jsonl");
     var s = { dir: path.join(acct.home, ".claude", "projects", slug), elsewhere: path.join(acct.home, "elsewhere") };
     s.copy = path.join(s.dir, "cli-41.jsonl");
     fs.mkdirSync(path.dirname(theirs), { recursive: true });
@@ -1057,7 +1059,7 @@ SESSION_ROWS.forEach(function (row) {
     try {
       var b = row.ask === "start" ? makeBridge(true) : rewindBridge({ osUsers: true });
       for (var i = 0; i < 2; i++) {
-        var session = { localId: 41, vendor: "claude", history: [], cwd: PROJ, cliSessionId: "cli-41", ownerId: user.id };
+        var session = { localId: 41, vendor: "claude", history: [], cwd: PROJ, cliSessionId: conversationId, ownerId: user.id };
         if (row.ask === "start") await b.bridge.startQuery(session, "hello", undefined, acct.name);
         else await b.bridge.rewindPreview(session, "uuid-1");
       }
@@ -1066,6 +1068,7 @@ SESSION_ROWS.forEach(function (row) {
       var calls = accountScripts(acct);
       assert.equal(calls.length, row.processes);
       assertAccountScripts(calls, acct);
+      if (row.conversationId) assert.equal(calls[0].options.stdio[0], "ignore", "no file is handed to the process");
       assert.equal(fs.existsSync(s.dir), !row.noFolder);
       if (row.link) assert.equal(fs.readlinkSync(s.copy), s.elsewhere);
       else assert.equal(fs.existsSync(s.copy) ? fs.readFileSync(s.copy, "utf8") : null, row.copy);
