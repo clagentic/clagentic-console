@@ -350,9 +350,9 @@ var rows = [
     var c = await w.running("new conversation");
     assert.notEqual(c.server, a.server);
     w.say(a, "again");
-    assert.equal((await w.taken("again")).server, b.server);
-    await pause();
+    await until(function () { return w.texts().indexOf("again") !== -1 || count(a, "error") > 0; }, "the resume");
     assert.equal(count(a, "error"), 0, JSON.stringify(a.told));
+    assert.equal((await w.taken("again")).server, b.server);
   } },
   { name: "the process ending by itself ends a turn nobody stopped, with a line", interrupt: "take", run: async function (w, a) {
     a.server.die();
