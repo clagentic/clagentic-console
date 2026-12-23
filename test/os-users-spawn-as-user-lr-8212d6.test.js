@@ -1959,11 +1959,28 @@ LOOP_PERSON_ROWS.push({ id: "a saved run without its text is not resumed and say
   assert.equal(saved.promptText, undefined);
 } });
 
+LOOP_PERSON_ROWS.push({ id: "a person and a fingerprint stay together when the mode is off meanwhile", drive: function () {
+  var h = loopCase(U_GROUPED);
+  var off = loopHarness(h.repo, false, true);
+  personSocket(off, PLAIN)({ type: "loop_registry_update", id: "loop_rec", data: { cron: "0 1 1 1 *" } });
+  assert.deepEqual([asked(off).length, toasts(off).length], [0, 0], "nothing is asked or shown");
+  assert.equal(off.engine.getSchedules()[0].notRunning, undefined);
+  var on = loopHarness(h.repo, true, true);
+  assert.match(on.engine.getSchedules()[0].notRunning, /its text has to be taken on once/);
+  tickWithSetpriv(on);
+  assert.equal(on.made.length, 0);
+  assert.match(on.engine.loopRegistry.getById("loop_rec").lastRunResult, /its text has to be taken on once/);
+  assert.ok(answering(on, PLAIN)({ type: "loop_registry_update", id: "loop_rec", data: { cron: "0 1 1 1 *" } }));
+  var next = loopHarness(h.repo, true, true);
+  tickWithSetpriv(next);
+  ran(next, PLAIN);
+} });
+
 // A schedule that waits behind a running loop, in os-users mode and without.
 [
   { id: "runs when nothing changed", on: true, runs: U_GROUPED },
   { id: "does not run with other files", on: true, change: function (h) { put("PROMPT.md", "later")(path.dirname(loopPath(h, "x"))); }, refused: true },
-  { id: "runs as the person its record has by then", on: true, change: function (h) { h.engine.loopRegistry.updateRecord("loop_rec", { personId: "u-" + PLAIN.name }); }, runs: "u-" + PLAIN.name },
+  { id: "runs as the person its record has by then", on: true, change: function (h) { h.engine.loopRegistry.updateRecord("loop_rec", { personId: "u-" + PLAIN.name, textPrint: h.record().textPrint }); }, runs: "u-" + PLAIN.name },
   { id: "does not run once it was removed", on: true, change: function (h) { h.engine.loopRegistry.remove("loop_rec"); } },
   { id: "runs without os-users mode", on: false, runs: null },
   { id: "does not run once it was removed, without os-users mode", on: false, change: function (h) { h.engine.loopRegistry.remove("loop_rec"); } },
