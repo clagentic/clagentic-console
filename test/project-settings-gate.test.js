@@ -5,7 +5,7 @@
 // row; each row runs its callers (no permission, no access, access to the
 // connection project only, owner, administrator, single-user mode, no user).
 // A refusal stores nothing, broadcasts nothing, is logged and answers one
-// fixed error. A folder setter must reach every project in the named folder.
+// fixed text that names the refused message and its project. A folder setter must reach every project in the named folder.
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
@@ -177,7 +177,10 @@ function assertRefused(who, row, t, label) {
     assert.equal(t.sm._savedDefaultThinking, "adaptive", what + ": in-memory thinking unchanged");
   }
   assert.equal(t.sent.length, 1, what + ": one reply");
-  assert.deepEqual(t.sent[0], { type: "error", text: "Project settings access is not permitted" }, what);
+  var expected = { type: "error", text: "Project settings access is not permitted" };
+  // A folder is not a project: its refusal names no message.
+  if (label.charAt(0) === "\"") expected.refused = { type: row.type, slug: JSON.parse(label) };
+  assert.deepEqual(t.sent[0], expected, what);
   var lines = t.warnings.filter(function (w) { return w.indexOf("refused " + row.type + " for " + label) !== -1; });
   assert.equal(lines.length, 1, what + ": the refusal is logged with the type and target");
 }
