@@ -1,327 +1,299 @@
 "use strict";
 /**
- * Regression tests for lr-f22787 — scripts/generate-model-catalog.js, the
- * release-time GET /v1/models catalog generator that runs in CI only.
+ * scripts/generate-model-catalog.js, the release-time generator of the Claude
+ * model list. The script is run as the release workflow runs it, from a copy
+ * of its own tree; only its request for the page is answered by a local server.
  *
- * Covers:
- *   - fetchAllModels: full pagination via after_id (PR body requirement:
- *     paginate fully, the endpoint supports after_id/before_id up to
- *     limit=1000).
- *   - unionModels: additive union (PR body point (a) — retired models are
- *     never dropped, only unioned with fresh data).
- *   - A non-2xx response (401/402/403/429/5xx) surfaces as a thrown error
- *     from fetchAllModels — main()'s catch is what turns that into a
- *     graceful no-op exit; this test pins the error-surfacing half of that
- *     contract without invoking main() (which calls process.exit).
- *   - extractModelIdsFromHtml: the credential-free deprecations-page
- *     fallback parser (route (a) of the coordinator's required-fix follow-
- *     up). Verified against the LIVE page's real raw HTML during this task
- *     (not a browsing tool's markdown-converted view): model IDs appear only
- *     inside two specific tag/class shapes — a click-to-copy
- *     `<span ... data-state="closed" ...>` in the main status table, and a
- *     `<code class="relative inline bg-neutral-30 ...">` tag in every
- *     per-release deprecation-history table. A naive `claude-[\w.-]+` text
- *     scan (an earlier version of this parser) also matched inside
- *     `href="..."` navigation attributes and changelog anchor slugs,
- *     producing dozens of false positives (e.g. "claude-api-skill",
- *     "claude-on-vertex-ai") — these fixture tests pin that those false
- *     positives are excluded and only genuine tag-wrapped IDs are extracted.
- *
- * main() itself (the missing-ANTHROPIC_API_KEY / fetch-failure / empty-
- * response --> "leave the committed catalog untouched, exit 0" paths) calls
- * process.exit() by design (see the script's own header comment) and is
- * intentionally NOT invoked here — asserting its logging/early-return shape
- * would require mocking process.exit itself, which is a bigger hazard than
- * it's worth in a shared test process. The three early-return CONDITIONS
- * (no key / fetch throws / fresh.length === 0) are each independently
- * covered by the fetchAllModels/unionModels tests below, which is what
- * actually matters: the script's own header comment documents the
- * exit(0)-never-fails-the-build contract, and scripts/generate-model-
- * catalog.js's main() is a thin 15-line wrapper around exactly those three
- * checks plus a write — no independent logic to regress.
+ * The page below is cut from the vendor's model-deprecations page: the row
+ * markup is verbatim, the rows are written from data so that their order and
+ * number can be varied.
  */
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
+var fs = require("fs");
+var http = require("http");
+var os = require("os");
+var path = require("path");
+var execFile = require("child_process").execFile;
 
 var gen = require("../scripts/generate-model-catalog.js");
+var modelCatalog = require("../lib/model-catalog");
 
-function fakeResponse(status, statusText, body) {
-  return {
-    ok: status >= 200 && status < 300,
-    status: status,
-    statusText: statusText,
-    json: async function () { return body; },
-    text: async function () { return JSON.stringify(body); },
-  };
+var ROOT = path.join(__dirname, "..");
+var PAGE_URL = "https://platform.claude.com/docs/en/about-claude/model-deprecations";
+
+// ---------------------------------------------------------------------------
+// Today's page
+// ---------------------------------------------------------------------------
+
+var MAIN = [
+  ["claude-fable-5-2", "Active"], ["claude-mythos-5-2", "Active"],
+  ["claude-fable-5-1", "Active"], ["claude-mythos-5-1", "Active"],
+  ["claude-fable-5", "Active"], ["claude-mythos-5", "Active"],
+  ["claude-mythos-preview", "Deprecated"],
+  ["claude-opus-5-6", "Active"], ["claude-opus-5-5", "Active"], ["claude-opus-5", "Active"],
+  ["claude-opus-4-8", "Active"], ["claude-opus-4-7", "Active"], ["claude-opus-4-6", "Active"],
+  ["claude-opus-4-5-20251101", "Deprecated"],
+  ["claude-opus-4-1-20250805", "Retired"], ["claude-opus-4-20250514", "Retired"],
+  ["claude-sonnet-5-6", "Active"], ["claude-sonnet-5-5", "Active"], ["claude-sonnet-5", "Active"],
+  ["claude-sonnet-4-6", "Active"],
+  ["claude-sonnet-4-5-20250929", "Retired"], ["claude-sonnet-4-20250514", "Retired"],
+  ["claude-3-7-sonnet-20250219", "Retired"],
+  ["claude-haiku-5-5", "Active"], ["claude-haiku-4-5-20251001", "Active"],
+  ["claude-3-5-haiku-20241022", "Retired"], ["claude-3-haiku-20240307", "Retired"],
+];
+
+// One entry per deprecation table: [retirement date, deprecated, replacements].
+var HISTORY = [
+  [["January 22, 2027", "claude-opus-4-5-20251101", ["claude-opus-5-6", "claude-opus-5-5"]]],
+  [["November 30, 2026", "claude-sonnet-4-5-20250929", ["claude-sonnet-5-6"]]],
+  [["August 5, 2026", "claude-opus-4-1-20250805", ["claude-opus-4-8"]]],
+  [["June 15, 2026", "claude-sonnet-4-20250514", ["claude-sonnet-5-5"]],
+    ["June 15, 2026", "claude-opus-4-20250514", ["claude-opus-4-8"]]],
+  [["April 20, 2026", "claude-3-haiku-20240307", ["claude-haiku-4-5-20251001"]]],
+  [["February 19, 2026", "claude-3-5-haiku-20241022", ["claude-haiku-4-5-20251001"]]],
+  [["February 19, 2026", "claude-3-7-sonnet-20250219", ["claude-sonnet-5-5"]]],
+  [["October 28, 2025", "claude-3-5-sonnet-20240620", ["claude-sonnet-5-5"]],
+    ["October 28, 2025", "claude-3-5-sonnet-20241022", ["claude-sonnet-5-5"]]],
+  [["January 5, 2026", "claude-3-opus-20240229", ["claude-opus-4-8"]]],
+  [["July 21, 2025", "claude-2.0", ["claude-opus-4-8"]],
+    ["July 21, 2025", "claude-2.1", ["claude-opus-4-8"]],
+    ["July 21, 2025", "claude-3-sonnet-20240229", ["claude-sonnet-5-5"]]],
+  [["November 6, 2024", "claude-1.0", ["claude-haiku-4-5-20251001"]],
+    ["November 6, 2024", "claude-1.1", ["claude-haiku-4-5-20251001"]],
+    ["November 6, 2024", "claude-1.2", ["claude-haiku-4-5-20251001"]],
+    ["November 6, 2024", "claude-1.3", ["claude-haiku-4-5-20251001"]],
+    ["November 6, 2024", "claude-instant-1.0", ["claude-haiku-4-5-20251001"]],
+    ["November 6, 2024", "claude-instant-1.1", ["claude-haiku-4-5-20251001"]],
+    ["November 6, 2024", "claude-instant-1.2", ["claude-haiku-4-5-20251001"]]],
+];
+
+function mainRow(row) {
+  return '<tr><td class="docs-nowrap"><span role="button" tabindex="0" id="_R_gq6e6b4lubtqbsdivd5urdalb_" data-base-ui-tooltip-trigger="" aria-label="Copy model ID ' + row[0] + '" data-inherit-color="" class="cds-reset cds-text-link cds-text-link-underline inline text-inherit cursor-pointer no-underline" data-cds="TextLink"><code class="docs-model-id font-mono">' + row[0] + '</code></span></td><td class="docs-nowrap">' + row[1] + '</td><td class="docs-nowrap">N/A</td><td>Not sooner than November 9, 2027</td></tr>';
 }
 
-test.afterEach(function () {
-  delete global.fetch;
-});
+// The span-without-code shape the page had before.
+function olderMainRow(row) {
+  return '<tr><td><span class="inline-block cursor-pointer select-none px-1 py-0.5 font-mono" data-state="closed">' + row[0] + '</span></td>\n<td>' + row[1] + '</td><td>N/A</td><td>N/A</td></tr>';
+}
 
-test("lr-f22787: fetchAllModels paginates fully via after_id until has_more is false", async function () {
-  var calls = [];
-  global.fetch = async function (url) {
-    var u = new URL(url);
-    calls.push(u.searchParams.get("after_id"));
-    if (!u.searchParams.get("after_id")) {
-      return fakeResponse(200, "OK", {
-        data: [
-          { id: "claude-opus-4-6", display_name: "Claude Opus 4.6", created_at: "2026-06-01T00:00:00Z" },
-          { id: "claude-opus-4-5", display_name: "Claude Opus 4.5", created_at: "2025-11-24T00:00:00Z" },
-        ],
-        has_more: true,
-      });
-    }
-    return fakeResponse(200, "OK", {
-      data: [{ id: "claude-opus-4", display_name: "Claude Opus 4", created_at: "2025-01-01T00:00:00Z" }],
-      has_more: false,
+function historyRow(row) {
+  var replacements = row[2].map(function (id) { return "<code>" + id + "</code>"; }).join(" or ");
+  return '<tr><td style="text-align:left" class="docs-nowrap">' + row[0] + '</td><td style="text-align:left"><code>' + row[1] + '</code></td><td style="text-align:left">' + replacements + "</td></tr>";
+}
+
+var PARAMETER_TABLE = '<table><thead><tr><th>Parameter</th><th>Status</th><th>Behavior</th><th>Recommended replacement</th></tr></thead><tbody><tr><td><code>temperature</code>, <code>top_p</code>, <code>top_k</code></td><td>Removed in <a href="/docs/en/api/migration-2026-10-21#sampling-parameters">API version <code data-link-continues="before">2026-10-21</code></a></td><td>Returns a 400 error.</td><td>Omit and use <a href="/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices">prompting</a> to guide model behavior.</td></tr></tbody></table>';
+
+var NAVIGATION = '<a href="/docs/en/build-with-claude/claude-on-vertex-ai#api-model-ids">claude-on-vertex-ai</a><p>claude-opus-9 in prose</p>';
+
+function page(options) {
+  var o = options || {};
+  var main = o.main || MAIN;
+  var history = o.history || HISTORY;
+  var row = o.row || mainRow;
+  var html = NAVIGATION;
+  if (main.length) {
+    html += '<table><thead><tr><th scope="col">API model name</th><th scope="col">Current state</th><th scope="col">Deprecated</th><th scope="col">Tentative retirement date</th></tr></thead><tbody>' + main.map(row).join("") + "</tbody></table>";
+  }
+  history.forEach(function (rows) {
+    html += "<table><thead><tr><th>Retirement date</th><th>Deprecated model</th><th>Recommended replacement</th></tr></thead><tbody>" + rows.map(historyRow).join("") + "</tbody></table>";
+  });
+  return html + PARAMETER_TABLE;
+}
+
+function reversedPage() {
+  return page({ main: MAIN.slice().reverse(), history: HISTORY.slice().reverse() });
+}
+
+// ---------------------------------------------------------------------------
+// Lists
+// ---------------------------------------------------------------------------
+
+// The list as committed on 2026-07-31.
+var JULY = {
+  active: ["claude-fable-5", "claude-haiku-4-5-20251001", "claude-opus-4-5-20251101", "claude-opus-4-6",
+    "claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-sonnet-4-5-20250929", "claude-sonnet-4-6",
+    "claude-sonnet-5"],
+  deprecated: ["claude-opus-4-1-20250805"],
+  retired: ["claude-1.0", "claude-1.1", "claude-1.2", "claude-1.3", "claude-2.0", "claude-2.1",
+    "claude-3-5-haiku-20241022", "claude-3-5-sonnet-20240620", "claude-3-5-sonnet-20241022",
+    "claude-3-7-sonnet-20250219", "claude-3-haiku-20240307", "claude-3-opus-20240229",
+    "claude-3-sonnet-20240229", "claude-instant-1.0", "claude-instant-1.1", "claude-instant-1.2",
+    "claude-opus-4-20250514", "claude-sonnet-4-20250514"],
+};
+
+function statuses(lists) {
+  var out = {};
+  Object.keys(lists).forEach(function (status) {
+    lists[status].forEach(function (id) { out[id] = status; });
+  });
+  return out;
+}
+
+var ADDED = ["claude-fable-5-1", "claude-fable-5-2", "claude-haiku-5-5", "claude-opus-5-5", "claude-opus-5-6",
+  "claude-sonnet-5-5", "claude-sonnet-5-6"];
+var CHANGED = {
+  "claude-opus-4-1-20250805": "retired",
+  "claude-opus-4-5-20251101": "deprecated",
+  "claude-sonnet-4-5-20250929": "retired",
+};
+
+var TODAY = Object.assign(statuses(JULY), CHANGED);
+ADDED.forEach(function (id) { TODAY[id] = "active"; });
+
+function catalogText(byId) {
+  var models = Object.keys(byId).sort().map(function (id) {
+    return { id: id, displayName: id, createdAt: null, status: byId[id] };
+  });
+  return JSON.stringify({ generatedAt: "2026-07-31T16:37:55.539Z", source: "deprecations-page", models: models }, null, 2) + "\n";
+}
+
+function statusesOf(models) {
+  var out = {};
+  models.forEach(function (m) { out[m.id] = m.status; });
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Running the script
+// ---------------------------------------------------------------------------
+
+// Sends the script's one request to the local server and refuses any other;
+// shortens its time limit so that an unanswered request ends quickly.
+var PRELOAD = [
+  "var real = global.fetch;",
+  "global.fetch = function (url, init) {",
+  "  if (String(url) !== " + JSON.stringify(PAGE_URL) + ") {",
+  "    return Promise.reject(new Error('unexpected request: ' + url));",
+  "  }",
+  "  return real(process.env.TEST_PAGE_ADDRESS, init);",
+  "};",
+  "var timeout = AbortSignal.timeout.bind(AbortSignal);",
+  "AbortSignal.timeout = function () { return timeout(2000); };",
+].join("\n");
+
+// reply: a string served with 200, a number as an error status, null for no answer.
+async function runScript(reply, committed) {
+  var dir = fs.mkdtempSync(path.join(os.tmpdir(), "catalog-"));
+  ["scripts/generate-model-catalog.js", "lib/model-families.js"].forEach(function (file) {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, file), path.join(dir, file));
+  });
+  var catalogPath = path.join(dir, "lib", "generated", "claude-model-catalog.json");
+  fs.mkdirSync(path.dirname(catalogPath), { recursive: true });
+  fs.writeFileSync(catalogPath, committed);
+  fs.writeFileSync(path.join(dir, "preload.js"), PRELOAD);
+
+  var server = http.createServer(function (req, res) {
+    if (reply === null) return;
+    res.statusCode = typeof reply === "number" ? reply : 200;
+    res.end(typeof reply === "number" ? "error" : reply);
+  });
+  await new Promise(function (resolve) { server.listen(0, "127.0.0.1", resolve); });
+  try {
+    var env = Object.assign({}, process.env, {
+      TEST_PAGE_ADDRESS: "http://127.0.0.1:" + server.address().port + "/",
+      // A key in the environment changes nothing: the page is the one source.
+      ANTHROPIC_API_KEY: "test-key",
     });
-  };
-
-  var models = await gen.fetchAllModels("fake-key");
-  assert.equal(models.length, 3, "all pages must be collected");
-  assert.deepEqual(models.map(function (m) { return m.id; }), ["claude-opus-4-6", "claude-opus-4-5", "claude-opus-4"]);
-  assert.equal(calls.length, 2, "exactly two requests: first page (no after_id) then the follow-up page");
-  assert.equal(calls[1], "claude-opus-4-5", "the second request's after_id must be the last id of the first page");
-});
-
-test("lr-f22787: fetchAllModels requests limit=1000 (the documented maximum) on every page", async function () {
-  var seenLimits = [];
-  global.fetch = async function (url) {
-    var u = new URL(url);
-    seenLimits.push(u.searchParams.get("limit"));
-    return fakeResponse(200, "OK", { data: [], has_more: false });
-  };
-  await gen.fetchAllModels("fake-key");
-  assert.deepEqual(seenLimits, ["1000"]);
-});
-
-test("lr-f22787: fetchAllModels stops when a page returns has_more:true but zero entries (defensive, avoids an infinite loop)", async function () {
-  global.fetch = async function () {
-    return fakeResponse(200, "OK", { data: [], has_more: true });
-  };
-  var models = await gen.fetchAllModels("fake-key");
-  assert.deepEqual(models, []);
-});
-
-test("lr-f22787: fetchAllModels throws on a non-2xx response (401/403/429/5xx) so the caller can degrade gracefully", async function () {
-  global.fetch = async function () {
-    return fakeResponse(401, "Unauthorized", { error: "invalid api key" });
-  };
-  await assert.rejects(function () { return gen.fetchAllModels("bad-key"); }, /GET \/v1\/models failed: 401/);
-});
-
-test("lr-f22787: fetchAllModels normalizes each entry to {id, displayName, createdAt, status}, falling back to id when display_name is absent", async function () {
-  global.fetch = async function () {
-    return fakeResponse(200, "OK", {
-      data: [{ id: "claude-haiku-4-5" }], // no display_name, no created_at
-      has_more: false,
+    var result = await new Promise(function (resolve) {
+      execFile(process.execPath, ["--require", path.join(dir, "preload.js"), path.join(dir, "scripts", "generate-model-catalog.js")],
+        { env: env, timeout: 30000 }, function (err, stdout, stderr) {
+          resolve({ code: err ? err.code : 0, stdout: stdout, output: stdout + stderr });
+        });
     });
-  };
-  var models = await gen.fetchAllModels("fake-key");
-  // status: "active" — GET /v1/models omits retired IDs outright, so every
-  // entry it returns is active by construction (see fetchAllModels's own
-  // comment on this in scripts/generate-model-catalog.js).
-  assert.deepEqual(models, [{ id: "claude-haiku-4-5", displayName: "claude-haiku-4-5", createdAt: null, status: "active" }]);
-});
-
-// ---------------------------------------------------------------------------
-// unionModels — additive merge (PR body point (a))
-// ---------------------------------------------------------------------------
-
-test("lr-f22787: unionModels keeps an existing entry that the fresh fetch no longer returns (retired-model additivity)", function () {
-  var existing = [{ id: "claude-opus-3", displayName: "Claude Opus 3" }];
-  var fresh = [{ id: "claude-opus-4-6", displayName: "Claude Opus 4.6" }];
-  var merged = gen.unionModels(existing, fresh);
-  var ids = merged.map(function (m) { return m.id; });
-  assert.ok(ids.indexOf("claude-opus-3") !== -1, "a retired model dropped from the live response must still be present — additive, never overwrite");
-  assert.ok(ids.indexOf("claude-opus-4-6") !== -1);
-});
-
-test("lr-f22787: unionModels lets fresh data win on conflicting fields for the same id", function () {
-  var existing = [{ id: "claude-opus-4-6", displayName: "Stale Name" }];
-  var fresh = [{ id: "claude-opus-4-6", displayName: "Claude Opus 4.6" }];
-  var merged = gen.unionModels(existing, fresh);
-  assert.equal(merged.length, 1);
-  assert.equal(merged[0].displayName, "Claude Opus 4.6");
-});
-
-test("lr-f22787: unionModels sorts the merged result by id for a stable diff in the committed catalog file", function () {
-  var merged = gen.unionModels(
-    [{ id: "claude-sonnet-4-6" }],
-    [{ id: "claude-opus-4-6" }, { id: "claude-haiku-4-5" }]
-  );
-  assert.deepEqual(merged.map(function (m) { return m.id; }), ["claude-haiku-4-5", "claude-opus-4-6", "claude-sonnet-4-6"]);
-});
-
-test("lr-f22787: unionModels handles empty existing/fresh arrays", function () {
-  assert.deepEqual(gen.unionModels([], []), []);
-  assert.deepEqual(gen.unionModels([], [{ id: "a" }]).map(function (m) { return m.id; }), ["a"]);
-  assert.deepEqual(gen.unionModels([{ id: "a" }], []).map(function (m) { return m.id; }), ["a"]);
-});
-
-// ---------------------------------------------------------------------------
-// extractModelIdsFromHtml — deprecations-page fallback parser
-// ---------------------------------------------------------------------------
-
-// A minimal fixture mirroring the REAL page's confirmed shapes: the main
-// status table's click-to-copy <span data-state="closed"> widget, a
-// per-release history table's <code class="...bg-neutral-30..."> tag, and —
-// critically — navigation noise (an href with a claude-* path segment, and
-// a changelog anchor slug) that a naive text scan would incorrectly match
-// but this tag-scoped parser must not.
-var FIXTURE_HTML = [
-  '<div class="overflow-x-auto my-6 text-body"><table class="w-full border-collapse"><thead><tr>',
-  '<th>API model name</th><th>Current state</th><th>Deprecated</th><th>Tentative retirement date</th>',
-  '</tr></thead><tbody>',
-  '<tr><td><span class="inline-block cursor-pointer select-none px-1 py-0.5 font-mono" data-state="closed">claude-opus-5</span></td>',
-  '<td>Active</td><td>N/A</td><td>Not sooner than July 24, 2027</td></tr>',
-  '<tr><td><span class="inline-block cursor-pointer select-none px-1 py-0.5 font-mono" data-state="closed">claude-sonnet-4-6</span></td>',
-  '<td>Active</td><td>N/A</td><td>Not sooner than February 17, 2027</td></tr>',
-  '</tbody></table></div>',
-  '<table><thead><tr><th>Retirement date</th><th>Deprecated model</th><th>Recommended replacement</th></tr></thead><tbody>',
-  '<tr><td>June 15, 2026</td>',
-  '<td><code class="relative inline bg-neutral-30 px-2 py-0.5 rounded text-body font-mono break-words box-decoration-clone">claude-sonnet-4-20250514</code></td>',
-  '<td><code class="relative inline bg-neutral-30 px-2 py-0.5 rounded text-body font-mono break-words box-decoration-clone">claude-sonnet-4-6</code></td></tr>',
-  '</tbody></table>',
-  // Non-model parameter names reusing the identical <code> class, from the
-  // page's final "Parameter / Status / Behavior" table — must be excluded
-  // by the leading "claude-" value check, not by tag shape alone.
-  '<table><tbody><tr><td><code class="relative inline bg-neutral-30 px-2 py-0.5 rounded text-body font-mono break-words box-decoration-clone">temperature</code></td></tr></tbody></table>',
-  // Navigation noise that a naive text scan (an earlier version of this
-  // parser) incorrectly matched — must be excluded entirely.
-  '<a href="/docs/en/build-with-claude/claude-on-vertex-ai#api-model-ids">Claude on Vertex AI</a>',
-  '<a href="/docs/en/agents-and-tools/agent-skills/claude-api-skill">claude-api-skill docs</a>',
-  '<a href="#2026-04-14-claude-sonnet-4-and-claude-opus-4-models">changelog anchor</a>',
-].join('\n');
-
-test("lr-f22787: extractModelIdsFromHtml pulls model IDs from the main status table's data-state=\"closed\" span widget", function () {
-  var ids = gen.extractModelIdsFromHtml(FIXTURE_HTML);
-  assert.ok(ids.indexOf("claude-opus-5") !== -1);
-  assert.ok(ids.indexOf("claude-sonnet-4-6") !== -1);
-});
-
-test("lr-f22787: extractModelIdsFromHtml pulls model IDs from a per-release history table's bg-neutral-30 code tag", function () {
-  var ids = gen.extractModelIdsFromHtml(FIXTURE_HTML);
-  assert.ok(ids.indexOf("claude-sonnet-4-20250514") !== -1);
-});
-
-test("lr-f22787: extractModelIdsFromHtml excludes non-model parameter names that reuse the identical bg-neutral-30 code class", function () {
-  var ids = gen.extractModelIdsFromHtml(FIXTURE_HTML);
-  assert.equal(ids.indexOf("temperature"), -1, "tag shape alone is not sufficient — the value must also start with claude-");
-});
-
-test("lr-f22787: extractModelIdsFromHtml never matches inside href navigation attributes or changelog anchor slugs", function () {
-  var ids = gen.extractModelIdsFromHtml(FIXTURE_HTML);
-  assert.equal(ids.indexOf("claude-on-vertex-ai"), -1);
-  assert.equal(ids.indexOf("claude-api-skill"), -1);
-  assert.equal(ids.indexOf("claude-sonnet-4-and-claude-opus-4-models"), -1);
-});
-
-test("lr-f22787: extractModelIdsFromHtml deduplicates an ID that appears in both a span and a code tag", function () {
-  var ids = gen.extractModelIdsFromHtml(FIXTURE_HTML);
-  var count = ids.filter(function (id) { return id === "claude-sonnet-4-6"; }).length;
-  assert.equal(count, 1, "claude-sonnet-4-6 appears in both the main table (span) and the history table (code) in the fixture — must be deduplicated");
-});
-
-test("lr-f22787: extractModelIdsFromHtml returns a sorted array", function () {
-  var ids = gen.extractModelIdsFromHtml(FIXTURE_HTML);
-  var sorted = ids.slice().sort();
-  assert.deepEqual(ids, sorted);
-});
-
-test("lr-f22787: extractModelIdsFromHtml returns an empty array for HTML with no matching tag shapes", function () {
-  assert.deepEqual(gen.extractModelIdsFromHtml('<p>claude-opus-5 mentioned in plain prose, not in a matching tag</p>'), []);
-});
-
-test("lr-f22787: fetchDeprecationsPageModels normalizes extracted ids to {id, displayName, createdAt:null, status}", async function () {
-  global.fetch = async function () {
-    return {
-      ok: true,
-      status: 200,
-      statusText: "OK",
-      text: async function () { return FIXTURE_HTML; },
-    };
-  };
-  var models = await gen.fetchDeprecationsPageModels();
-  var opus5 = models.filter(function (m) { return m.id === "claude-opus-5"; })[0];
-  assert.ok(opus5);
-  // claude-opus-5 in FIXTURE_HTML's main status table is "Active".
-  assert.deepEqual(opus5, { id: "claude-opus-5", displayName: "claude-opus-5", createdAt: null, status: "active" });
-});
-
-test("lr-f22787: fetchDeprecationsPageModels throws on a non-2xx response", async function () {
-  global.fetch = async function () {
-    return { ok: false, status: 503, statusText: "Service Unavailable", text: async function () { return ""; } };
-  };
-  await assert.rejects(function () { return gen.fetchDeprecationsPageModels(); }, /GET .* failed: 503/);
-});
-
-// ---------------------------------------------------------------------------
-// resolveFreshModels — API-first, deprecations-page fallback
-// ---------------------------------------------------------------------------
-
-test("lr-f22787: resolveFreshModels falls back to the deprecations page when ANTHROPIC_API_KEY is unset", async function () {
-  var originalKey = process.env.ANTHROPIC_API_KEY;
-  delete process.env.ANTHROPIC_API_KEY;
-  global.fetch = async function () {
-    return {
-      ok: true,
-      status: 200,
-      statusText: "OK",
-      text: async function () { return FIXTURE_HTML; },
-    };
-  };
-  try {
-    var resolved = await gen.resolveFreshModels();
-    assert.ok(resolved);
-    assert.equal(resolved.source, "deprecations-page");
-    assert.ok(resolved.fresh.length > 0);
+    result.after = fs.readFileSync(catalogPath, "utf8");
+    return result;
   } finally {
-    if (originalKey !== undefined) process.env.ANTHROPIC_API_KEY = originalKey;
+    server.closeAllConnections();
+    server.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Reading the page
+// ---------------------------------------------------------------------------
+
+test("every model of the main table is read with its state, and one only in a deprecation table is retired", function () {
+  var read = gen.readModelsFromHtml(page());
+  MAIN.forEach(function (row) {
+    assert.equal(read.stated[row[0]], row[1].toLowerCase(), row[0]);
+  });
+  var mainIds = MAIN.map(function (row) { return row[0]; });
+  var onlyHistory = HISTORY.flat().map(function (row) { return row[1]; })
+    .filter(function (id) { return mainIds.indexOf(id) === -1; });
+  onlyHistory.forEach(function (id) { assert.equal(read.stated[id], "retired", id); });
+  assert.deepEqual(Object.keys(read.stated).sort(), mainIds.concat(onlyHistory).sort(), "nothing else is read as a model");
+});
+
+test("a cell that names two models gives both, and neither overrides what the main table says", function () {
+  var read = gen.readModelsFromHtml(page({
+    main: [["claude-opus-5-6", "Deprecated"]],
+    history: [HISTORY[0]],
+  }));
+  assert.deepEqual(read.suggested.sort(), ["claude-opus-5-5", "claude-opus-5-6"]);
+  assert.equal(read.stated["claude-opus-5-6"], "deprecated");
+  assert.equal(read.stated["claude-opus-5-5"], undefined, "a recommendation states no state");
+});
+
+// ---------------------------------------------------------------------------
+// The script
+// ---------------------------------------------------------------------------
+
+var UNTOUCHED = [
+  { name: "the same list in today's markup", reply: page(), committed: TODAY },
+  { name: "the same list in another order", reply: reversedPage(), committed: TODAY },
+  { name: "the same list in the older markup", reply: page({ row: olderMainRow }), committed: TODAY },
+  { name: "a page with few models", reply: page({ main: [["claude-opus-5", "Active"]], history: [] }), committed: TODAY },
+  { name: "a page with no model", reply: "<html><body>moved</body></html>", committed: TODAY, warns: true },
+  { name: "a page without the main table", reply: page({ main: [] }), committed: TODAY, warns: true },
+  { name: "an error", reply: 503, committed: TODAY, warns: true },
+  { name: "a time-out", reply: null, committed: TODAY, warns: true },
+];
+
+test("the committed file stays byte for byte when no model has changed or none is found", async function (t) {
+  for (var row of UNTOUCHED) {
+    await t.test(row.name, async function () {
+      var committed = catalogText(row.committed);
+      var result = await runScript(row.reply, committed);
+      assert.equal(result.code, 0, result.output);
+      assert.equal(result.after, committed);
+      assert.equal(/^::warning /m.test(result.stdout), Boolean(row.warns), result.output);
+      assert.doesNotMatch(result.output, /unexpected request/);
+    });
   }
 });
 
-test("lr-f22787: resolveFreshModels falls back to the deprecations page when the API call fails", async function () {
-  var originalKey = process.env.ANTHROPIC_API_KEY;
-  process.env.ANTHROPIC_API_KEY = "fake-key-for-test";
-  var callCount = 0;
-  global.fetch = async function (url) {
-    callCount++;
-    var isApiCall = String(url).indexOf("api.anthropic.com") !== -1;
-    if (isApiCall) {
-      return { ok: false, status: 401, statusText: "Unauthorized", text: async function () { return ""; } };
-    }
-    return {
-      ok: true,
-      status: 200,
-      statusText: "OK",
-      text: async function () { return FIXTURE_HTML; },
-    };
-  };
-  try {
-    var resolved = await gen.resolveFreshModels();
-    assert.ok(resolved);
-    assert.equal(resolved.source, "deprecations-page");
-    assert.ok(callCount >= 2, "must attempt the API first, then fall back");
-  } finally {
-    if (originalKey !== undefined) process.env.ANTHROPIC_API_KEY = originalKey;
-    else delete process.env.ANTHROPIC_API_KEY;
-  }
+test("a new id or another status is written, and the picker then follows the page", async function () {
+  var result = await runScript(page(), catalogText(statuses(JULY)));
+  assert.equal(result.code, 0, result.output);
+  var models = JSON.parse(result.after).models;
+  assert.deepEqual(statusesOf(models), TODAY, "every mythos model is left out, every earlier entry stays");
+
+  var offered = modelCatalog.applyRetiredMarking(
+    modelCatalog.mergeModelCatalog([], modelCatalog.filterSelectableCatalogModels(models)));
+  var byValue = {};
+  offered.forEach(function (m) { byValue[m.value] = m; });
+  Object.keys(TODAY).forEach(function (id) {
+    assert.equal(Boolean(byValue[id]), TODAY[id] !== "retired", id);
+    if (byValue[id]) assert.equal(Boolean(byValue[id].isDeprecated), TODAY[id] === "deprecated", id);
+  });
 });
 
-test("lr-f22787: resolveFreshModels returns null when both sources fail — caller must leave the committed catalog untouched", async function () {
-  var originalKey = process.env.ANTHROPIC_API_KEY;
-  delete process.env.ANTHROPIC_API_KEY;
-  global.fetch = async function () {
-    return { ok: false, status: 500, statusText: "Internal Server Error", text: async function () { return ""; } };
-  };
-  try {
-    var resolved = await gen.resolveFreshModels();
-    assert.equal(resolved, null);
-  } finally {
-    if (originalKey !== undefined) process.env.ANTHROPIC_API_KEY = originalKey;
-  }
+test("only what the page states changes a committed entry", async function () {
+  var committed = Object.assign({}, TODAY, { "claude-opus-5-5": "deprecated" });
+  var result = await runScript(page({
+    main: [
+      ["claude-opus-5", "Deprecated<sup>1</sup>"],
+      ["claude-opus-4-8", "Suspended"],
+      ["claude-opus-9", "Suspended"],
+      ["claude-mythos-5", "Retired"],
+    ],
+    history: [HISTORY[0]],
+  }), catalogText(committed));
+  assert.equal(result.code, 0, result.output);
+  assert.deepEqual(statusesOf(JSON.parse(result.after).models), Object.assign({}, committed, { "claude-opus-5": "deprecated" }),
+    "a recommendation and an unknown state word change nothing, and an unknown state adds nothing");
+  assert.match(result.stdout, /^::warning .*claude-opus-4-8.*claude-opus-9/m);
 });
