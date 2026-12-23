@@ -141,24 +141,29 @@ The callback returns `{ behavior: "allow" | "deny", updatedInput }`. Use `isAppr
 
 ### 7. Abort flow
 
-Clicking stop in the UI sends `{ type: "stop" }`. The server sets `session.taskStopRequested = true` and calls `session.abortController.abort()`.
+Every way a turn is stopped goes through `stopTurn` (`lib/session-end.js`): it asks the query (`requestStop()`) and fires the session's abort signal, which fires only once. The Stop button and the background tasks panel also set `session.taskStopRequested`.
 
-The Codex adapter listens to the abort signal and calls `handle.abort()`, which:
-1. Sets `state.aborted = true`
-2. Sends the `turn/interrupt` request to app-server (not a notification) with `{ threadId, turnId }`. A turn whose id is not known yet is interrupted as soon as it is. A refusal, no answer within five seconds and the end of the process are written to the log; the console shows the turn as ended in those cases too.
-3. Resolves `turnResolve` and `endIterator()`
+A stopped turn that was asked for stays shown as running until it has ended:
 
-`sdk-bridge.js` post-loop then checks `session.taskStopRequested` and sends the interrupted message + done event. `done` triggers `stopThinking()`, `finalizeAssistantBlock()`, etc on the client.
+1. `turn/interrupt` is sent as a request with `{ threadId, turnId }`; a turn whose id is not known yet is interrupted as soon as it is. Approvals the turn asks for, open ones included, are declined, its output is not shown, and `close()` leaves the stream open.
+2. The stream ends when Codex answers the interrupt, the turn completes or fails, `turn/start` fails or the process exits.
+3. On a refusal, or no answer within five seconds, the adapter takes the app-server out of use for new conversations. When no turn that nobody stopped is under way on it (a `!` command counts), it ends the process, which ends the turn. Otherwise the session says once that the turn may still be running, and another Stop asks again.
+4. A conversation stays with the process that has it loaded for as long as that process lives, because Codex refuses to resume it on another one. Its turns go on there, which postpones the end; when the process ends, its query ends with it and its next message resumes the thread on a new process. A resume that arrives while the process is being ended waits for its exit. The same holds for a process retired because the Codex binary changed. A query under another environment or account does not run on it.
+5. A message sent while the turn is stopping, or while the process is being ended, waits in `session.pendingMessages` and is sent afterwards. Ending or deleting the session drops it.
+
+With no turn asked for, and at the shutdown of the adapter, the stream ends at once. A turn nobody stopped whose process exits ends with a line that says so.
+
+`sdk-bridge.js` post-loop sends the interrupted message and the done event when `session.taskStopRequested` is set, or when Codex did not take the stop. `done` triggers `stopThinking()`, `finalizeAssistantBlock()`, etc on the client.
+
+A fork of the thread is refused while a stop is not confirmed.
 
 ### 8. Event filter after abort
 
-After `state.aborted = true`, ignore most events but let these through:
-- `turn/completed` (may still arrive)
+After `state.aborted = true`, only these are read:
+- `turn/completed`
 - `turn/failed`
 - `serverRequest/resolved`
 - `thread/status/changed`
-
-This matters when the server replies to the in-flight `turn/interrupt`.
 
 ### 9. Thread ID filtering
 
