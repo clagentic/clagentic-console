@@ -374,3 +374,73 @@ test("a loop made through the console says who made it", async function () {
   assert.equal(made.madeBy, "bob");
   assert.equal(made.takenBy, undefined);
 });
+
+// The loop module alone, with the console's own rights: os-users mode needs a
+// second account for anything that reads a loop's files, and these read none.
+function bareEngine(osUsers) {
+  var noop = function () {};
+  var repo = fs.mkdtempSync(path.join(server.home, "bare-"));
+  var made = require("../lib/project-loop").attachLoop({
+    cwd: repo, slug: "alpha", osUsers: osUsers,
+    rights: require("../lib/rights").createRights({
+      users: require("../lib/users"), osUsers: osUsers, projects: new Map(),
+      projectAccess: { resolve: function () { return { visibility: "public", ownerId: server.people.erin.id }; } },
+    }),
+    sm: { sessions: new Map(), setResolveLoopInfo: noop, saveSessionFile: noop, broadcastSessionList: noop },
+    sdk: {}, send: noop, sendTo: noop, sendToSession: noop, pushModule: null,
+    getHubSchedules: function () { return []; }, getStatus: noop,
+    getLinuxUserForSession: function () { return null; }, onProcessingChanged: noop, hydrateImageRefs: noop,
+  });
+  made.stopTimer();
+  return made;
+}
+
+test("in os-users mode too, stopping and pausing leave a loop with its person and removing is refused", async function (t) {
+  var asBob = { readyState: 1, _clagenticUser: { id: server.people.bob.id, username: "bob", displayName: "bob" } };
+  var rows = PAUSES.concat({ name: "loop_stop", send: function () { return { type: "loop_stop" }; } });
+  for (var row of rows) {
+    await t.test(row.name, function () {
+      var made = bareEngine(true);
+      var record = made.importSchedule({ name: "n", cron: "0 3 * * *", enabled: true, personId: server.people.alice.id });
+      if (row.name === "loop_stop") Object.assign(made.loopState, { active: true, phase: "executing", loopId: record.id, personId: server.people.alice.id });
+      made.handleLoopMessage(asBob, row.send(record.id));
+      made.handleLoopMessage(asBob, { type: "loop_registry_remove", id: record.id });
+      var after = made.loopRegistry.getById(record.id);
+      assert.equal(after.personId, server.people.alice.id);
+      assert.equal(row.name === "loop_stop" ? after.stoppedBy : after.pausedBy, "bob");
+      assert.equal(after.takenBy, undefined);
+      made.loopState.active = false;
+    });
+  }
+});
+
+test("the one user of a console does as before, and nothing names anybody", function () {
+  var made = bareEngine(false);
+  var record = made.importSchedule({ name: "n", cron: "0 3 * * *", enabled: true });
+  made.handleLoopMessage({ readyState: 1 }, { type: "loop_registry_toggle", id: record.id });
+  made.handleLoopMessage({ readyState: 1 }, { type: "loop_registry_rename", id: record.id, name: "renamed" });
+  assert.deepEqual(["name", "madeBy", "takenBy", "pausedBy"].map(function (k) { return made.loopRegistry.getById(record.id)[k]; }), ["renamed", undefined, undefined, undefined]);
+  made.handleLoopMessage({ readyState: 1 }, { type: "loop_registry_remove", id: record.id });
+  assert.equal(made.loopRegistry.getById(record.id), null);
+});
+
+test("the page asks before a loop becomes the reader's, and names its people", async function () {
+  var { store } = await import("../lib/public/modules/store.js");
+  var people = await import("../lib/public/modules/loop-people.js");
+  var asked = [];
+  var had = globalThis.window;
+  globalThis.window = { confirm: function (text) { asked.push(text); return false; } };
+  try {
+    store.set({ myUserId: "me" });
+    assert.equal(people.confirmTakeover({ personId: "me" }), true);
+    assert.equal(people.confirmTakeover({}), true);
+    assert.deepEqual(asked, []);
+    assert.equal(people.confirmTakeover({ personId: "another" }), false);
+    assert.deepEqual(asked, [people.TAKEOVER_QUESTION]);
+    assert.match(people.loopPeopleText({ madeBy: "a", takenBy: "b", takenAt: 1, pausedBy: "c", stoppedBy: "d" }), /^Made by a · Taken over by b on .+ · Paused by c · Stopped by d$/);
+    assert.equal(people.loopPeopleText({}), "");
+  } finally {
+    globalThis.window = had;
+    store.set({ myUserId: null });
+  }
+});

@@ -159,6 +159,15 @@ test("a text of an author who lost access is not sent, says why and is not made 
   }
 });
 
+test("a text written without an author is sent as before", function () {
+  return withClock(function () { return { text: "refused", unknown: false }; }, async function (made, clock, sent) {
+    made.create("alpha", { target: { sessionId: String(session.localId), sessionIdKind: "console" }, session: session, kind: "once", at: clock.now, text: "older", createdBy: "browser:bob" });
+    made.tick();
+    await harness.settle(20);
+    assert.deepEqual(sent, ["older"]);
+  });
+});
+
 test("an author who cannot be asked about is waited for", function () {
   var answer = { text: "the access of its author could not be checked.", unknown: true };
   return withClock(function () { return answer; }, async function (made, clock, sent) {
