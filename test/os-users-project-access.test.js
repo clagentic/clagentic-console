@@ -27,6 +27,7 @@ fs.writeFileSync(path.join(BIN, "setfacl"), [
   "for last; do :; done",
   "if [ -n \"$FAILURE\" ]; then echo \"$FAILURE\" >&2; exit 1; fi",
   "if [ -n \"$EXCHANGE\" ] && [ ! -e \"$EXCHANGE.before\" ]; then mv \"$EXCHANGE\" \"$EXCHANGE.before\" && mkdir \"$EXCHANGE\"; fi",
+  "if [ -e .refuse ]; then echo 'setfacl: ./.refuse: Operation not permitted' >&2; exit 1; fi",
   "echo \"$*|$(stat -L -c %i \"$last\")\" >> \"$SETFACL_CALLS\"",
   "",
 ].join("\n"), { mode: 0o755 });
@@ -254,6 +255,8 @@ test("the os-users set-up shows a project's reason in place of the done mark", a
   var base = fs.mkdtempSync(path.join(SANDBOX, "menu-"));
   var refused = lastPartLink(base);
   var granted = plain(fs.mkdtempSync(path.join(SANDBOX, "menu-")));
+  var partly = plain(fs.mkdtempSync(path.join(SANDBOX, "menu-")));
+  fs.writeFileSync(path.join(partly.folder, ".refuse"), "");
   var shown = [];
   var finished;
   var done = new Promise(function (resolve) { finished = resolve; });
@@ -278,6 +281,7 @@ test("the os-users set-up shows a project's reason in place of the done mark", a
     return { projects: [
       { slug: "refused", path: refused.project, ownerId: "u1", visibility: "public" },
       { slug: "granted", path: granted.project, ownerId: "u1" },
+      { slug: "partly", path: partly.project, ownerId: "u1" },
     ] };
   };
   users.getAllUsers = function () { return [{ id: "u1", username: "alice", linuxUser: "alice" }]; };
@@ -291,6 +295,7 @@ test("the os-users set-up shows a project's reason in place of the done mark", a
   var platform = Object.getOwnPropertyDescriptor(process, "platform");
   var w = { linkOwners: {}, folderOwners: {}, lines: [] };
   w.linkOwners[refused.link] = OTHER_UID;
+  w.folderOwners[partly.folder] = OWNER_UID;
   process.getuid = function () { return 0; };
   Object.defineProperty(process, "platform", { value: "linux" });
   console.clear = function () {};
@@ -305,8 +310,9 @@ test("the os-users set-up shows a project's reason in place of the done mark", a
     Object.defineProperty(process, "platform", platform);
   }
 
-  var projectLines = shown.filter(function (line) { return /^\W+(refused|granted)(:|$)/.test(line); });
-  assert.equal(projectLines.length, 2, shown.join("\n"));
+  var projectLines = shown.filter(function (line) { return /^\W+(refused|granted|partly)(:|$)/.test(line); });
+  assert.equal(projectLines.length, 3, shown.join("\n"));
   assert.match(projectLines[0], /▲ refused: the link .*\/project belongs to another account$/);
   assert.match(projectLines[1], /◇ granted$/);
+  assert.match(projectLines[2], /▲ partly: 1 entries of other accounts left as they are, for example \.refuse \(/);
 });
