@@ -2,7 +2,9 @@
 // What runs as a person, checked with a real second Linux account and the real
 // git. Needs root and an account to run as, named by
 // CLAGENTIC_CONSOLE_TEST_ACCOUNT (CI sets both up). Without the variable the
-// rows are skipped; with it, anything missing is a failure.
+// rows are skipped; with it, anything missing is a failure. The rows that make
+// and remove accounts of their own also need
+// CLAGENTIC_CONSOLE_TEST_CREATE_ACCOUNTS=1, for a host that is thrown away.
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
@@ -242,6 +244,105 @@ test("an ordinary shell file gets the PATH line", { skip: SKIP }, async function
     setUpShellFile();
     assert.equal(fs.readFileSync(file, "utf8"), 'first\nexport PATH="$HOME/.local/bin:$PATH"\n');
     assert.equal(fs.statSync(file).uid, info.uid);
+  });
+});
+
+// A project and a home of the account's, each with a link to a file that only
+// root reads beside an ordinary file.
+function peopleFiles(home, info) {
+  var secret = path.join(fs.mkdtempSync(path.join(SANDBOX, "secret-")), "file");
+  fs.writeFileSync(secret, "---\ndescription: root's\n---\nroot's\n", { mode: 0o600 });
+  var cwd = fs.mkdtempSync(path.join(SANDBOX, "read-"));
+  fs.chmodSync(cwd, 0o755);
+  var put = function (file, content) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (content === null) fs.symlinkSync(secret, file);
+    else fs.writeFileSync(file, content);
+  };
+  put(path.join(cwd, "CLAUDE.md"), null);
+  put(path.join(cwd, "COPILOT.md"), "open notes");
+  [[cwd, "project"], [home, "home"]].forEach(function (row) {
+    var dot = path.join(row[0], ".claude");
+    put(path.join(dot, "skills", row[1] + "-skill", "SKILL.md"), "description: open\n");
+    put(path.join(dot, "skills", "hidden", "SKILL.md"), null);
+    put(path.join(dot, "workflows", "hidden.md"), null);
+    put(path.join(dot, "agents", row[1] + "-agent.md"), "open\n");
+    put(path.join(dot, "agents", "hidden.md"), null);
+  });
+  give(home, info);
+  return cwd;
+}
+
+test("the instructions of a query hold only what the account may read", { skip: SKIP }, async function () {
+  var info = account();
+  await inSandboxHome(info, async function (home) {
+    var cwd = peopleFiles(home, info);
+    var who = require("../lib/person-files").personFor(ACCOUNT);
+    var merged = await require("../lib/yoke/instructions").scanAndMergeAs(who, cwd, "codex");
+    assert.equal(merged, "--- Instructions from COPILOT.md ---\nopen notes");
+  });
+});
+
+test("the skill, workflow and agent lists hold only what the account may read", { skip: SKIP }, async function () {
+  var info = account();
+  await inSandboxHome(info, async function (home) {
+    var cwd = peopleFiles(home, info);
+    var who = require("../lib/person-files").personFor(ACCOUNT);
+    var found = await require("../lib/sdk-slash-enrichment").discoveryAs(who, cwd);
+    var names = function (list) { return list.map(function (e) { return e.name; }).sort(); };
+    assert.deepEqual(names(found.discoverSkillsWithMeta()), ["home-skill", "project-skill"]);
+    assert.deepEqual(names(found.discoverWorkflows()), []);
+    assert.deepEqual(names(await require("../lib/agents").readProjectAgentsAs(who, cwd)), ["home-agent", "project-agent"]);
+  });
+});
+
+var SKIP_CREATE = ACCOUNT && process.env.CLAGENTIC_CONSOLE_TEST_CREATE_ACCOUNTS === "1" ? false
+  : "makes and removes accounts: needs CLAGENTIC_CONSOLE_TEST_CREATE_ACCOUNTS=1 and root";
+
+// Runs `fn(make)`, where make(username) makes a new account for that user, and
+// removes the accounts made, with their home folders.
+async function withNewAccounts(fn) {
+  account();
+  var osUsers = require("../lib/os-users");
+  var made = [];
+  try {
+    await fn(function (username) {
+      var result = osUsers.createLinuxAccount(username);
+      assert.equal(result.ok, true, result.error);
+      assert.equal(result.created, true, result.linuxUser);
+      made.push(result.linuxUser);
+      return osUsers.resolveOsUserInfo(result.linuxUser);
+    });
+  } finally {
+    made.forEach(function (name) { childProcess.execFileSync("userdel", ["-r", name], { stdio: "pipe" }); });
+  }
+}
+
+test("two users whose names give one account name get two accounts", { skip: SKIP_CREATE }, async function () {
+  await withNewAccounts(function (make) {
+    var first = make("console-row");
+    var second = make("Console.Row");
+    assert.equal(first.user, "clay-console-row");
+    assert.equal(second.user, "clay-console-row-2");
+    assert.notEqual(second.uid, first.uid);
+    assert.notEqual(second.home, first.home);
+  });
+});
+
+test("a new user of a removed user's name gets another account and home", { skip: SKIP_CREATE }, async function () {
+  var osUsers = require("../lib/os-users");
+  await withNewAccounts(function (make) {
+    var old = make("console-gone");
+    var file = path.join(old.home, "kept");
+    fs.writeFileSync(file, "the first user's\n", { mode: 0o600 });
+    give(file, old);
+    assert.equal(osUsers.deactivateLinuxUser(old.user).ok, true);
+
+    var next = make("console-gone");
+    assert.equal(next.user, "clay-console-gone-2");
+    assert.notEqual(next.uid, old.uid);
+    assert.notEqual(next.home, old.home);
+    assert.throws(function () { osUsers.fsAsUser("read", { file: file, readContent: true }, next); }, /EACCES/);
   });
 });
 

@@ -223,6 +223,8 @@ var { spawn } = require("child_process");
 var { attachHTTP } = require("../lib/project-http");
 var { discoverWorkflows } = require("../lib/sdk-workflow-discovery");
 var { discoverSkillsWithMeta, mergeSkillsWithMeta } = require("../lib/sdk-skill-discovery");
+var { discoveryAs } = require("../lib/sdk-slash-enrichment");
+var { readProjectAgentsAs } = require("../lib/agents");
 var daemonReady = require("./helpers/daemon-readiness");
 var { makeMigratedHome } = require("./helpers/migrated-home");
 
@@ -380,6 +382,27 @@ var LISTS = [
     run: function () { return discoverWorkflows(WORKFLOWS, process.env.HOME); },
     check: function (list) {
       assert.deepEqual(list.map(function (w) { return w.name; }).sort(), FOLDERS.slice().sort());
+    },
+  },
+  {
+    name: "the lists read in an account's process hold each skill, workflow and agent under its name",
+    run: async function () {
+      var agents = path.join(WORKFLOWS, ".claude", "agents");
+      fs.mkdirSync(agents, { recursive: true });
+      FOLDERS.forEach(function (name) { fs.writeFileSync(path.join(agents, name + ".md"), "open\n"); });
+      // The account that runs the suite, so the row needs no second one.
+      var me = {
+        uid: process.getuid(), gid: process.getgid(), user: "person",
+        home: process.env.HOME, shell: "/bin/sh", groups: [],
+      };
+      var who = { info: me, home: me.home };
+      var found = await discoveryAs(who, WORKFLOWS);
+      return [found.discoverSkillsWithMeta(), found.discoverWorkflows(), await readProjectAgentsAs(who, WORKFLOWS)];
+    },
+    check: function (lists) {
+      lists.forEach(function (list) {
+        assert.deepEqual(list.map(function (entry) { return entry.name; }).sort(), FOLDERS.slice().sort());
+      });
     },
   },
   {
