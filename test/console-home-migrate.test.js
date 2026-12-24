@@ -566,6 +566,149 @@ ROWS.forEach(function (row) {
   });
 });
 
+// --- old trigger files in os-users mode ---
+
+var TRIGGER = path.join("external-triggers", "a.json");
+var ANOTHER_ACCOUNT = 65534;
+var AS_ROOT = POSIX && process.getuid() === 0;
+var NEEDS_ROOT = "needs root, to give a file to another account";
+
+function oldTrigger(h) {
+  h.write(TRIGGER, "{}");
+  fs.chmodSync(h.at("external-triggers"), 0o755);
+  fs.chmodSync(h.at(TRIGGER), 0o644);
+}
+
+// What the old folder can hold that another account could have written.
+var NOT_OURS = [
+  { name: "a file of another account", root: true, change: function (h) { fs.chownSync(h.at(TRIGGER), ANOTHER_ACCOUNT, ANOTHER_ACCOUNT); } },
+  { name: "a folder of another account", root: true, change: function (h) { fs.chownSync(h.at("external-triggers"), ANOTHER_ACCOUNT, ANOTHER_ACCOUNT); } },
+  { name: "a folder that others can write in", change: function (h) { fs.chmodSync(h.at("external-triggers"), 0o757); } },
+  { name: "a folder that its group can write in", change: function (h) { fs.chmodSync(h.at("external-triggers"), 0o775); } },
+  { name: "a file that others can write", change: function (h) { fs.chmodSync(h.at(TRIGGER), 0o646); } },
+  { name: "a file that its group can write", change: function (h) { fs.chmodSync(h.at(TRIGGER), 0o664); } },
+  { name: "a symbolic link", change: function (h) {
+    h.write("elsewhere.json", "{}");
+    fs.unlinkSync(h.at(TRIGGER));
+    fs.symlinkSync(h.at("elsewhere.json"), h.at(TRIGGER));
+  } },
+  { name: "a folder that is a symbolic link", change: function (h) {
+    fs.renameSync(h.at("external-triggers"), h.at("elsewhere"));
+    fs.symlinkSync(h.at("elsewhere"), h.at("external-triggers"));
+  } },
+];
+
+var OS_USERS_CONFIG = JSON.stringify({ osUsers: true });
+
+function markCopied(h, failed) {
+  h.write(path.join("console", ".migrated"), JSON.stringify({ version: 2, failed: failed, relinks: [] }));
+}
+
+// The three ways a file of the old folder reaches console/. `config` is the
+// text of the configuration file, where that way finds it.
+var WAYS = {
+  "the first copy of the home": function (h, config) {
+    h.write("daemon.json", config);
+    return h.run().report.left;
+  },
+  "the retry of a failed copy": function (h, config) {
+    h.write(path.join("console", "daemon.json"), config);
+    markCopied(h, [TRIGGER]);
+    return h.run().report.left;
+  },
+  "a later look at the old folder": function (h, config) {
+    h.write(path.join("console", "daemon.json"), config);
+    markCopied(h, []);
+    return migrate.bringTriggersOver({ oldDir: h.home, newDir: h.at("console") }).left;
+  },
+};
+
+function arrived(h) {
+  try {
+    fs.lstatSync(h.at("console", TRIGGER));
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+Object.keys(WAYS).forEach(function (way) {
+  NOT_OURS.forEach(function (row) {
+    var skip = !POSIX || (row.root && !AS_ROOT && NEEDS_ROOT);
+    test("os-users mode, " + way + " leaves " + row.name, { skip: skip }, function (t) {
+      var h = makeHome(t);
+      oldTrigger(h);
+      row.change(h);
+      var left = WAYS[way](h, OS_USERS_CONFIG);
+      assert.equal(arrived(h), false, "not carried over");
+      assert.equal(fs.existsSync(h.at(TRIGGER)), true, "stays where it is");
+      assert.ok(left.some(function (f) { return f.path === TRIGGER || f.path === "external-triggers"; }), JSON.stringify(left));
+      var marker = JSON.parse(h.read(path.join("console", ".migrated")));
+      assert.deepEqual(marker.triggers || {}, {}, "not recorded as brought over");
+      assert.ok(migrate.firstNotUnder(h.at("external-triggers"), h.at("console", "external-triggers")) !== null ||
+        fs.lstatSync(h.at("external-triggers")).isSymbolicLink(), "the old folder is not replaced");
+    });
+  });
+
+  [
+    { name: "an ordinary folder is brought over in os-users mode", config: OS_USERS_CONFIG, change: function () {} },
+    { name: "any folder is brought over without os-users mode", config: "{}", change: function (h) { fs.chmodSync(h.at("external-triggers"), 0o777); } },
+  ].forEach(function (row) {
+    test(way + ": " + row.name, { skip: !POSIX }, function (t) {
+      var h = makeHome(t);
+      oldTrigger(h);
+      row.change(h);
+      var left = WAYS[way](h, row.config);
+      assert.equal(h.read(path.join("console", TRIGGER)), "{}");
+      assert.deepEqual(left || [], []);
+    });
+  });
+
+  test(way + " takes a configuration that cannot be read for os-users mode", { skip: !POSIX }, function (t) {
+    var h = makeHome(t);
+    oldTrigger(h);
+    fs.chmodSync(h.at("external-triggers"), 0o777);
+    WAYS[way](h, "not json");
+    assert.equal(arrived(h), false);
+  });
+});
+
+test("the first copy names what it left once, with what to do", { skip: !POSIX }, function (t) {
+  var h = makeHome(t);
+  oldTrigger(h);
+  fs.chmodSync(h.at(TRIGGER), 0o666);
+  h.write("daemon.json", OS_USERS_CONFIG);
+  var text = h.run().text;
+  assert.equal(text.split(TRIGGER).length, 2, text);
+  assert.ok(text.indexOf(h.at("console", "external-triggers")) !== -1, text);
+  assert.doesNotMatch(text, /cleaned up/);
+});
+
+// The configuration module in a process of its own with the default home, as at
+// a first start with everything still in the old place.
+[
+  { name: "a folder others can write in stays a folder and its file is named", mode: 0o777, linked: false },
+  { name: "an ordinary folder is replaced by the link", mode: 0o700, linked: true },
+].forEach(function (row) {
+  test("os-users mode, first start: " + row.name, { skip: !POSIX, timeout: 60000 }, function (t) {
+    var h = makeHome(t);
+    var old = path.join(".clagentic", "external-triggers");
+    h.write(path.join(".clagentic", "daemon.json"), OS_USERS_CONFIG);
+    h.write(path.join(old, "a.json"), "{}");
+    fs.chmodSync(h.at(old, "a.json"), 0o600);
+    fs.chmodSync(h.at(old), row.mode);
+    var vars = homeEnv(h.home);
+    delete vars.CLAGENTIC_CONSOLE_HOME;
+    delete vars.CLAGENTIC_CONSOLE_CONFIG;
+    var res = spawnSync(process.execPath, ["-e", "var c = require(process.argv[1]); c.ensureConfigDir(); c.ensureConfigDir();",
+      path.join(ROOT, "lib", "config.js")], { encoding: "utf8", timeout: 20000, env: vars });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(fs.lstatSync(h.at(old)).isSymbolicLink(), row.linked, res.stderr);
+    assert.equal(h.has(path.join(".clagentic", "console", TRIGGER)), row.linked);
+    assert.equal(res.stderr.split(TRIGGER + ":").length, row.linked ? 1 : 2, "named once: " + res.stderr);
+  });
+});
+
 // Start a real daemon, stop it once it listens, and return what it printed.
 async function daemonStart(t, h, env) {
   var proc = null;
