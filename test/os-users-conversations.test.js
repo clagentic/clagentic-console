@@ -119,9 +119,10 @@ function standInClaude() {
         next().then(resolve);
       }
       function end() { ended = true; wake(); }
-      claudeQueries.push({ opts: queryOpts, report: function (event) { events.push(event); wake(); }, end: end });
+      var pushed = [];
+      claudeQueries.push({ opts: queryOpts, pushed: pushed, report: function (event) { events.push(event); wake(); }, end: end });
       return Promise.resolve({
-        pushMessage: function () {}, endInput: function () {}, abort: end, close: end,
+        pushMessage: function (text) { pushed.push(text); }, endInput: function () {}, abort: end, close: end,
         [Symbol.asyncIterator]: function () { return { next: next }; },
       });
     };
@@ -705,6 +706,102 @@ test("taking a session over tells each page on it whether it may fork it", async
   function owned(m) { return m.type === "session_has_owner" && m.localId === made.session.localId; }
   assert.equal((await taker.waitFor(owned)).forkRefusal, "", "the new owner");
   assert.match(String((await other.waitFor(owned)).forkRefusal), /only by the person it belongs to/, "somebody else who has it open");
+});
+
+test("after a takeover a fork and the first turn work from the new owner's home", async function () {
+  var sessionId = id("taken-then-forked");
+  var made = nobodys(sessionId, "held by the console for whoever takes it");
+  var client = await open("head", made.session);
+  client.send({ type: "take_over_session", localId: made.session.localId, scheduled: [] });
+  await client.waitFor(function (m) { return m.type === "session_has_owner" && m.localId === made.session.localId; });
+  var answer = await answerTo(client, { type: "fork_session", uuid: made.uuid }, ["fork_complete", "error"]);
+  assert.equal(answer.type, "fork_complete", answer.text);
+  var copy = manager().sessions.get(answer.sessionId);
+  assert.equal(copy.ownerId, server.people.head.id);
+  [sessionId, copy.cliSessionId].forEach(function (name) {
+    assert.equal(fs.statSync(path.join(transcripts.folderOf(TWO.home, project), name + ".jsonl")).uid, TWO.uid, name);
+  });
+  var back = await open("head", made.session);
+  var query = await say(back, made.session, "the first turn");
+  assert.equal(query.opts.resumeSessionId, sessionId);
+  assert.equal(query.opts.readAsUser, TWO.name);
+});
+
+// --- A conversation the agent does not have ---
+
+// A session of "one" whose first turn was stopped before the agent wrote anything.
+function stoppedFirstTurn(sessionId) {
+  var session = sessionOf("one", sessionId);
+  session.history.push({ type: "user_message", text: "stopped", messageId: sessionId + "-m" }, { type: "thinking_stop" }, { type: "done", code: 0 });
+  manager().saveSessionFile(session);
+  return session;
+}
+
+function lost(query, sessionId) {
+  query.report({ yokeType: "result", subtype: "error_during_execution", conversationMissing: sessionId });
+  query.end();
+}
+
+test("a new session whose first turn was stopped is started under the known id as its owner", async function () {
+  var sessionId = id("stopped-first");
+  var session = stoppedFirstTurn(sessionId);
+  var client = await open("one", session);
+  var first = await say(client, session, "go on");
+  assert.equal(first.opts.resumeSessionId, sessionId);
+  var count = claudeQueries.length;
+  lost(first, sessionId);
+  var second = await browsers.until(function () { return claudeQueries.length > count && claudeQueries[count].pushed.length && claudeQueries[count]; }, 8000);
+  assert.deepEqual([second.opts.resumeSessionId, second.opts.newSessionId, second.opts.readAsUser], [undefined, sessionId, ONE.name]);
+  second.report({ yokeType: "turn_start", uuid: "anew-uuid", messageType: "user", sessionId: sessionId });
+  second.report({ yokeType: "result", subtype: "success", cost: null, duration: null, sessionId: sessionId });
+  await harness.settle(300);
+  assert.equal(session.cliSessionId, sessionId);
+  assert.deepEqual(session.history.filter(function (e) { return e.type === "error" || e.type === "system_info"; }), []);
+});
+
+test("a stop while the instruction files are read starts nothing", async function () {
+  var instructions = require("../lib/yoke/instructions");
+  var real = instructions.scanAndMergeAs;
+  var rows = [
+    { name: "the start of a turn", second: false },
+    { name: "the second start of a lost conversation", second: true },
+  ];
+  await everyRow(rows, async function (row) {
+    var sessionId = id("stop " + row.name);
+    var session = stoppedFirstTurn(sessionId);
+    var client = await open("one", session);
+    var release = null;
+    function hold() {
+      instructions.scanAndMergeAs = function () {
+        var self = this;
+        var args = arguments;
+        return new Promise(function (resolve) { release = resolve; }).then(function () { return real.apply(self, args); });
+      };
+    }
+    var count = claudeQueries.length;
+    try {
+      if (row.second) {
+        var first = await say(client, session, "go on");
+        hold();
+        lost(first, sessionId);
+        count = claudeQueries.length;
+      } else {
+        hold();
+        client.send({ type: "message", text: "go on" });
+      }
+      await browsers.until(function () { return release; }, 8000);
+      client.send({ type: "stop" });
+      await harness.settle(100);
+      release();
+      await browsers.until(function () { return claudeQueries.length > count; }, 8000);
+      await harness.settle(300);
+    } finally {
+      instructions.scanAndMergeAs = real;
+    }
+    assert.deepEqual(claudeQueries[count].pushed, [], "nothing is pushed");
+    assert.equal(!!session.queryInstance, false);
+    assert.equal(!!session.isProcessing, false);
+  });
 });
 
 // --- Where the copy into a person's account goes ---
