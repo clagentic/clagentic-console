@@ -89,6 +89,14 @@ function freshWorld(over) {
   }, over);
 }
 
+// As the route sends it: roles and the rest of an account go to an administrator
+// only. Without a viewer the reader is one.
+function listSent() {
+  var viewer = world.users.find(function (u) { return u.id === world.viewer; });
+  if (!viewer || viewer.role === "admin") return world.users;
+  return world.users.map(function (u) { return { id: u.id, displayName: u.displayName, username: u.username }; });
+}
+
 function answer(url, opts) {
   var method = (opts && opts.method) || "GET";
   var status = 200;
@@ -98,7 +106,7 @@ function answer(url, opts) {
     world.sent.push(body ? [method, url, body] : [method, url]);
     if (world.fail) { status = 400; data = { error: "refused" }; }
     else data = { ok: true, permissions: body && body.permissions, fileAccess: world.fileAccess };
-  } else if (url === "/api/admin/users") data = { users: world.users };
+  } else if (url === "/api/admin/users") data = { users: listSent() };
   else if (url === "/api/me") data = { user: { id: "u-root", role: "admin" } };
   else if (/\/access$/.test(url)) data = world.access;
   return Promise.resolve({ ok: status === 200, status: status, json: function () { return Promise.resolve(JSON.parse(JSON.stringify(data))); } });
@@ -192,9 +200,21 @@ function shownVisibility() {
   return active ? active.dataset.vis : null;
 }
 
-async function handOver(to) {
-  modules.store.set({ currentSlug: "alpha", permissions: {}, currentProjectOwnerId: world.access.ownerId });
-  modules.settings.openProjectSettings("alpha", { slug: "alpha", name: "Alpha", projectOwnerId: world.access.ownerId });
+// The page is on alpha, `me` is signed in, and the settings of `slug` are opened.
+function openSettings(slug, me, owner, locked) {
+  world.viewer = me;
+  modules.store.set({ currentSlug: "alpha", permissions: {}, currentProjectOwnerId: owner, myUserId: me });
+  var name = slug.charAt(0).toUpperCase() + slug.slice(1);
+  modules.settings.openProjectSettings(slug, { slug: slug, name: name, projectOwnerId: owner, ownerLocked: !!locked });
+}
+
+function offersHandOver() {
+  return q("#ps-owner-field").style.display === "" && q("#ps-transfer-btn").style.display === "";
+}
+
+async function handOver(to, me) {
+  openSettings("alpha", me || "u-root", world.access.ownerId);
+  await until(offersHandOver, "the Transfer button");
   q("#ps-transfer-btn").click();
   await until(function () { return q('#ps-transfer-select option[value="' + to + '"]'); }, "the hand-over form");
   q("#ps-transfer-select").value = to;
@@ -294,6 +314,9 @@ var ROWS = [
   { name: "hand-over in Project Settings: another owner", world: { access: OWNED }, run: function () { return handOver("u-bob"); },
     question: "Change the owner of Alpha from alice (al) to bob? " + TAIL, button: "Change owner",
     sent: ["WS", { type: "transfer_project_owner", slug: "alpha", userId: "u-bob" }] },
+  { name: "hand-over in Project Settings: by an owner who is no administrator", world: { access: OWNED }, run: function () { return handOver("u-bob", "u-alice"); },
+    question: "Change the owner of Alpha from alice to bob? " + TAIL, button: "Change owner",
+    sent: ["WS", { type: "transfer_project_owner", slug: "alpha", userId: "u-bob" }] },
   { name: "hand-over in Project Settings: a first owner", run: function () { return handOver("u-bob"); },
     question: null, sent: ["WS", { type: "transfer_project_owner", slug: "alpha", userId: "u-bob" }] },
   { name: "hand-over in Project Settings: the same owner", world: { access: OWNED }, run: function () { return handOver("u-alice"); },
@@ -320,7 +343,7 @@ test.before(async function () {
   anchor = doc.body.appendChild(doc.createElement("button"));
   modules.access.configureProjectAccess({ projectName: function () { return "Alpha"; } });
   modules.settings.initProjectSettings({
-    multiUser: true, myUserId: "u-root", connected: true,
+    connected: true,
     ws: { send: function (text) { world.sent.push(["WS", JSON.parse(text)]); } },
   });
 });
@@ -383,6 +406,7 @@ test("Project Settings of a project the page is not on names no owner and offers
   modules.settings.openProjectSettings("beta", { slug: "beta", name: "Beta", projectOwnerId: "u-alice" });
   await settle();
   function shown() {
+    assert.equal(q("#ps-owner-field").style.display, "");
     assert.equal(q("#ps-owner-name").textContent, "Open this project to see or change its owner.");
     assert.equal(q("#ps-transfer-btn").style.display, "none");
     assert.ok(q("#ps-transfer-form").classList.contains("hidden"));
@@ -530,6 +554,58 @@ test("the question before a project is removed says who can still open its files
       });
     }
   }
+});
+
+// name: what the Owner field reads, null while it is hidden. transfer: whether
+// the hand-over is offered. then: the same after project_owner_changed.
+var OWNER_ROWS = [
+  { name: "the owner, who is no administrator", me: "u-alice", owner: "u-alice", shows: { name: "alice", transfer: true } },
+  { name: "an administrator who is not the owner", me: "u-root", owner: "u-alice", shows: { name: "alice", transfer: true } },
+  { name: "an administrator, no owner", me: "u-root", owner: null, shows: { name: "Not set", transfer: true } },
+  { name: "another member", me: "u-bob", owner: "u-alice", shows: { name: "alice", transfer: false } },
+  { name: "another member, no owner", me: "u-bob", owner: null, shows: { name: "Not set", transfer: false } },
+  { name: "one person on the console", me: "u-alice", owner: "u-alice", people: ["u-alice"], shows: { name: null } },
+  { name: "a list that could not be loaded", me: "u-root", owner: "u-alice", world: { listFails: true }, shows: { name: null } },
+  { name: "ownership locked, the owner", me: "u-alice", owner: "u-alice", locked: true, shows: { name: "alice", transfer: false } },
+  { name: "ownership locked, an administrator", me: "u-root", owner: "u-alice", locked: true, shows: { name: "alice", transfer: false } },
+  { name: "the owner who has just handed over", me: "u-alice", owner: "u-alice", shows: { name: "alice", transfer: true },
+    then: { owner: "u-bob", shows: { name: "bob", transfer: false } } },
+  { name: "the new owner, panel open", me: "u-bob", owner: "u-alice", shows: { name: "alice", transfer: false },
+    then: { owner: "u-bob", shows: { name: "bob", transfer: true } } },
+];
+
+test("Project Settings name the owner and offer the hand-over to who may make it", async function (t) {
+  for (var row of OWNER_ROWS) {
+    await t.test(row.name, async function () {
+      closeAll();
+      freshWorld(row.world);
+      if (row.people) world.users = world.users.filter(function (u) { return row.people.indexOf(u.id) !== -1; });
+      global.fetch = answer;
+      async function reads(shows) {
+        await settle();
+        assert.equal(q("#ps-owner-field").style.display, shows.name === null ? "none" : "");
+        if (shows.name === null) return;
+        assert.equal(q("#ps-owner-name").textContent, shows.name);
+        assert.equal(offersHandOver(), shows.transfer, "Transfer");
+        assert.equal(q("#ps-owner-locked-hint").classList.contains("hidden"), !row.locked, "the locked hint");
+        assert.ok(q("#ps-transfer-form").classList.contains("hidden"), "no form is open");
+        if (!shows.transfer) return;
+        q("#ps-transfer-btn").click();
+        await settle();
+        var listed = Array.prototype.map.call(q("#ps-transfer-select").options, function (o) { return o.value; });
+        assert.deepEqual(listed, world.users.map(function (u) { return u.id; }), "the form lists the people");
+      }
+      openSettings("alpha", row.me, row.owner, row.locked);
+      assert.equal(q("#ps-owner-field").style.display, "none", "hidden until the list is there");
+      await reads(row.shows);
+      if (!row.then) return;
+      // What app-messages.js does with project_owner_changed.
+      modules.store.set({ currentProjectOwnerId: row.then.owner });
+      modules.settings.handleProjectOwnerChanged({ ownerId: row.then.owner });
+      await reads(row.then.shows);
+    });
+  }
+  closeAll();
 });
 
 // --- The permissions dialog against the real admin route ---
