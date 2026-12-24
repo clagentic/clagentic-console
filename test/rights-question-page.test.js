@@ -468,13 +468,19 @@ test("the card stays when other messages arrive, and on another project, until i
   var notice = await load("file-access-notice.js");
   var toast = (await load("utils.js")).showToast;
   var width = win.innerWidth;
-  for (var row of [{ name: "on a phone", width: 390 }, { name: "on a wide page", width: 1280 }]) {
+  function others() {
+    return Array.prototype.map.call(doc.querySelectorAll(".overlay-stack .overlay:not(.hide):not(.file-access-notice)"), function (el) { return el.textContent; });
+  }
+  for (var row of [{ name: "on a phone", width: 390, shown: ["five"] }, { name: "on a wide page", width: 1280, shown: ["three", "four", "five"] }]) {
     await t.test(row.name, async function () {
       await clearCards();
       win.sessionStorage.clear();
       Object.defineProperty(win, "innerWidth", { value: row.width, configurable: true, writable: true });
       notice.showFileAccess(TOLD, "Alpha");
       ["one", "two", "three", "four"].forEach(function (text) { toast(text); });
+      toast("five", "error");
+      // Beside the card, the newest of the others is shown as ever.
+      assert.deepEqual(others(), row.shown);
       await new Promise(function (resolve) { setTimeout(resolve, 2000); });
       assert.equal(cards().length, 1);
       // A page that is loaded again, as for somebody sent to another project.

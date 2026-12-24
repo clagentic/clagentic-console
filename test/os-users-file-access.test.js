@@ -200,6 +200,7 @@ var PROJECTS = [
   { slug: "fine" },
   { slug: "a-home" },
   { slug: "slow" },
+  { slug: "wide" },
   { slug: "doubled", allowedUsers: ["own", "mem"] },
   { slug: "solved", allowedUsers: ["mem"] },
   { slug: "outer" },
@@ -383,6 +384,32 @@ var ROWS = [
     assert.deepEqual(told, { remover: [], giver: [] });
   } },
 
+  { name: "a removal from an outer project waits for the runs of a project nested in it", run: async function (c) {
+    var dir = newRepo(path.join(c.dir("wide"), "within"));
+    var added = await c.ask("adm", "fine", { type: "add_project", path: dir }, "add_project_result");
+    assert.equal(added.ok, true, added.error);
+    await owner(c, added.slug, "own");
+    await users(c, "adm", "wide", ["mem"]);
+    var remover = await c.listen("adm", "fine");
+    try {
+      flag("hold", true);
+      forget();
+      await users(c, "own", added.slug, ["mem"]);
+      await until("the run of mem", function () { return runs().some(function (line) { return line.indexOf(MEM + " " + dir) === 0; }); });
+      assert.deepEqual(await users(c, "adm", "wide", []), { ok: true });
+      flag("fail-x", true);
+      flag("hold", false);
+      await until("the message", function () { return remover.of("project_file_access").length; });
+      var message = remover.of("project_file_access")[0];
+      assert.equal(message.slug, "wide");
+      assertTold({ ok: true, fileAccess: message.fileAccess }, "kept", ["mem (fa-mem)"]);
+    } finally {
+      flag("hold", false);
+      flag("fail-x", false);
+      remover.close();
+    }
+  } },
+
   { name: "AC10: the owner taken off the list of named people keeps their entry", run: async function (c) {
     forget();
     await users(c, "adm", "doubled", ["mem"]);
@@ -460,6 +487,23 @@ function table(name, people, projects, rows) {
 
 table("os-users mode: what is told about the files", PEOPLE, PROJECTS, ROWS);
 table("os-users mode: an account that is gone", PEOPLE.concat([person("gone", "user", "fa-gone")]), [{ slug: "team" }], GONE);
+
+test("a saved change is answered ok when nothing about files can be looked up", function () {
+  var report = require("../lib/file-access-report").createFileAccessReport({
+    users: { getAllUsers: function () { return []; } },
+    access: function () { throw new Error("no record"); },
+  });
+  // Without a run, as outside os-users mode, nothing is looked up.
+  assert.deepEqual(report.answer("p", null, []), { ok: true });
+  var run = { ok: true, settled: Promise.resolve({ ok: true }) };
+  var said = console.error;
+  console.error = function () {};
+  try {
+    assert.deepEqual(report.answer("p", run, []), { ok: true });
+  } finally {
+    console.error = said;
+  }
+});
 
 test("a console without os-users mode tells nothing about files", { timeout: 60000, skip: SKIP }, async function (t) {
   var c = await start("plain", PEOPLE, [{ slug: "two", allowedUsers: ["mem"] }], {});
