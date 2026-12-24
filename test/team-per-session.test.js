@@ -5,10 +5,12 @@
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
+var fs = require("fs");
+var path = require("path");
 var harness = require("./access-harness");
 var team = require("./helpers/team-reports");
 
-var SLUGS = ["private-team", "shared-team", "two-teams", "newest", "turned-private", "deleted", "errors"];
+var SLUGS = ["private-team", "shared-team", "two-teams", "newest", "turned-private", "deleted", "odd", "tool-id", "errors"];
 
 var H = null;
 var made = [];
@@ -162,6 +164,77 @@ test("the team of a deleted session ends at the next liveness check", async func
   assert.equal(timers.count(), 0, "no timer is left");
   assert.equal(team.fileWatchers(), watchers, "no watcher is left");
   assert.equal(team.typesOf(bob).pop(), "team_gone");
+});
+
+var ODD_MEMBERS = [
+  { what: "the id __proto__", odd: { agentId: "__proto__" }, shown: true },
+  { what: "the id constructor", odd: { id: "constructor" }, shown: true },
+  { what: "the id ../x", odd: "../x", shown: true },
+  { what: "an id that names a way out of the folder", odd: { agentId: "x/../../outside" }, shown: true },
+  { what: "a null", odd: null },
+  { what: "a number", odd: 7 },
+  { what: "an object without an id", odd: { name: "nobody" } },
+  { what: "a members value that is no list", list: { a1: true } },
+];
+
+test("an odd member of a team", async function (ctx) {
+  for (var i = 0; i < ODD_MEMBERS.length; i++) {
+    var row = ODD_MEMBERS[i];
+    await ctx.test(row.what, async function (sub) {
+      var session = team.openSession(H, "odd", "alice");
+      var files = team.teamFiles(H, "odd", session, "team-odd-" + ODD_MEMBERS.indexOf(row));
+      var members = row.list || [row.odd, { agentId: "a1" }];
+      files.config({ members: members });
+      ["a1", "__proto__", "constructor"].forEach(files.transcript);
+      var opened = [];
+      var realWatch = fs.watch;
+      sub.mock.method(fs, "watch", function (file) {
+        if (String(file).endsWith(".jsonl")) opened.push(String(file));
+        return realWatch.apply(fs, arguments);
+      });
+      var alice = await team.page(H, "odd", "alice");
+      var timers = team.livenessTimers();
+      sub.after(timers.restore);
+      var watchers = team.fileWatchers();
+
+      made.push({ slug: "odd", session: session });
+      team.teamCreate(H, "odd", session, "team-odd-" + i);
+      await harness.settle(200);
+      var state = alice.inbox.filter(function (m) { return m.type === "team_state"; }).pop();
+      assert.ok(state, "the team is shown");
+      var shown = state.team.members;
+      assert.ok(Array.isArray(shown), "as a list");
+      if (!row.list) assert.equal(shown.length, row.shown ? 2 : 1, "with the members that can be shown");
+
+      // Reloaded: the same members and one more, then checked for liveness twice.
+      if (!row.list) files.config({ members: members.concat([{ agentId: "a3" }]) });
+      await harness.settle(200);
+      assert.doesNotThrow(timers.check);
+      await harness.settle(100);
+      alice.inbox.length = 0;
+      timers.check();
+      await harness.settle(100);
+      assert.deepEqual(team.typesOf(alice), [], "an unchanged status is not told again");
+
+      opened.forEach(function (file) { assert.equal(path.dirname(file), files.transcripts); });
+      team.teamDelete(H, "odd", session);
+      await harness.settle(100);
+      assert.equal(team.fileWatchers(), watchers, "every watcher is released");
+      alice.ws.terminate();
+    });
+  }
+});
+
+test("a tool id __proto__ makes one team, once", async function () {
+  var session = team.openSession(H, "tool-id", "alice");
+  var alice = await team.page(H, "tool-id", "alice");
+  made.push({ slug: "tool-id", session: session });
+
+  team.teamCreate(H, "tool-id", session, "team-proto", "__proto__");
+  team.report(H, "tool-id", session, { yokeType: "tool_result", toolId: "__proto__", content: "Created team team-again" });
+  await harness.settle(200);
+
+  assert.deepEqual(names(alice), ["team-proto"]);
 });
 
 var WORKER_ERRORS = [
