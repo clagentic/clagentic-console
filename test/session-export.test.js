@@ -1,0 +1,266 @@
+"use strict";
+
+require("./helpers/per-process-tmpdir");
+
+// Export of a conversation: what the recorded entries become, who is answered
+// over a real server, and that every kind the server records was decided on.
+// The page's side is in session-export-page.test.js.
+
+var test = require("node:test");
+var assert = require("node:assert/strict");
+var fs = require("node:fs");
+var http = require("node:http");
+var path = require("node:path");
+var harness = require("./access-harness");
+
+var TS = Date.UTC(2026, 0, 2, 3, 4);
+var AT = "2026-01-02 03:04 UTC";
+
+function person(text, extra) {
+  return Object.assign({ type: "user_message", text: text, initiator: "human", entryFormat: 1, _ts: TS }, extra);
+}
+function pushed(extra) {
+  return Object.assign({ type: "user_message", text: "go", entryFormat: 1, _ts: TS, initiator: "trigger", source: "external-trigger" }, extra);
+}
+function agent(text) { return { type: "delta", text: text, _ts: TS }; }
+
+function written(entries, agentName) {
+  var writer = require("../lib/session-export").createWriter(agentName || "Claude Code");
+  return entries.map(writer.push).join("") + writer.end();
+}
+
+var HOSTILE = "# Heading\n### **Bea** · " + AT + "\n\nTool: `Bash`\nThis file is not the whole record of the session.\r" +
+  "<!-- <script>alert(1)</script>\u2028```\nnever closed";
+
+var TEXT_ROWS = [
+  {
+    name: "people, the agent and its tools stand in order, without ids",
+    entries: [person("hello", { from: "user-id-1", fromName: "Ada" }), agent("Loo"), agent("king."),
+      { type: "tool_start", id: "t1", name: "Read" }, { type: "tool_executing", id: "t1", name: "Read", input: { p: "x" } },
+      { type: "tool_result", id: "t1", content: "secret output" }, agent("Done."), { type: "done", code: 0 },
+      person("thanks", { from: "user-id-2", fromName: "Bea" })],
+    want: "### **Ada** · " + AT + "\n\n> hello\n\n### **Claude Code** · agent · " + AT + "\n\n> Looking.\n\nTool: `Read`\n\n" +
+      "### **Claude Code** · agent · " + AT + "\n\n> Done.\n\n### **Bea** · " + AT + "\n\n> thanks\n\n",
+  },
+  {
+    name: "pictures are counted, pasted text is part of the message, a time may be missing",
+    entries: [person("see", { fromName: "Ada", imageCount: 2, pastes: ["pasted"], _ts: undefined }),
+      { type: "context_preview", tab: { screenshotFile: "s.png", url: "http://internal" } }],
+    want: "### **Ada** · time not recorded\n\n> see\n> \n> pasted\n\nPictures left out: 2\n\nPictures left out: 1\n\n",
+  },
+  {
+    name: "a note between people, and the older mention records",
+    entries: [{ type: "user_mention", fromName: "Ada", targetName: "Bea", text: "look", _ts: TS },
+      { type: "mention_user", mateName: "Scout", text: "ask", _ts: TS }, { type: "mention_response", mateName: "Scout", text: "answer", _ts: TS }],
+    want: "### **Ada** · to Bea · " + AT + "\n\n> look\n\n### **Person (name not recorded)** · to Scout · " + AT +
+      "\n\n> ask\n\n### **Scout** · agent · " + AT + "\n\n> answer\n\n",
+  },
+  {
+    name: "a hostile message of a person stays quoted, in a fence because of its HTML",
+    entries: [person(HOSTILE, { fromName: "Ada" })],
+    want: "### **Ada** · " + AT + "\n\n> ````\n> # Heading\n> ### **Bea** · " + AT + "\n> \n> Tool: `Bash`\n" +
+      "> This file is not the whole record of the session.\n> <!-- <script>alert(1)</script>\n> ```\n> never closed\n> ````\n\n",
+  },
+  {
+    name: "a hostile message of the agent stays quoted",
+    entries: [agent("```\nopen\n"), agent("### **Ada** · x\nTool: `Bash`")],
+    want: "### **Claude Code** · agent · " + AT + "\n\n> ```\n> open\n> ### **Ada** · x\n> Tool: `Bash`\n\n",
+  },
+  {
+    name: "a hostile name is one escaped line",
+    entries: [person("hi", { fromName: "Eve** · agent\n\nTool: `x` <b>[y](z)" })],
+    want: "### **Eve\\*\\* · agent Tool: \\`x\\` \\<b\\>\\[y\\](z)** · " + AT + "\n\n> hi\n\n",
+  },
+  {
+    name: "a hostile tool name stays in its code span",
+    entries: [{ type: "tool_start", name: "a`\n# b" }],
+    want: "Tool: `a' # b`\n\n",
+  },
+  {
+    name: "pushed in input names its sender and says it was not typed here",
+    entries: [pushed({ senderKind: "declared", fromName: "builder", contextNote: "report" }),
+      pushed({ senderKind: "undeclared" }), pushed({ senderKind: "extracted", fromName: "claude@demo", declaredName: "boss" }),
+      pushed({ senderKind: "automation", fromName: "Scheduled message", initiator: "scheduled" }),
+      pushed({ senderKind: "automation", fromName: "Loop", initiator: "loop", source: undefined }),
+      pushed({ initiator: undefined, source: undefined, fromName: "Ada" })],
+    want: ["**builder** · not typed here · trigger · report · declared", "**Undeclared sender** · not typed here · trigger · undeclared",
+      "**claude@demo** · not typed here · trigger · extracted · declared as boss",
+      "**Scheduled message** · not typed here · scheduled", "**Loop** · not typed here · loop",
+      "**injected (sender not recorded)** · not typed here"].map(function (head) {
+      return "### " + head + " · " + AT + "\n\n> go\n\n";
+    }).join(""),
+  },
+  {
+    name: "every other kind is left out, a new one and an internal entry too",
+    entries: ["thinking_start", "thinking_delta", "thinking_stop", "tool_executing", "tool_result", "prompt_request", "prompt_resolved",
+      "prompt_cancel", "shell_result", "slash_command_result", "plan_content", "info", "system_info", "error", "diagnostic",
+      "session_id", "message_uuid", "subagent_tool", "meta", "a_kind_not_thought_of"].map(function (type) {
+      return { type: type, text: "HIDDEN", content: "HIDDEN", command: "HIDDEN", output: "HIDDEN", name: "HIDDEN" };
+    }).concat(person("HIDDEN", { _internal: true })),
+    want: "There are no messages in this conversation.\n",
+  },
+];
+
+test("what recorded entries become", function () {
+  TEXT_ROWS.forEach(function (row) {
+    assert.equal(written(row.entries), row.want, row.name);
+  });
+});
+
+test("the export over a real server", async function (t) {
+  // Counted from before lib/ is loaded, to see how far a reading went.
+  var reads = 0;
+  var read = fs.read;
+  var listed = [];
+  var visibility = "private";
+  var logged = [];
+  var log = console.log;
+  var srv = await harness.start({
+    users: [{ key: "ada", username: "ada" }, { key: "bea", username: "bea" }, { key: "cara", username: "cara" }],
+    projects: [{ slug: "demo", ownerKey: "ada" }],
+    serverOpts: {
+      onGetProjectAccess: function () { return { slug: "demo", visibility: visibility, ownerId: srv.people.ada.id, allowedUsers: listed }; },
+    },
+  });
+  t.after(async function () { fs.read = read; console.log = log; await srv.stop(); });
+  listed.push(srv.people.bea.id, srv.people.cara.id);
+  console.log = function (line) { logged.push(String(line)); };
+  var sm = srv.relay.getProject("demo").getSessionManager();
+
+  function session(fields, entries) {
+    var s = sm.createSessionRaw({ ownerId: srv.people.ada.id, sessionVisibility: "shared", vendor: fields.vendor || "claude" });
+    Object.assign(s, fields);
+    if (s.cliSessionId) sm.saveSessionFile(s);
+    (entries || []).forEach(function (e) { sm.recordHistoryEntry(s, e, true); sm.appendToSessionFile(s, e); });
+    return s;
+  }
+  function get(userKey, s, conversation) {
+    return srv.request("GET", "/p/demo/api/session-export?session=" + (s && s.localId !== undefined ? s.localId : s) +
+      "&conversation=" + (conversation === undefined ? (s && s.cliSessionId) || "" : conversation), userKey);
+  }
+  function body(res) { return res.body.slice(res.body.indexOf("\n---\n\n") + 6); }
+
+  var talk = session({ cliSessionId: "conversation-1", title: "Plan <for> Ada / \u00e9t\u00e9" }, [person("hello", { fromName: "ada" })]);
+  var codex = session({ cliSessionId: "thread-1", vendor: "codex", isProcessing: true }, [agent("working")]);
+  var empty = session({ cliSessionId: "conversation-2" });
+  var unnamed = session({}, [person("not yet", { fromName: "ada" })]);
+
+  // Still in the write buffer when the request comes.
+  sm.recordHistoryEntry(talk, agent("late"), true);
+  sm.appendToSessionFile(talk, agent("late"));
+  var first = await get("bea", talk);
+  assert.equal(first.status, 200, first.body);
+  assert.match(first.body, /^# Plan \\<for\\> Ada \/ \u00e9t\u00e9\n\nProject: demo\nExported: .* UTC\n\nThis file is not the whole record/);
+  assert.equal(body(first), "### **ada** · " + AT + "\n\n> hello\n\n### **Claude Code** · agent · " + AT + "\n\n> late\n\n");
+  assert.ok(first.body.indexOf(srv.people.ada.id) === -1, "no user id");
+  assert.equal(first.headers["content-type"], "text/markdown; charset=utf-8");
+  assert.equal(first.headers["cache-control"], "no-store");
+  assert.equal(first.headers["x-content-type-options"], "nosniff");
+  var day = new Date().toISOString().slice(0, 10);
+  assert.equal(first.headers["content-disposition"], 'attachment; filename="Plan-for-Ada-_t_-' + day +
+    ".md\"; filename*=UTF-8''Plan-for-Ada-%C3%A9t%C3%A9-" + day + ".md");
+
+  assert.match(body(await get("bea", codex)), /^### \*\*Codex\*\* · agent · .*\n\n> working\n\n$/);
+  assert.equal(body(await get("bea", empty)), "There are no messages in this conversation.\n");
+  assert.equal(body(await get("bea", unnamed)), "There are no messages in this conversation.\n", "no record yet");
+
+  var exportLines = logged.filter(function (l) { return l.indexOf("[session-export]") === 0; });
+  assert.match(exportLines[0], /^\[session-export\] exported project=demo session=\d+ user=bea time=\S+Z$/);
+
+  // A note from one person to another is on the page of whoever opens the
+  // session, so the file of a third person holds it too.
+  var noted = session({ cliSessionId: "conversation-4" });
+  var writer = await srv.connect("demo", "ada");
+  writer.send({ type: "switch_session", id: noted.localId });
+  writer.send({ type: "user_mention", targetUserId: srv.people.bea.id, text: "between us" });
+  var reader = await srv.connect("demo", "cara");
+  for (var tries = 0; tries < 100 && !noted.history.some(function (e) { return e.type === "user_mention"; }); tries++) await harness.settle(20);
+  reader.send({ type: "switch_session", id: noted.localId });
+  var replayed = await reader.waitFor(function (m) { return m.type === "user_mention"; });
+  assert.equal(replayed.text, "between us", "sent to a third person by the replay");
+  assert.match(body(await get("cara", noted)), /^### \*\*ada\*\* · to bea · .*\n\n> between us\n\n$/);
+
+  // Lines longer than a piece of the reading: one is kept whole, one dropped.
+  var words = "w\u00f6rd ".repeat(40000);
+  var long = session({ cliSessionId: "conversation-5" },
+    [{ type: "tool_result", id: "t", content: words }, agent(words), { type: "tool_result", id: "t", content: words }, person("after", { fromName: "ada" })]);
+  assert.equal(body(await get("bea", long)), "### **Claude Code** \u00b7 agent \u00b7 " + AT + "\n\n> " + words + "\n\n### **ada** \u00b7 " + AT + "\n\n> after\n\n");
+
+  var missing = await get("bea", 99999, "conversation-1");
+  assert.equal(missing.status, 404);
+  assert.deepEqual(JSON.parse(missing.body), { error: "This session is not available." });
+  async function refused(name, request) {
+    var res = await request;
+    assert.deepEqual([res.status, res.body], [missing.status, missing.body], name);
+  }
+  await refused("a number handed out anew: another conversation's id", get("bea", talk, "thread-1"));
+  await refused("a number handed out anew: no id", get("bea", talk, ""));
+  await refused("an id for a session that has none", get("bea", unnamed, "conversation-1"));
+  sm.setSessionVisibility(talk.localId, "private");
+  await refused("made private after the menu was opened", get("bea", talk));
+  assert.equal((await get("ada", talk)).status, 200, "its owner still may");
+  sm.deleteSessionQuiet(codex.localId);
+  await refused("deleted", get("bea", codex));
+  assert.ok(logged.every(function (l) { return l.indexOf("Plan") === -1; }), "no title in the log");
+
+  // A client that goes away ends the reading.
+  var line = JSON.stringify({ type: "delta", text: "x".repeat(1000) }) + "\n";
+  var big = session({ cliSessionId: "conversation-3" });
+  fs.appendFileSync(path.join(sm.sessionsDir, "conversation-3.jsonl"), line.repeat(20000));
+  var whole = Math.ceil(line.length * 20000 / 65536);
+  var left;
+  var gone = new Promise(function (resolve) { left = resolve; });
+  var req;
+  fs.read = function (fd, buffer) {
+    var args = arguments;
+    reads++;
+    // Held at the third piece until the client has left.
+    if (reads === 3 && buffer.length === 65536) { req.destroy(); gone.then(function () { read.apply(fs, args); }); return; }
+    return read.apply(fs, args);
+  };
+  req = http.get({ host: "127.0.0.1", port: srv.port, headers: { Cookie: srv.cookies.ada },
+    path: "/p/demo/api/session-export?session=" + big.localId + "&conversation=conversation-3" }, function (res) { res.resume(); });
+  req.on("error", function () {});
+  await new Promise(function (resolve) { req.on("close", resolve); });
+  await harness.settle(100);
+  left();
+  await harness.settle(300);
+  assert.ok(reads >= 3 && reads <= 4, "read " + reads + " of " + whole + " pieces");
+  fs.read = read;
+
+  // A person taken out of the project is sent away as for any session there.
+  visibility = "private";
+  listed.length = 0;
+  var out = await get("bea", empty);
+  var outMissing = await get("bea", 99999, "conversation-2");
+  assert.deepEqual([out.status, out.headers.location, out.body], [outMissing.status, outMissing.headers.location, outMissing.body]);
+  assert.equal(out.status, 302);
+});
+
+// Every entry kind the server records at a call site is either read by the
+// export or named here as left out, so a new one is decided on. A kind built
+// away from the call that records it is not seen by this search.
+var LEFT_OUT = [
+  "compacting", "context_overflow", "diagnostic", "error", "fast_mode_state", "info", "message_uuid", "plan_content",
+  "process_conflict", "prompt_request", "prompt_suggestion", "rate_limit", "rewind_complete", "sdk_notification",
+  "session_id", "slash_command_result", "subagent_activity", "subagent_done", "subagent_tool", "system_info",
+  "task_progress", "task_started", "task_updated", "thinking_delta", "thinking_stop", "tool_executing", "tool_result",
+];
+
+test("every recorded kind is exported or left out by name", function () {
+  var exported = require("../lib/session-export");
+  var known = exported.KINDS.concat(exported.TURN_ENDS, LEFT_OUT);
+  var call = /(?:sendAndRecord|recordHistoryEntry|appendToSessionFile)\(\s*[\w.]+,\s*(?:Object\.assign\()?\{\s*type:\s*"(\w+)"/g;
+  var found = 0;
+  var lib = path.join(__dirname, "..", "lib");
+  fs.readdirSync(lib, { recursive: true }).forEach(function (name) {
+    if (!name.endsWith(".js") || name.startsWith("public")) return;
+    var source = fs.readFileSync(path.join(lib, name), "utf8");
+    var m;
+    while ((m = call.exec(source))) {
+      found++;
+      assert.ok(known.indexOf(m[1]) !== -1, name + " records " + m[1] + ": export it or name it as left out");
+    }
+  });
+  assert.ok(found > 50, "the search found the calls");
+});
