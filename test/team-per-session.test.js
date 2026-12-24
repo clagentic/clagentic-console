@@ -1,5 +1,5 @@
 "use strict";
-// Whose an agent process's error is: a real server
+// Whose an agent team and an agent process's error are: a real server
 // (lib/server.js), real users and sockets, and reports as an agent's process
 // sends them.
 
@@ -8,9 +8,10 @@ var assert = require("node:assert/strict");
 var harness = require("./access-harness");
 var team = require("./helpers/team-reports");
 
-var SLUGS = ["errors"];
+var SLUGS = ["private-team", "shared-team", "two-teams", "newest", "turned-private", "deleted", "errors"];
 
 var H = null;
+var made = [];
 
 test.before(async function () {
   H = await harness.start({
@@ -22,7 +23,145 @@ test.before(async function () {
 
 test.after(async function () {
   if (!H) return;
+  team.endTeams(H, made);
   await H.stop();
+});
+
+// A session with a team whose files are there: one member, one task.
+function makeTeam(slug, ownerKey, visibility, teamId) {
+  var session = team.openSession(H, slug, ownerKey, visibility);
+  var files = team.teamFiles(H, slug, session, teamId);
+  files.config({ name: teamId + " name", members: [{ agentId: "a1" }] });
+  files.task("1", teamId + " first task");
+  files.transcript("a1");
+  return {
+    slug: slug,
+    session: session,
+    files: files,
+    create: function () {
+      made.push({ slug: slug, session: session });
+      team.teamCreate(H, slug, session, teamId);
+      return harness.settle(200);
+    },
+    change: async function () {
+      files.config({ name: teamId + " name", members: [{ agentId: "a1" }, { agentId: "a2" }] });
+      files.task("2", teamId + " second task");
+      files.say("a1", teamId + " message");
+      await harness.settle(300);
+    },
+    remove: function () {
+      team.teamDelete(H, slug, session);
+      return harness.settle(200);
+    },
+  };
+}
+
+function names(c) {
+  return team.teamTraffic(c).filter(function (m) { return m.type === "team_state"; })
+    .map(function (m) { return m.team.teamName; });
+}
+
+test("a private session's team reaches the people who may read the session", async function () {
+  var t = makeTeam("private-team", "alice", "private", "team-own");
+  var alice = await team.page(H, t.slug, "alice", t.session);
+  var bob = await team.page(H, t.slug, "bob");
+
+  await t.create();
+  await t.change();
+  bob.send({ type: "team_request_state" });
+  await harness.settle(200);
+
+  ["team_state", "team_member_update", "team_task_update", "team_message"].forEach(function (type) {
+    assert.ok(team.typesOf(alice).indexOf(type) !== -1, "the owner gets " + type);
+  });
+  assert.deepEqual(team.typesOf(bob), [], "the other person gets nothing");
+});
+
+test("a shared session's team reaches both people, whatever is on screen", async function () {
+  var t = makeTeam("shared-team", "alice", "shared", "team-both");
+  var alice = await team.page(H, t.slug, "alice", t.session);
+  var bob = await team.page(H, t.slug, "bob", team.openSession(H, t.slug, "bob"));
+
+  await t.create();
+
+  assert.deepEqual(names(alice), ["team-both name"]);
+  assert.deepEqual(names(bob), ["team-both name"]);
+});
+
+test("a team made, changed or deleted in one session leaves the others alone", async function () {
+  var mine = makeTeam("two-teams", "alice", "private", "team-mine");
+  var theirs = makeTeam("two-teams", "bob", "private", "team-theirs");
+  var alice = await team.page(H, mine.slug, "alice", mine.session);
+
+  await mine.create();
+  await theirs.create();
+  await theirs.change();
+  await theirs.remove();
+  await mine.change();
+  alice.inbox.push({ type: "asked" });
+  alice.send({ type: "team_request_state" });
+  await harness.settle(200);
+
+  assert.deepEqual(names(alice), ["team-mine name", "team-mine name"]);
+  assert.ok(team.typesOf(alice).indexOf("team_task_update") !== -1, "its updates go on");
+  assert.equal(team.typesOf(alice).indexOf("team_gone"), -1);
+  assert.equal(JSON.stringify(alice.inbox).indexOf("team-theirs"), -1);
+});
+
+test("a page is told of the newest team it may read, then of the one before it", async function () {
+  var older = makeTeam("newest", "alice", "shared", "team-older");
+  var newer = makeTeam("newest", "bob", "shared", "team-newer");
+  var alice = await team.page(H, older.slug, "alice");
+  await older.create();
+  await newer.create();
+
+  alice.inbox.length = 0;
+  await older.change();
+  assert.deepEqual(team.typesOf(alice), [], "nothing of the older one");
+
+  await newer.change();
+  assert.ok(team.typesOf(alice).indexOf("team_task_update") !== -1);
+
+  alice.inbox.length = 0;
+  await newer.remove();
+  assert.deepEqual(team.typesOf(alice), ["team_state"]);
+  assert.deepEqual(names(alice), ["team-older name"]);
+
+  alice.inbox.length = 0;
+  await older.remove();
+  assert.deepEqual(team.typesOf(alice), ["team_gone"]);
+});
+
+test("a team whose session becomes private stops reaching the other person", async function () {
+  var t = makeTeam("turned-private", "alice", "shared", "team-closing");
+  var bob = await team.page(H, t.slug, "bob");
+  await t.create();
+  assert.deepEqual(names(bob), ["team-closing name"]);
+
+  team.contextOf(H, t.slug).sm.setSessionVisibility(t.session.localId, "private");
+  bob.inbox.length = 0;
+  await t.change();
+
+  assert.deepEqual(team.typesOf(bob), ["team_gone"]);
+});
+
+test("the team of a deleted session ends at the next liveness check", async function (ctx) {
+  var t = makeTeam("deleted", "alice", "shared", "team-orphan");
+  var bob = await team.page(H, t.slug, "bob");
+  var timers = team.livenessTimers();
+  ctx.after(timers.restore);
+  var watchers = team.fileWatchers();
+  await t.create();
+  assert.equal(timers.count(), 1);
+  assert.ok(team.fileWatchers() > watchers);
+
+  team.contextOf(H, t.slug).sm.deleteSession(t.session.localId);
+  timers.check();
+  await harness.settle(200);
+
+  assert.equal(timers.count(), 0, "no timer is left");
+  assert.equal(team.fileWatchers(), watchers, "no watcher is left");
+  assert.equal(team.typesOf(bob).pop(), "team_gone");
 });
 
 var WORKER_ERRORS = [
