@@ -1,0 +1,202 @@
+"use strict";
+// Every place where the console ends a start without a turn, over the real
+// startQuery and a real session manager: what startQuery answers and what the
+// session is told.
+
+var test = require("node:test");
+var assert = require("node:assert/strict");
+var fs = require("fs");
+var os = require("os");
+var path = require("path");
+
+var { createSessionManager } = require("../lib/sessions");
+var sessionEnd = require("../lib/session-end");
+var yoke = require("../lib/yoke");
+var users = require("../lib/users");
+var osUsers = require("../lib/os-users");
+var newWorkGate = require("../lib/new-work-gate");
+var yokeRegistry = require("../lib/yoke/registry");
+
+test.before(function () { return require("../lib/prompt-kinds/codecs").load(); });
+
+var tmp = fs.mkdtempSync(path.join(os.tmpdir(), "start-refusal-"));
+var GONE = path.join(tmp, "gone.json");
+var RIGHTS = { text: "the owner has no access to this project" };
+
+// The functions a row stands in for, put back after it.
+var undo = [];
+function standIn(object, name, value) {
+  var had = object[name];
+  object[name] = value;
+  undo.push(function () { object[name] = had; });
+}
+function env(name, value) {
+  var had = process.env[name];
+  process.env[name] = value;
+  undo.push(function () { if (had === undefined) delete process.env[name]; else process.env[name] = had; });
+}
+test.afterEach(function () {
+  newWorkGate.setNewWorkGate(null);
+  while (undo.length) undo.pop()();
+});
+
+function handle(extra) {
+  var release = null;
+  return Object.assign({
+    _adapterState: null,
+    [Symbol.asyncIterator]: function () {
+      return { next: function () { return new Promise(function (resolve) { release = resolve; }); } };
+    },
+    pushMessage: function () {},
+    endInput: function () {},
+    close: function () { if (release) release({ done: true }); },
+    abort: function () {},
+  }, extra || {});
+}
+
+// The headroom the console reads for its own service, in MB.
+function headroom(mb) {
+  var read = fs.readFileSync;
+  standIn(fs, "readFileSync", function (file) {
+    if (/memory\.current$/.test(file)) return "0";
+    if (/memory\.max$/.test(file)) return String(mb * 1024 * 1024);
+    return read.apply(fs, arguments);
+  });
+}
+
+// No agent is ready for the session, and the look for a sign-in answers `auth`.
+function noAgent(w, auth) {
+  w.noAdapter = true;
+  standIn(yoke, "lazyCreateAdapter", function () { return Promise.resolve(null); });
+  standIn(yoke, "checkAuth", function () { return auth; });
+}
+
+// The session's owner has a Linux account, without one being looked up.
+function ownedOnLinux(w) {
+  w.osUsers = true;
+  w.linuxUser = "someone";
+  standIn(users, "findUserById", function () { return { id: "u1", linuxUser: "someone" }; });
+  standIn(osUsers, "resolveOwnerAccount", function () { return { linuxUser: "someone" }; });
+}
+
+// True from the first look after the `ahead` that are made before the start.
+function after(ahead) {
+  var looks = 0;
+  return function () { return ++looks > ahead; };
+}
+
+// arrange(w, ahead): sets the world up, `ahead` being how often the caller
+// looks before it asks for the start; prep(session):
+// marks the session the start is for; during(w, session): happens while the
+// agent is being made ready. want: what a caller is answered.
+var PLACES = [
+  { name: "1 the owner may take no turn", arrange: function (w, ahead) { var lost = after(ahead); w.rights = function () { return lost() ? RIGHTS : null; }; }, want: { result: "refused" }, reason: /no access/ },
+  { name: "2 no recorded agent", arrange: function (w) { w.noDefault = true; }, prep: function (s) { s.vendor = null; }, flag: true, want: { result: "refused" }, reason: /no recorded agent/ },
+  { name: "2 the stored record cannot be read", arrange: function (w) { w.unreadable = true; }, prep: function (s) { s.vendor = null; }, flag: true, want: { result: "refused", retryable: true }, reason: /could not be read/ },
+  { name: "3 unknown agent", prep: function (s) { s.vendor = "nope"; }, flag: true, want: { result: "refused" }, reason: /Unknown agent/ },
+  { name: "4 an agent os-users mode rules out", arrange: function (w) { ownedOnLinux(w); standIn(yokeRegistry, "disabledByOsUsers", function () { return true; }); standIn(yokeRegistry, "osUsersReasonFor", function () { return "Codex is off here."; }); }, prep: function (s) { s.vendor = "codex"; s.ownerId = "u1"; }, flag: true, noOpen: true, want: { result: "refused" }, reason: /Codex/ },
+  { name: "5 the session ceiling", arrange: function (w) { w.max = 1; w.others = 1; }, want: { result: "refused", retryable: true }, reason: /Too many active sessions/ },
+  { name: "6 no new work is taken", arrange: function (w, ahead) { newWorkGate.setNewWorkGate(after(ahead)); }, want: { result: "refused", retryable: true }, reason: /memory pressure/ },
+  { name: "7 the settings file", prep: function (s) { s.settingsFile = GONE; }, want: { result: "refused" }, reason: /gone\.json/ },
+  { name: "8 free host memory", arrange: function (w) { w.config = { memAvailableMinMB: 1e12 }; }, want: { result: "refused", retryable: true }, reason: /Not enough memory/ },
+  { name: "9 a context too large, nothing else running", arrange: function () { headroom(1); }, prep: function (s) { s.lastStreamInputTokens = 1e9; }, want: { result: "refused" }, reason: /too large/ },
+  { name: "9 a context too large while others run", arrange: function (w) { headroom(1); w.others = 1; }, prep: function (s) { s.lastStreamInputTokens = 1e9; }, want: { result: "refused", retryable: true }, reason: /too large/ },
+  { name: "10 the agent cannot be made ready", arrange: function (w) { noAgent(w, { claude: true }); }, flag: true, want: { result: "refused" }, reason: /could not be initialized/ },
+  { name: "11 incomplete provider settings", arrange: function (w) { noAgent(w, {}); env("CLAUDE_CODE_USE_BEDROCK", "1"); }, flag: true, want: { result: "refused" }, reason: /is configured for/ },
+  { name: "12 a sign-in is needed", arrange: function (w) { noAgent(w, {}); }, flag: true, want: { result: "refused" }, reason: /./, told: "auth_required" },
+  { name: "13 the agent's query cannot be made", during: function () { throw new Error("no worker"); }, want: { result: "error", retryable: true }, reason: /no worker/ },
+  { name: "14 stopped while starting", during: function (w, s) { sessionEnd.stopTurn(s); }, stays: true, want: { result: "refused" }, kind: "stopped", stopped: true, reason: /stopped/, told: "info" },
+  { name: "14 ended while starting", during: function (w, s) { sessionEnd.stopTurn(s); sessionEnd.recordEnd(w.sm, s, "user"); }, stays: true, want: { result: "refused" }, kind: "ended", stopped: true, reason: /ended/, told: "done" },
+  { name: "14 removed while starting", during: function (w, s) { s.removed = true; }, stays: true, want: { result: "refused" }, kind: "removed", reason: /removed/, told: "done" },
+  { name: "14 the rights are lost while starting", during: function (w, s) { s.accessEnded = true; w.rights = function () { return RIGHTS; }; }, stays: true, want: { result: "refused" }, kind: "rights", reason: /no access/, told: "done" },
+  { name: "15 thrown before the message is handed over", arrange: function (w) { w.handle = { pushMessage: function () { throw new Error("pipe closed"); } }; }, want: { result: "error", retryable: true }, reason: /pipe closed/ },
+  { name: "15 thrown after the message is handed over", arrange: function (w) { w.handle = { endInput: function () { throw new Error("pipe closed"); } }; }, prep: function (s) { s.singleTurn = true; }, want: { result: "error", retryable: false }, reason: /pipe closed/ },
+];
+
+function world(row, ahead) {
+  var w = { max: 50, others: 0, rights: null, config: null, handle: null };
+  if (row.arrange) row.arrange(w, ahead || 0);
+  var cwd = fs.mkdtempSync(path.join(tmp, "project-"));
+  var sm = createSessionManager({ cwd: cwd, send: function () {}, sendTo: function () {}, sendEach: function () {} });
+  sm.defaultVendor = w.noDefault || w.unreadable ? null : "claude";
+  if (w.unreadable) sm.lookupMetaVendor = function () { return { state: "error", vendor: null }; };
+  w.sm = sm;
+  w.sent = [];
+  var during = false;
+  var adapter = {
+    vendor: "claude",
+    createQuery: async function (opts) {
+      if (row.during && during) row.during(w, w.started);
+      return handle(during ? w.handle : null);
+    },
+    init: function () { return Promise.resolve({ models: [], skills: [] }); },
+    supportedModels: function () { return Promise.resolve([]); },
+  };
+  process.env.CLAGENTIC_CONSOLE_MAX_CONCURRENT_SESSIONS = String(w.max);
+  delete require.cache[require.resolve("../lib/sdk-bridge")];
+  var { createSDKBridge } = require("../lib/sdk-bridge");
+  delete process.env.CLAGENTIC_CONSOLE_MAX_CONCURRENT_SESSIONS;
+  w.bridge = createSDKBridge({
+    cwd: cwd, slug: "p", sessionManager: sm, send: function (m) { w.sent.push(m); },
+    adapter: w.noDefault || w.unreadable || w.noAdapter ? undefined : adapter,
+    adapters: w.noAdapter ? {} : { claude: adapter, codex: adapter },
+    osUsers: !!w.osUsers,
+    onProcessingChanged: function () {},
+    getConfig: function () { return w.config; },
+    getRightsRefusal: function () { return w.rights ? w.rights() : null; },
+  });
+  // Another session that already runs.
+  w.ready = async function () {
+    for (var i = 0; i < w.others; i++) {
+      var other = sm.createSession({ vendor: "claude", activate: false });
+      other.isProcessing = true;
+      await w.bridge.startQuery(other, "busy", undefined, undefined, "trigger", "m-other");
+    }
+    during = true;
+  };
+  w.prepare = function (s) {
+    s.vendor = s.vendor || "claude";
+    if (row.prep) row.prep(s);
+    w.started = s;
+  };
+  return w;
+}
+
+function session(w) {
+  var s = w.sm.createSession({ vendor: "claude", activate: false });
+  w.prepare(s);
+  return s;
+}
+
+function types(s) {
+  return s.history.map(function (h) { return h.type; });
+}
+
+async function refusedStart(row) {
+  var w = world(row);
+  var s = session(w);
+  await w.ready();
+  s.isProcessing = true;
+  var outcome = await w.bridge.startQuery(s, "go", undefined, w.linuxUser, "trigger", "m1");
+  return { w: w, s: s, outcome: outcome };
+}
+
+PLACES.forEach(function (row) {
+  test("startQuery answers why there is no turn: " + row.name, async function () {
+    var r = await refusedStart(row);
+    var refused = r.outcome && r.outcome.refused;
+    assert.ok(refused, "an outcome");
+    if (!refused.rights) assert.match(refused.text, row.reason);
+    else assert.equal(refused.rights, RIGHTS);
+    assert.equal(refused.retryable, !!row.want.retryable);
+    assert.equal(!!refused.failed, row.want.result === "error");
+    assert.equal(refused.kind, row.kind);
+    if (!r.s.removed) assert.ok(types(r.s).indexOf(row.told || "error") !== -1, "the session is told: " + types(r.s).join(","));
+  });
+
+  test("a start without a turn leaves the session not working: " + row.name, async function () {
+    var r = await refusedStart(row);
+    assert.equal(!!r.s.isProcessing, false);
+  });
+
+});
