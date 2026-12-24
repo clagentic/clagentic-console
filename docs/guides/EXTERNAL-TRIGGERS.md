@@ -154,8 +154,12 @@ That value is what goes in the trigger's `sessionId` field.
 
 ## Retry and failure behaviour
 
-- **Spawn failure** (`startQuery` fails): the new session is removed and the
-  trigger is archived with an `error` result. Drop a new file to retry.
+- **Refused turn** (the console says why, as it does in the session): the file
+  stays and the next scan tries it again when time can lift the reason (limit of
+  active sessions, memory pressure); otherwise it is archived with `refused`.
+- **Spawn failure** (`startQuery` fails): the new session is removed. When trying
+  again can help, the file stays until the daemon restarts; otherwise it is
+  archived with an `error` result.
 - **Inject — session not found**: the trigger is archived with a `not-found`
   result and not retried.
 - **Inject — session found, delivery fails**: the trigger stays in the drop dir

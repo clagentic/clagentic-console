@@ -147,7 +147,7 @@ Result:
 
 `consoleSessionId` is the console's own id and is always present. `sessionId` is the vendor-assigned id and is `null` until the vendor has assigned one. Either id is what `send-input --session` takes. The session stays open for follow-up from a person.
 
-If the first turn fails to start, the session the call created is removed and the result is `error` with `retryable: false`; open again if you want to.
+If the console refuses the first turn, the result is `refused` with the reason (`retryable: true` when time can lift it), and if the start fails it is `error`. The session the call created is removed, unless it was stopped or ended while starting or a person has written into it; open again if you want to.
 
 ### Session mode
 
@@ -554,7 +554,7 @@ clagentic-console schedule-input list [--session <id>] [--project <slug>] [--sta
 clagentic-console schedule-input delete --id <id> [--project <slug>]
 ```
 
-`schedule-input list` prints compact rows (`id`, `project`, `sessionId`, `kind`, `state`, `preview`, `nextAt`, `every`, `firedCount`); `--verbose` prints the full record of each (adding `createdBy`, `at`, `until`, `count`, `lastFiredAt`, `lastOutcome` and `endReason`). A store health report (`store`, `storeErrors`) is always printed.
+`schedule-input list` prints compact rows (`id`, `project`, `sessionId`, `kind`, `state`, `preview`, `nextAt`, `every`, `firedCount`, and `waiting` while it waits); `--verbose` prints the full record of each (adding `createdBy`, `at`, `until`, `count`, `lastFiredAt`, `lastOutcome` and `endReason`). A store health report (`store`, `storeErrors`) is always printed.
 
 All options are flag/value pairs (`--verbose` takes no value), so each command shape can be allow-listed (see [Suggested allow rules](#suggested-allow-rules)).
 
@@ -653,6 +653,7 @@ Exit codes: `0` when the request was acted on (scheduled, listed, deleted), `1` 
 - **Ended.** A record is `ended` when its session is closed or deleted. A session whose runtime was only reaped is not ended: the next send resumes it by id. A record that reached its end is `done`.
 - **A successor arms its own.** When one session hands off to another, the outgoing session deletes its schedules and the successor arms its own as a step of the handoff. Nothing is inferred from an address, and a record never follows a session to its successor.
 - **Failures.** A send that fails is retried every 30 seconds; after 10 failures in a row the record ends with the reason.
+- **Waiting.** A send refused for a reason time can lift (memory, the session limit) is not a failure or a send: the record shows `waiting` (`since`, `reason`) and is tried again after 30 seconds, then after twice the last pause, at most 10 minutes. A repeat ends at its end time even while it waits. A start a person stopped is not sent again.
 - **At most once.** The record is advanced and saved before its text is delivered, so a restart or crash around a delivery can lose that one send but never makes it twice. If the list cannot be saved, nothing is delivered: the project's firing stops, is logged, and is retried every 30 seconds until a save works. `schedule-input list` then answers `store` (one project) or `storeErrors` (all projects) with `state` `unhealthy`. If a store file is unreadable and cannot be moved aside, the project's store is `read-only`: nothing is saved or delivered and the file is left as it is, until the file is fixed and the daemon restarted. Creating or deleting a record whose change cannot be saved is refused with `error`. If the list cannot be saved after a text was delivered, the record keeps its saved `sending` outcome and is not delivered again.
 - **The browser's limit.** At 5 armed records the clock button still opens the panel, where Send now and Cancel work; only Schedule is off, with the reason shown.
 
@@ -706,7 +707,7 @@ The IPC path has no per-user authorisation. The socket is closed to group and ot
 - **Mid-turn input is queued into the running turn.** If the session has a running query (`live` or `idle` with a runtime), the input is pushed into it and the result is `delivered`.
 - **A reaped session is resumed.** If the session's runtime has ended, it is resumed on its own vendor and agent from the console's store, and the input starts its next turn. The result is `resumed-and-delivered`. A resume for injected input does not move any connected browser off the session it is viewing.
 - **Only the console's own store is asked.** A session started outside the console (a vendor CLI run by hand) is not addressable. An id the store does not hold is `not-found`.
-- **Load shedding.** When the daemon is shedding new work under memory pressure, a request that would start a runtime is `refused` with `retryable: true`. Try again later.
+- **Refused turns.** A turn the console will not start is `refused` with the reason. It has `retryable: true` when time can lift it (memory pressure, the limit of active sessions); try again later.
 - **No human turns.** Injected input is never recorded as a person's turn. See [Initiator](#initiator).
 
 ## Results and exit codes
@@ -727,7 +728,7 @@ The `result` field of the JSON, and the process exit code:
 | `ambiguous` | An address (or `--reply`) matched several sessions in its deciding tier; `candidates` lists them. Nothing was delivered. | 3 |
 | `not-found` | `--to` or `--reply` matched no session. | 4 |
 | `not-found` | `--session` named a session the console does not hold. | 1 |
-| `refused` | The request is invalid or not allowed; `reason` says why (unknown project, vendor, agent or visibility, bad initiator, bad name or address, a name already held, an empty prompt, an unsafe id, conflicting targets). Not a failure to deliver. | 1 |
+| `refused` | The request is invalid or not allowed; `reason` says why (unknown project, vendor, agent or visibility, bad initiator, bad name or address, a name already held, an empty prompt, an unsafe id, conflicting targets), or the console refused the turn (settings file, session limit, memory, context size, sign-in, access). Not a failure to deliver. | 1 |
 | `error` | Delivery was attempted and failed, or the daemon could not be reached. `retryable` says whether sending again can help. | 1 |
 
 `schedule-input` answers `scheduled`, `listed` or `deleted` (exit 0), and `refused` (an invalid request: a bad interval or time, no end on a repeat, the limit of 5, an unknown project), `not-found` (an unknown session or id), `busy` (a delete of a record that is being sent) or `error` (exit 1). See [Scheduled input](#scheduled-input).
