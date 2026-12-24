@@ -202,6 +202,7 @@ var SAFE_BY_HAND = [
   "session-list-avatars",
   "settings-verb-lr-b007d5",
   "usage-verb-lr-acb147",
+  "users-save",
   "worktree-projects",
 ].map(function (name) { return path.join(__dirname, name + ".test.js"); });
 
