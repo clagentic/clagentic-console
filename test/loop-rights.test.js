@@ -1,0 +1,157 @@
+"use strict";
+
+// Who may send which loop message, and whose loop it may touch, through a real
+// server, real sign-ins and sockets.
+
+var test = require("node:test");
+var assert = require("node:assert/strict");
+var fs = require("fs");
+var path = require("path");
+var harness = require("./access-harness");
+
+var server, engine, ctx, alice, bob, carol, erin, rootUser;
+
+function allowed() { return { scheduledTasks: true }; }
+
+test.before(async function () {
+  server = await harness.start({
+    users: [
+      { key: "alice", username: "alice", permissions: allowed() },
+      { key: "bob", username: "bob", permissions: allowed() },
+      { key: "carol", username: "carol", permissions: { scheduledTasks: false } },
+      { key: "erin", username: "erin", permissions: { scheduledTasks: true, sessionDelete: true } },
+      { key: "root", username: "root", role: "admin", permissions: allowed() },
+    ],
+    projects: [{ slug: "alpha", ownerKey: "erin", visibility: "public" }],
+    beforeServer: function () {
+      var mod = require("../lib/project-loop");
+      var attach = mod.attachLoop;
+      mod.attachLoop = function (c) { engine = attach(c); return engine; };
+    },
+  });
+  server.relay.forEachProject(function (c, slug) { if (slug === "alpha") ctx = c; });
+  alice = await server.connect("alpha", "alice");
+  bob = await server.connect("alpha", "bob");
+  carol = await server.connect("alpha", "carol");
+  erin = await server.connect("alpha", "erin");
+  rootUser = await server.connect("alpha", "root");
+  await harness.settle(200);
+});
+
+test.after(async function () {
+  if (server) await server.stop();
+});
+
+function loopDirOf(id) {
+  return path.join(server.dirs.alpha, ".claude", "loops", id);
+}
+
+// A schedule of Alice's with its files, and nothing else in the registry.
+function seed() {
+  engine.loopRegistry.getAll().slice().forEach(function (r) { engine.loopRegistry.remove(r.id); });
+  var record = engine.importSchedule({ name: "Alice nightly", task: "x", cron: "0 3 * * *", enabled: true, personId: server.people.alice.id });
+  fs.mkdirSync(loopDirOf(record.id), { recursive: true });
+  fs.writeFileSync(path.join(loopDirOf(record.id), "PROMPT.md"), "the prompt of alice\n");
+  return record.id;
+}
+
+function setState(over) {
+  var state = engine.loopState;
+  Object.assign(state, {
+    active: false, phase: "idle", loopId: null, loopFilesId: null, personId: null, wizardData: null,
+    pendingUserMessages: [], craftingSessionId: null, currentSessionId: null, stopping: false,
+    activeRegistryId: null,
+  }, over);
+}
+
+function snapshot(id) {
+  var state = Object.assign({}, engine.loopState);
+  delete state.starterWs;
+  var dir = loopDirOf(id);
+  return JSON.stringify({
+    state: state,
+    records: engine.loopRegistry.getAll(),
+    folders: fs.readdirSync(path.join(server.dirs.alpha, ".claude", "loops")).sort(),
+    files: fs.existsSync(dir) ? fs.readdirSync(dir).sort().map(function (n) { return [n, fs.readFileSync(path.join(dir, n), "utf8")]; }) : null,
+  });
+}
+
+var NOT_PERMITTED = "Scheduled tasks access is not permitted";
+var running = function (id) { return { active: true, phase: "executing", loopId: id, personId: server.people.alice.id, pendingUserMessages: [{ id: "m1", text: "queued by alice", ts: 1, from: server.people.alice.id, fromName: "alice" }] }; };
+var draft = function (id) { return { phase: "approval", loopId: id, personId: server.people.alice.id, wizardData: { name: "draft" } }; };
+
+// One row for each message the module handles: the state it would act in, and
+// what is sent. A type without a row fails the first test.
+var TYPES = {
+  loop_start: { state: draft },
+  loop_stop: { state: running },
+  loop_message: { state: running, msg: { text: "from carol" } },
+  loop_message_remove: { state: running, msg: { id: "m1" } },
+  ralph_wizard_complete: { msg: { formId: "f", data: { name: "new", task: "t", mode: "own", promptText: "p", judgeText: "j" } } },
+  ralph_wizard_cancel: { state: draft },
+  ralph_cancel_crafting: { state: draft },
+  ralph_preview_files: { state: draft },
+  loop_registry_files: { msg: function (id) { return { id: id }; } },
+  loop_registry_save_files: { msg: function (id) { return { id: id, prompt: "from carol" }; } },
+  schedule_create: { msg: { formId: "f", data: { name: "more", cron: "0 4 * * *" } } },
+  loop_registry_list: {},
+  loop_registry_update: { msg: function (id) { return { id: id, formId: "f", data: { name: "renamed" } }; } },
+  loop_registry_rename: { msg: function (id) { return { id: id, name: "renamed" }; } },
+  loop_registry_remove: { msg: function (id) { return { id: id }; } },
+  loop_registry_convert: { msg: function (id) { return { id: id }; } },
+  delete_loop_group: { msg: function (id) { return { loopId: id }; } },
+  loop_registry_toggle: { msg: function (id) { return { id: id }; } },
+  loop_registry_rerun: { msg: function (id) { return { id: id }; } },
+};
+var FORMS = ["schedule_create", "loop_registry_update", "ralph_wizard_complete"];
+var HUB_LISTS = ["hub_schedules_list", "hub_recent_sessions_list"];
+// What a loop message can be answered with; a page is sent other things too.
+var ANSWERS = /^(error|loop_|ralph_|schedule_|hub_)/;
+function answers(person) {
+  return person.inbox.map(function (m) { return m.type; }).filter(function (t) { return ANSWERS.test(t); });
+}
+
+test("every message the loop module handles has a row or is a hub list", function () {
+  assert.deepEqual(Object.keys(engine.messageHandlers).sort(), Object.keys(TYPES).concat(HUB_LISTS).sort());
+});
+
+async function refusedRow(type, row, person) {
+  var id = seed();
+  setState(row.state ? row.state(id) : {});
+  var msg = typeof row.msg === "function" ? row.msg(id) : row.msg;
+  await harness.settle(100);
+  var before = snapshot(id);
+  person.inbox.length = 0;
+  alice.inbox.length = 0;
+  person.send(Object.assign({ type: type }, msg));
+  await person.waitFor(function (m) { return m.type === "error" && m.text === NOT_PERMITTED; }, 1500);
+  await harness.settle(100);
+  assert.equal(snapshot(id), before, "nothing changed");
+  assert.deepEqual(answers(person), FORMS.indexOf(type) === -1 ? ["error"] : ["error", "loop_form_result"]);
+  assert.deepEqual(answers(alice), [], "others are sent nothing");
+}
+
+test("a member without the permission changes nothing and is told", async function (t) {
+  for (var type of Object.keys(TYPES)) {
+    await t.test(type, function () { return refusedRow(type, TYPES[type], carol); });
+  }
+});
+
+test("a message added to the module is refused without the permission", async function () {
+  var ran = false;
+  engine.messageHandlers.loop_added_later = function () { ran = true; return true; };
+  try {
+    await refusedRow("loop_added_later", {}, carol);
+    assert.equal(ran, false);
+  } finally {
+    delete engine.messageHandlers.loop_added_later;
+  }
+});
+
+test("the hub lists need no permission", async function () {
+  for (var pair of [["hub_schedules_list", "hub_schedules"], ["hub_recent_sessions_list", "hub_recent_sessions"]]) {
+    carol.inbox.length = 0;
+    carol.send({ type: pair[0] });
+    await carol.waitFor(function (m) { return m.type === pair[1]; });
+  }
+});

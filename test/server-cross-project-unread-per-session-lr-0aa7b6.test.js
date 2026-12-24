@@ -294,7 +294,7 @@ test("lib/project.js: getSessionUnread opt is read and threaded into attachLoop'
 });
 
 test("lib/project-loop.js: hub_recent_sessions_list attaches each session's own unread via getSessionUnread, not a project-wide value", function () {
-  var idx = PROJECT_LOOP_JS.indexOf('msg.type === "hub_recent_sessions_list"');
+  var idx = PROJECT_LOOP_JS.indexOf('handlers.hub_recent_sessions_list = function');
   assert.ok(idx !== -1, "expected the hub_recent_sessions_list handler to exist");
   var block = PROJECT_LOOP_JS.slice(idx, idx + 2200);
   assert.match(
