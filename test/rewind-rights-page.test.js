@@ -1,5 +1,6 @@
-// The rewind controls for somebody who may not rewind the session shown: the
-// page's real modules on the page's real markup, in a real DOM.
+// The rewind controls for somebody who may not rewind the session shown, and
+// what a page keeps when a rewind redraws it: the page's real modules on the
+// page's real markup, in a real DOM.
 
 "use strict";
 
@@ -529,4 +530,73 @@ test("the question says who reads it afterwards, shows scheduled text as it stan
   m.router.processMessage({ type: "session_has_owner", localId: SCREEN, mine: true, tightened: "The Codex sandbox is now Workspace." });
   assert.ok(notes.indexOf("The Codex sandbox is now Workspace.") !== -1, "the new owner is told what was tightened");
   emptyComposer();
+});
+
+// --- the session sent again ------------------------------------------------------
+
+function until(predicate) {
+  return new Promise(function (resolve, reject) {
+    var tries = 0;
+    (function look() {
+      if (predicate()) return resolve();
+      if (++tries > 100) return reject(new Error("timed out"));
+      setTimeout(look, 10);
+    })();
+  });
+}
+
+// Text typed, and a picture, a collapsed paste and an uploaded file attached.
+async function fillComposer() {
+  var inputEl = doc.getElementById("input");
+  var bar = doc.getElementById("image-preview-bar");
+  inputEl.value = "half a sentence";
+  var paste = new win.Event("paste", { bubbles: true, cancelable: true });
+  paste.clipboardData = {
+    files: [new win.File(["x"], "shot.png", { type: "image/png" }), new win.File(["y"], "notes.txt", { type: "text/plain" })],
+    getData: function () { return ""; },
+  };
+  doc.dispatchEvent(paste);
+  var long = new win.Event("paste", { bubbles: true, cancelable: true });
+  long.clipboardData = { files: [], items: [], types: [], getData: function (type) { return type === "text/plain" ? new Array(601).join("p") : ""; } };
+  doc.dispatchEvent(long);
+  await until(function () { return bar.children.length === 3; });
+}
+
+var SHOWN_AGAIN = [
+  { name: "redrawn after a rewind", redraw: true, conversation: "after", attached: 3, focus: "elsewhere", home: true },
+  { name: "shown by a reconnect", conversation: "before", attached: 3, focus: "composer", home: false },
+  { name: "shown with another conversation", conversation: "after", attached: 0, focus: "composer", home: false },
+];
+
+test("a page shown its session again", async function (t) {
+  global.FileReader = win.FileReader;
+  // A page without touch, where showing a session focuses the composer.
+  delete win.ontouchstart;
+  // The upload is answered at once.
+  global.XMLHttpRequest = function () {
+    var self = this;
+    this.open = this.setRequestHeader = function () {};
+    this.send = function () { self.status = 200; self.responseText = JSON.stringify({ name: "notes.txt", path: "up/notes.txt" }); self.onload(); };
+  };
+  var hub = await load("app-home-hub.js");
+  hub.initHomeHub();
+  var elsewhere = doc.createElement("input");
+  doc.body.appendChild(elsewhere);
+  for (var row of SHOWN_AGAIN) {
+    await t.test(row.name, async function () {
+      var inputEl = doc.getElementById("input");
+      var bar = doc.getElementById("image-preview-bar");
+      m.input.clearPendingImages();
+      show(5);
+      m.store.set({ cliSessionId: "before" });
+      await fillComposer();
+      hub.showHomeHub();
+      elsewhere.focus();
+      m.router.processMessage({ type: "session_switched", id: 5, redraw: row.redraw, cliSessionId: row.conversation, hasHistory: true });
+      assert.equal(inputEl.value, "half a sentence");
+      assert.equal(bar.children.length, row.attached, "attached");
+      assert.equal(doc.activeElement, row.focus === "composer" ? inputEl : elsewhere, "focus");
+      assert.equal(hub.isHomeHubVisible(), row.home, "home view");
+    });
+  }
 });

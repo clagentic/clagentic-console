@@ -396,6 +396,14 @@ test("the old revert approach loses a turn another writer appended between its r
   test("a rewind forks before the target and leaves the source thread whole: " + row.name, async function () {
     var threadId = "thread-rewind-" + n;
     var session = sessionWithTwoTurns(threadId, row.named, row.filler);
+    // A second page on the session, another person's.
+    var watcher = await server.connect("alpha", "member");
+    // Past what a new connection is sent by itself.
+    await harness.settle(150);
+    watcher.inbox.length = 0;
+    watcher.send({ type: "switch_session", id: session.localId });
+    await watcher.waitFor(function (m) { return m.type === "history_done"; });
+    watcher.inbox.length = 0;
     var before = callCounts();
     if (row.appendBefore) await row.appendBefore(threadId, session);
     if (row.notices) {
@@ -409,6 +417,19 @@ test("the old revert approach loses a turn another writer appended between its r
     var outcome = await rewind(session, row.target || "u2");
     session.isProcessing = false;
     threadStore.onFork = null;
+    await harness.settle(150);
+    var redrawn = watcher.inbox.filter(function (m) { return m.type === "session_switched"; });
+    assert.deepEqual(redrawn.map(function (m) { return m.redraw; }), row.refused ? [] : [true], "only a rewind that happened redraws the other page");
+    if (!row.refused) {
+      var replayed = function (page) {
+        // The last replay: the switch before the rewind may still be arriving.
+        var types = page.inbox.map(function (m) { return m.type; });
+        return page.inbox.slice(types.lastIndexOf("history_meta") + 1, types.lastIndexOf("history_done"));
+      };
+      assert.deepEqual(replayed(watcher), replayed(ownerWs), "the same shortened history");
+      assert.equal(watcher.inbox.filter(function (m) { return m.type === "rewind_complete"; }).length, 1);
+    }
+    watcher.ws.close();
 
     if (row.refused) {
       assert.equal(outcome.type, "rewind_error");
