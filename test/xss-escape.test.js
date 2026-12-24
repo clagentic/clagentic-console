@@ -232,9 +232,9 @@ test("projectIconHtml: custom icon renders as safe <img> markup, not literal ':s
   assert.ok(html.includes('alt=":my_icon:"'), "slug appears only inside the alt attribute, as accessible text");
 });
 
-test("projectIconHtml: custom icon markup includes an onerror fallback (delete-in-use parity)", () => {
+test("projectIconHtml: custom icon markup is marked to be hidden when it cannot be loaded (delete-in-use parity)", () => {
   var html = projectIconHtml(":deleted_icon:");
-  assert.ok(html.includes("onerror="), "string-built <img> carries a fallback for a 404'd (deleted-in-use) custom icon");
+  assert.ok(html.includes("data-hide-broken"), "string-built <img> carries a fallback for a 404'd (deleted-in-use) custom icon");
 });
 
 test("projectIconHtml: unicode emoji still renders as escaped text, unchanged", () => {
