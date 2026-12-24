@@ -63,7 +63,8 @@ function installedConsole(sandbox, options) {
   try {
     lib("config");
   } finally {
-    process.env.CLAGENTIC_CONSOLE_HOME = saved;
+    if (saved === undefined) delete process.env.CLAGENTIC_CONSOLE_HOME;
+    else process.env.CLAGENTIC_CONSOLE_HOME = saved;
   }
   return { top: top, home: home, data: data, pkg: pkg, release: release, lib: lib, config: config };
 }
