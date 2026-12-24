@@ -85,6 +85,7 @@ function takeOver(session, scheduled) {
 test("opening, switching to and reloading a session of nobody makes nobody its owner", async function () {
   var session = seed("view", null, { vendor: "codex" });
   var turn = await codexTurn(H, "view", session);
+  session.isProcessing = true; // set by whoever sends a turn's message
   var ada = await browser(H, "view", "ada", "ada");
   ada.send({ type: "switch_session", id: session.localId });
   await idle();
@@ -168,6 +169,7 @@ test("after a yes the person owns it and the message arrives once, whole", async
 test("nothing is taken over or steered while a turn runs, and it can be once stopped", async function () {
   var session = seed("turn", null, { vendor: "claude" });
   var query = await claudeTurn(H, "turn", session);
+  session.isProcessing = true;
   var ada = await open("turn", "ada", session);
   var question = await ask(ada, { type: "message", text: "into the turn", sendNow: true }, "session_unowned");
   assert.equal(question.processing, true);
@@ -179,6 +181,9 @@ test("nothing is taken over or steered while a turn runs, and it can be once sto
   assert.deepEqual(of(ada, "session_has_owner"), []);
   assert.ok(query);
   ada.send({ type: "stop" });
+  await idle();
+  // The stand-in does not watch the abort signal, so its stream is ended here.
+  if (session.queryInstance) session.queryInstance.close();
   for (var i = 0; i < 50 && session.isProcessing; i++) await harness.settle(20);
   assert.equal(session.isProcessing, false);
   assert.equal((await ask(ada, takeOver(session), "session_has_owner")).mine, true);

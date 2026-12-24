@@ -254,13 +254,39 @@ test("a message that waited for a query to end starts nothing once its session i
   assert.match(errorsOf(session), NOBODY);
 });
 
-test("a person's first message makes a session of nobody theirs, and it starts as them", async function () {
-  var session = ctx.sm.createSession({ activate: false });
+test("a session of nobody that is taken over starts as that person, and so does what is scheduled into it", async function () {
+  var session = seed(ctx, null);
+  var made = schedules.create("p", { target: { sessionId: session.cliSessionId, sessionIdKind: "vendor" }, session: session, kind: "once", text: "later", createdBy: "test", at: clock + 1000 });
+  assert.equal(made.ok, true, made.reason);
   var before = starts.length;
-  ctx.handleMessage(page("admin", session), { type: "message", text: "hello" });
-  await until(function () { return starts.length > before; }, "the turn");
+  var ws = page("admin", session);
+  ctx.handleMessage(ws, { type: "message", text: "hello" });
+  await pause(50);
+  assert.equal(starts.length, before, "asked first");
+  // This context lists no scheduled input of its own, so none is named.
+  ctx.handleMessage(ws, { type: "take_over_session", localId: session.localId, scheduled: [] });
   assert.equal(session.ownerId, PEOPLE.admin.id);
+  clock += 60000;
+  schedules.tick();
+  await until(function () { return starts.length > before; }, "the scheduled turn");
   assert.equal(starts[before].account, "stand-in-admin");
+});
+
+test("an administrator without a usable account is not made the owner", async function () {
+  var session = seed(ctx, null);
+  var account = PEOPLE.admin.linuxUser;
+  PEOPLE.admin.linuxUser = null;
+  writeUsers(true);
+  try {
+    var ws = page("admin", session);
+    ctx.handleMessage(ws, { type: "take_over_session", localId: session.localId, scheduled: [] });
+    var refused = ws.inbox.filter(function (m) { return m.type === "session_takeover_refused"; });
+    assert.match(refused.length ? refused[0].text : "", /did not make this session yours\. No Linux account/);
+    assert.equal(session.ownerId, null);
+  } finally {
+    PEOPLE.admin.linuxUser = account;
+    writeUsers(true);
+  }
 });
 
 test("an administrator still reads a session of nobody", async function () {
