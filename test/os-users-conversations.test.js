@@ -550,10 +550,11 @@ test("a fork of a conversation the console holds copies it first, or says once w
   var rows = [
     { name: "recorded in the console's home", user: "one", blocked: false },
     { name: "a copy that cannot be made", user: "one", blocked: true },
+    { name: "one that is nowhere", user: "one", blocked: false, nowhere: true },
   ];
   await everyRow(rows, async function (row) {
     var sessionId = id("fork " + row.name);
-    var made = consoles(sessionId, row.name);
+    var made = row.nowhere ? { userUuid: id("nowhere-user"), replyUuid: id("nowhere-reply") } : consoles(sessionId, row.name);
     var session = sessionOf(row.user, sessionId);
     session.history.push({ type: "user_message", text: row.name }, { type: "message_uuid", uuid: made.userUuid, messageType: "user" },
       { type: "delta", text: "reply to " + row.name });
@@ -577,6 +578,11 @@ test("a fork of a conversation the console holds copies it first, or says once w
     } finally {
       // Left as it is, an account without root's rights could not clear it away.
       if (row.blocked) fs.chmodSync(copy + ".part", 0o700);
+    }
+    if (row.nowhere) {
+      assert.match(String(answer.text), /^Fork failed: Clagentic: Console cannot continue this session, because the agent no longer has its conversation/);
+      assert.equal(manager().sessions.size, count, "no session");
+      return;
     }
     if (!row.blocked) {
       assert.equal(answer.type, "fork_complete", answer.text);
