@@ -157,8 +157,23 @@ function fakeChild() {
   return child;
 }
 
+// On Linux a terminal is started by a process of its own, which is told what to
+// start over its channel. This one stands in for it: what it is told is the
+// record, as what node-pty is handed is on the other platforms.
+function fakeTerminalHost() {
+  var host = fakeChild();
+  host.connected = true;
+  host.unref = function () {};
+  host.send = function (message) {
+    if (message.type === "open") record(message.file, message.args, message.options);
+  };
+  setImmediate(function () { host.emit("message", { type: "ready" }); });
+  return host;
+}
+
 function fakeSpawn(cmd, args, options) {
   if (!W) return real.spawn.apply(childProcess, arguments);
+  if (/terminal-host\.js$/.test(String(args && args[0]))) return fakeTerminalHost();
   record(cmd, args, options);
   var child = fakeChild();
   if (W.spawnExit) setImmediate(function () { child.emit("close", 0); });
@@ -439,6 +454,13 @@ function liteSite(verb) {
   };
 }
 
+// Starts a terminal and waits until what it is started with is on record.
+async function startTerminal(info) {
+  var before = W.calls.length;
+  require("../lib/terminal").createTerminal(PROJ, 80, 24, info);
+  await until(function () { return W.calls.length > before; }, "the terminal's start");
+}
+
 var SPAWN_SITES = [
   {
     id: "claude worker", want: process.execPath,
@@ -459,7 +481,7 @@ var SPAWN_SITES = [
     id: "terminal", want: "/bin/bash",
     drive: async function (acct) {
       try {
-        require("../lib/terminal").createTerminal(PROJ, 80, 24, osUsers.resolveOsUserInfo(acct.name));
+        await startTerminal(osUsers.resolveOsUserInfo(acct.name));
         return { refused: null };
       } catch (e) { return { refused: e.message }; }
     },
@@ -601,7 +623,7 @@ SPAWN_SITES.forEach(function (site) {
     W = newWorld({ accounts: [shape.acct], daemonGroups: shape.daemonGroups });
     try {
       await withPath(true, function () {
-        require("../lib/terminal").createTerminal(PROJ, 80, 24, osUsers.resolveOsUserInfo(shape.acct.name));
+        return startTerminal(osUsers.resolveOsUserInfo(shape.acct.name));
       });
       var call = W.calls[W.calls.length - 1];
       assert.equal(isSetpriv(call.command), shape.clears);
@@ -1284,7 +1306,7 @@ test("P6 a session with no ownerId is not refused by the owner check", async fun
 test("AC7 os-users off: a terminal gets no uid, gid or account environment", async function () {
   W = newWorld({});
   try {
-    require("../lib/terminal").createTerminal(PROJ, 80, 24, null);
+    await startTerminal(null);
     var call = W.calls[0];
     assert.equal(call.options.uid, undefined);
     assert.equal(call.options.gid, undefined);
