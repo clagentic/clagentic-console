@@ -138,7 +138,8 @@ var REMOVED = [
   { name: "frames and embedded objects", in: '<iframe src="/x"></iframe><object data="x"></object><embed src="x"><base href="//o.example/"><meta http-equiv="refresh" content="0"><link rel="stylesheet" href="x.css">', gone: "iframe, object, embed, base, meta, link" },
   { name: "SVG and MathML", in: '<svg><a href="#x"><rect width="9999" height="9999"></rect></a></svg><math><mi>x</mi></math>', gone: "svg, rect, math, mi" },
   { name: "dialogs and popovers", in: '<dialog open>t</dialog><div popover="auto">t</div>', gone: "dialog, [popover]" },
-  { name: "script addresses", in: '<a href="javascript:' + SET + '">a</a> <img src="javascript:' + SET + '"> [b](javascript:void0)', gone: '[href^="javascript"], [src^="javascript"]' }
+  { name: "script addresses", in: '<a href="javascript:' + SET + '">a</a> <img src="javascript:' + SET + '"> [b](javascript:void0)', gone: '[href^="javascript"], [src^="javascript"]' },
+  { name: "HTML and script addresses in a link's label or title", in: '[<img src="x.png" onerror="' + SET + '"><script>' + SET + '</script>](a.md) [b](a.md \'"><img src=x onerror=' + SET + '>\') [c](a.md \'" onmouseover="' + SET + '\') [![d](javascript:' + SET + ')](javascript:' + SET + ')', gone: 'script, [onerror], [onmouseover], [href^="javascript"], [src^="javascript"]' }
 ];
 
 test("content keeps only the listed elements and attributes", async function (t) {
@@ -163,6 +164,12 @@ var KEPT = [
   { name: "code with its language", in: "```js\nvar a;\n```\n\n`b`", there: ["pre code.language-js", "p code"] },
   { name: "images of the project, from elsewhere and as data", in: '![a](docs/a.png "t")\n\n![b](https://o.example/b.png)\n\n![c](data:image/png;base64,AAAA)', there: ['img[src="docs/a.png"][alt="a"][title="t"]', 'img[src="https://o.example/b.png"]', 'img[src^="data:image/png"]'] },
   { name: "emphasis and line breaks", in: "*a* **b** ~~c~~ d  \ne", there: ["em", "strong", "del", "br"] },
+  { name: "a link label with bold and code", in: "[**bold** and `code`](a.md)", html: '<p><a href="a.md"><strong>bold</strong> and <code>code</code></a></p>' },
+  { name: "a link label with an escaped character", in: "[a\\*b](a.md)", html: '<p><a href="a.md">a*b</a></p>' },
+  { name: "a picture as a link label", in: "[![p](dot.png)](a.md)", html: '<p><a href="a.md"><img src="dot.png" alt="p"></a></p>' },
+  { name: "an address with a space or a letter outside ASCII", in: "[a](<a b.md>) [b](\u00fc.md)", html: '<p><a href="a%20b.md">a</a> <a href="%C3%BC.md">b</a></p>' },
+  { name: "plain, titled and reference links", in: '[a](a.md) [b](a.md "t") [c][r] [d](a.md?x=1&y=2)\n\n[r]: c.md', html: '<p><a href="a.md">a</a> <a href="a.md" title="t">b</a> <a href="c.md">c</a> <a href="a.md?x=1&amp;y=2">d</a></p>' },
+  { name: "bare, bracketed and mail addresses", in: "https://o.example/a <https://o.example/b> a@o.example", html: '<p><a href="https://o.example/a" target="_blank" rel="noopener noreferrer">https://o.example/a</a> <a href="https://o.example/b" target="_blank" rel="noopener noreferrer">https://o.example/b</a> <a href="mailto:a@o.example">a@o.example</a></p>' },
   { name: "inline HTML of README files", in: '<details open><summary>s</summary>\n\n<kbd>k</kbd> H<sub>2</sub>O x<sup>2</sup><br>\n\n</details>\n\n<p align="center"><img src="a.png" width="10" height="20"></p>\n\n<div align="right"><picture><source srcset="d.png" media="(prefers-color-scheme: dark)"><img src="l.png"></picture></div>', there: ["details[open] summary", "kbd", "sub", "sup", "br", 'p[align="center"] img[width="10"][height="20"]', 'div[align="right"] picture source[srcset="d.png"][media]'] }
 ];
 
@@ -171,7 +178,8 @@ test("ordinary Markdown is shown as written", async function (t) {
     await t.test(row.name, async function () {
       for (var way of WAYS) {
         var box = parsed(await way.run(row.in));
-        for (var selector of row.there) {
+        if (row.html) assert.equal(box.innerHTML.trim(), row.html, way.name);
+        for (var selector of row.there || []) {
           assert.ok(box.querySelector(selector), way.name + " has " + selector);
         }
       }
@@ -215,6 +223,31 @@ test("only a link to another site opens in a new tab", async function (t) {
       }
     });
   }
+});
+
+// --- The PDF page ------------------------------------------------------------
+
+// The file view writes a project's picture relative to the project's page.
+var PICTURES = [
+  { src: "api/file?path=dot.png", asked: ORIGIN + "/p/demo/api/file?path=dot.png" },
+  { src: "/dot.png", asked: ORIGIN + "/dot.png" },
+  { src: "http://o.example/a.png", asked: "http://o.example/a.png" },
+  { src: "https://o.example/a.png", asked: "https://o.example/a.png" },
+  { src: "data:image/png;base64,AAAA", asked: "data:image/png;base64,AAAA" },
+  { src: "blob:" + ORIGIN + "/1", asked: "blob:" + ORIGIN + "/1" }
+];
+
+test("the PDF page asks for each picture where the page does", async function () {
+  var written = "";
+  win.open = function () {
+    return { document: { open: function () { written = ""; }, write: function (html) { written += html; }, close: function () {} } };
+  };
+  var shown = parsed(PICTURES.map(function (row) { return '<img src="' + row.src + '">'; }).join(""));
+  await markdown.exportMarkdownAsPdf(shown, "a.md");
+  var asked = Array.from(new win.DOMParser().parseFromString(written, "text/html").querySelectorAll("img"), function (img) {
+    return img.getAttribute("src");
+  });
+  assert.deepEqual(asked, PICTURES.map(function (row) { return row.asked; }));
 });
 
 // --- Diagrams ----------------------------------------------------------------

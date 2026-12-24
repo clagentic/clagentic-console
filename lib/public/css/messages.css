@@ -366,8 +366,8 @@ pre:hover .code-copy-btn { opacity: 1; }
 .md-content th, .md-content td {
   border: 1px solid var(--border);
   padding: var(--space-4) var(--space-6);
-  text-align: start;
 }
+.md-content th:not([align]), .md-content td:not([align]) { text-align: start; }
 .md-content th {
   background: rgba(var(--overlay-rgb), 0.04);
   font-weight: 600;

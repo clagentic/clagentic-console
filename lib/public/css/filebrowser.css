@@ -1103,9 +1103,11 @@
 .file-viewer-markdown td {
   border: 1px solid var(--border);
   padding: var(--space-3) var(--space-6);
-  text-align: left;
   font-size: var(--font-size-md);
 }
+
+.file-viewer-markdown th:not([align]),
+.file-viewer-markdown td:not([align]) { text-align: left; }
 
 .file-viewer-markdown th { background: var(--bg-alt); font-weight: 600; }
 
