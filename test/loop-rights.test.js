@@ -115,11 +115,20 @@ test("every message the loop module handles has a row or is a hub list", functio
   assert.deepEqual(Object.keys(engine.messageHandlers).sort(), Object.keys(TYPES).concat(HUB_LISTS).sort());
 });
 
+// Resolves once these pages have everything the project sent before now, so a
+// late message is not taken for the answer to what is sent next.
+var barriers = 0;
+function arrived(pages) {
+  var type = "probe_" + (++barriers);
+  ctx.send({ type: type });
+  return Promise.all(pages.map(function (p) { return p.waitFor(function (m) { return m.type === type; }); }));
+}
+
 async function refusedRow(type, row, person) {
   var id = seed();
   setState(row.state ? row.state(id) : {});
   var msg = typeof row.msg === "function" ? row.msg(id) : row.msg;
-  await harness.settle(100);
+  await arrived([person, alice]);
   var before = snapshot(id);
   person.inbox.length = 0;
   alice.inbox.length = 0;
@@ -278,6 +287,48 @@ test("something that is no loop id takes no session with it", async function () 
   erin.send({ type: "delete_loop_group", loopId: "not a loop" });
   await harness.settle(150);
   assert.ok(ctx.sm.sessions.has(stray));
+});
+
+// A group that stays says why, and names the schedule as a way out only where
+// there is one the asker may remove.
+var NO_DELETE = "you have no permission to delete sessions.";
+var PRIVATE = "it is private to another person.";
+var WAY_OUT = " You can still pause or remove its schedule.";
+var ONE_STAYS = "1 session of this loop stays, and so does the loop: ";
+var STAYS = [
+  { name: "the loop's person without the permission to delete sessions", who: function () { return alice; }, visibility: "private", text: ONE_STAYS + NO_DELETE + WAY_OUT },
+  { name: "the same, for a loop without a schedule", who: function () { return alice; }, visibility: "private", noRecord: true, text: ONE_STAYS + NO_DELETE },
+  { name: "the owner, who may delete sessions but not read this one", who: function () { return erin; }, visibility: "private", text: ONE_STAYS + PRIVATE + WAY_OUT },
+];
+
+test("a group whose sessions stay says why", async function (t) {
+  for (var row of STAYS) {
+    await t.test(row.name, async function () {
+      var id = seed();
+      setState({});
+      var own = groupSession(id, "alice", row.visibility);
+      if (row.noRecord) engine.loopRegistry.remove(id);
+      var who = row.who();
+      who.inbox.length = 0;
+      who.send({ type: "delete_loop_group", loopId: id });
+      var told = await who.waitFor(function (m) { return m.type === "toast"; }, 1500);
+      assert.equal(told.message, row.text);
+      assert.ok(ctx.sm.sessions.has(own));
+    });
+  }
+});
+
+test("the loop's person who may not delete its sessions still pauses and removes the schedule", async function () {
+  var id = seed();
+  setState({});
+  var own = groupSession(id, "alice", "private");
+  alice.send({ type: "loop_registry_toggle", id: id });
+  await harness.settle(150);
+  assert.equal(recordOf(id).enabled, false);
+  alice.send({ type: "loop_registry_remove", id: id });
+  await harness.settle(150);
+  assert.equal(recordOf(id), null);
+  assert.ok(ctx.sm.sessions.has(own));
 });
 
 function queueOf(person) {
