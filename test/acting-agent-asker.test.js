@@ -6,6 +6,13 @@
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
+var fs = require("fs");
+var os = require("os");
+var path = require("path");
+
+// Set before anything under lib/ is loaded, so no real home is read or written.
+process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), "acting-agent-"));
+process.env.CLAGENTIC_CONSOLE_HOME = path.join(process.env.HOME, "console");
 
 var { createSDKBridge } = require("../lib/sdk-bridge");
 var { promptsFor, createPromptRegistry } = require("../lib/prompt-registry");
@@ -43,13 +50,43 @@ function world() {
     pushModule: push,
   });
   var session = {
-    localId: 1, title: "Title", vendor: "claude", history: [], blocks: {}, sentToolResults: {}, pendingPermissions: {},
+    localId: 1, ownerId: "owner-1", title: "Title", vendor: "claude", history: [], blocks: {}, sentToolResults: {}, pendingPermissions: {},
     pendingAskUser: {}, pendingElicitations: {}, activeTaskToolIds: {}, taskIdMap: {}, queryInstance: null,
   };
   sm.sessions.set(1, session);
 
   var asked = 0;
+  function notes() { return feed.list(function (i) { return i.kind === "permission"; }); }
+  // Asks and leaves the question open. shown() reads everything the person is
+  // shown about it as it stands; answer() answers it.
+  async function open(opts) {
+    var known = notes().map(function (n) { return n.id; });
+    var use = "use-" + (++asked);
+    var toolUseId = opts.toolUseID || use;
+    var pending = bridge.handleCanUseTool(session, "Bash", { command: "rm -rf build-" + asked }, Object.assign({ toolUseID: use, signal: new AbortController().signal }, opts));
+    var request = session.history.filter(function (e) { return e.type === "prompt_request" && e.toolUseId === toolUseId; })[0];
+    var noteId = notes().map(function (n) { return n.id; }).filter(function (id) { return known.indexOf(id) === -1; })[0];
+    await new Promise(function (resolve) { setImmediate(resolve); });
+    return {
+      shown: function () {
+        var note = notes().filter(function (n) { return n.id === noteId; })[0];
+        var push = pushes.filter(function (p) { return p.type === "permission_request" && p.target.requestId === request.requestId; })
+          .map(function (p) { return p.body; }).join("\n");
+        return { label: request.label, reason: request.decisionReason, title: note ? note.title : "", push: push };
+      },
+      // The question as a client connecting now is given it.
+      again: function () {
+        return promptsFor(sm).pendingMessages(session).filter(function (m) { return m.requestId === request.requestId; })[0];
+      },
+      answer: function () {
+        promptsFor(sm).respond(request.requestId, { decision: "deny" });
+        return pending;
+      },
+    };
+  }
+
   return {
+    sm: sm,
     session: session,
     // An SDK message as the CLI sends it, through the adapter's flattening.
     sdk: function (raw) { bridge.processSDKMessage(session, flattenEvent(raw)); },
@@ -59,23 +96,12 @@ function world() {
       bridge.processSDKMessage(session, { yokeType: "tool_input_delta", blockId: 0, partialJson: JSON.stringify(input) });
       bridge.processSDKMessage(session, { yokeType: "block_stop", blockId: 0 });
     },
-    // Asks, and returns everything the person is shown about it.
+    open: open,
     ask: async function (opts) {
-      var before = feed.list(function (i) { return i.kind === "permission"; }).length;
-      var pushed = pushes.length;
-      var use = "use-" + (++asked);
-      var pending = bridge.handleCanUseTool(session, "Bash", { command: "rm -rf build-" + asked }, Object.assign({ toolUseID: use, signal: new AbortController().signal }, opts));
-      var request = session.history.filter(function (e) { return e.type === "prompt_request" && e.toolUseId === (opts.toolUseID || use); })[0];
-      var notes = feed.list(function (i) { return i.kind === "permission"; });
-      await new Promise(function (resolve) { setImmediate(resolve); });
-      promptsFor(sm).respond(request.requestId, { decision: "deny" });
-      await pending;
-      return {
-        label: request.label,
-        reason: request.decisionReason,
-        title: notes.length > before ? notes.filter(function (n) { return n.requestId === request.requestId || notes.length === 1; }).map(function (n) { return n.title; }).join("\n") : "",
-        push: pushes.slice(pushed).map(function (p) { return p.body; }).join("\n"),
-      };
+      var question = await open(opts);
+      var shown = question.shown();
+      await question.answer();
+      return shown;
     },
   };
 }
@@ -148,21 +174,36 @@ var ROWS = [
   },
 ];
 
+function assertShown(shown, ask, where) {
+  assert.equal(shown.label.agentKind, ask.kind, where + ": kind");
+  assert.equal(shown.label.agent, ask.task, where + ": task");
+  var line = ask.kind ? "Agent: " + ask.kind + (ask.task ? ' | Task: "' + ask.task + '"' : "") : "";
+  assert.equal(shown.push.split("\n")[0], ["Project: Proj", "Session: Title", line].filter(Boolean).join(" | "), where + ": push");
+  var named = !ask.kind ? "" : ask.kind === "background agent" ? "Background agent: " : 'Background agent "' + ask.kind + '": ';
+  assert.ok(named ? shown.title.indexOf(named) === 0 : shown.title && !/agent/i.test(shown.title), where + ": title " + shown.title);
+  var reason = !ask.kind ? "" : ask.kind === "background agent" ? "Requested by a background agent. " : 'Requested by background agent "' + ask.kind + '". ';
+  assert.equal(shown.reason, reason, where + ": reason");
+}
+
+// A row's questions are all open together before any of them is answered.
 test("a permission ask names the asking agent's kind and keeps its task apart", async function () {
   for (var row of ROWS) {
     var w = world();
     row.run(w);
+    var questions = [];
     for (var ask of row.asks) {
-      var shown = await w.ask(ask.opts);
-      var where = row.name + " / " + (ask.opts.agentID || "no id");
-      assert.equal(shown.label.agentKind, ask.kind, where + ": kind");
-      assert.equal(shown.label.agent, ask.task, where + ": task");
-      var line = ask.kind ? "Agent: " + ask.kind + (ask.task ? ' | Task: "' + ask.task + '"' : "") : "";
-      assert.equal(shown.push.split("\n")[0], ["Project: Proj", "Session: Title", line].filter(Boolean).join(" | "), where + ": push");
-      var named = !ask.kind ? "" : ask.kind === "background agent" ? "Background agent: " : 'Background agent "' + ask.kind + '": ';
-      assert.ok(named ? shown.title.indexOf(named) !== -1 : !/agent/i.test(shown.title), where + ": title " + shown.title);
-      var reason = !ask.kind ? "" : ask.kind === "background agent" ? "Requested by a background agent. " : 'Requested by background agent "' + ask.kind + '". ';
-      assert.equal(shown.reason, reason, where + ": reason");
+      questions.push({ ask: ask, where: row.name + " / " + (ask.opts.agentID || "no id"), question: await w.open(ask.opts) });
+    }
+    assert.equal(promptsFor(w.sm).pendingMessages(w.session).length, row.asks.length, row.name + ": all open");
+    questions.forEach(function (q) { assertShown(q.question.shown(), q.ask, q.where + ", all open"); });
+    while (questions.length) {
+      await questions.shift().question.answer();
+      questions.forEach(function (q) {
+        var where = q.where + ", after an answer";
+        assertShown(q.question.shown(), q.ask, where);
+        assert.deepEqual(q.question.again().label, q.question.shown().label, where + ": prompt_pending label");
+        assert.equal(q.question.again().decisionReason, q.question.shown().reason, where + ": prompt_pending reason");
+      });
     }
   }
 });
