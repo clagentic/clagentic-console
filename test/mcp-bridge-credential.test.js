@@ -44,6 +44,7 @@ FakeAppServer.prototype.updateHandlerThreadId = function () {};
 codexAppServerModule.CodexAppServer = FakeAppServer;
 
 var harness = require("./access-harness");
+var { browser, credentialOf, bridgeNames } = require("./helpers/session-browser");
 
 // --- helper ---
 
@@ -85,13 +86,26 @@ var H = null;
 var ACTION = { action: "no-such-action" };
 
 test.before(async function () {
+  // The projects load the Codex adapter, over the stand-in, on a host without
+  // Codex too.
+  var codex = null;
+  var realProbe = null;
   H = await harness.start({
+    beforeServer: function () {
+      var yoke = require("../lib/yoke");
+      codex = yoke.registry.get("codex");
+      realProbe = codex.probeInstalled;
+      codex.probeInstalled = function () { return true; };
+      yoke.invalidateAuthCache();
+    },
     users: [{ key: "admin", username: "owner-admin", role: "admin" }],
     projects: [
       { slug: "alpha", visibility: "public", ownerKey: "admin" },
       { slug: "beta", visibility: "public", ownerKey: "admin" },
     ],
   });
+  codex.probeInstalled = realProbe;
+  require("../lib/yoke").invalidateAuthCache();
 });
 
 test.after(async function () {
@@ -169,6 +183,46 @@ test("a server auth token never reaches the app-server argv or the bridge env", 
 test("the bridge is admitted on its credential alone, with no cookie", async function () {
   var res = await H.request("POST", "/p/alpha/api/mcp-bridge", null, { action: "list_tools" }, { [cred.HEADER_NAME]: credentialOfSession("alpha") });
   assert.equal(res.status, 200);
+});
+
+test("a rewound session keeps its credential, and the tools answer to it for the new conversation", async function () {
+  var ctx = null;
+  H.relay.forEachProject(function (c, slug) { if (slug === "alpha") ctx = c; });
+  // A connection with a browser, so the session has tools to be offered.
+  var ws = await browser(H, "alpha", "admin", "desk");
+  try {
+    var session = ctx.sm.createSessionRaw({ ownerId: H.people.admin.id });
+    session.vendor = "codex";
+    session.cliSessionId = "thread-before-rewind";
+    session.history = [
+      { type: "user_message", text: "first" },
+      { type: "message_uuid", uuid: "u1", messageType: "user", turnId: "t1" },
+      { type: "user_message", text: "second" },
+      { type: "message_uuid", uuid: "u2", messageType: "user", turnId: "t2" },
+    ];
+    session.messageUUIDs = [
+      { uuid: "u1", type: "user", historyIndex: 1, turnId: "t1" },
+      { uuid: "u2", type: "user", historyIndex: 3, turnId: "t2" },
+    ];
+    ctx.sm.saveSessionFile(session);
+    var token = cred.credentialFor("alpha", session);
+    var offered = await bridgeNames(H, "alpha", token);
+    assert.ok(offered.length > 0, "the session is offered tools");
+
+    ws.send({ type: "switch_session", id: session.localId });
+    await ws.waitFor(function (m) { return m.type === "session_switched" && m.id === session.localId; });
+    var before = sent.length;
+    ws.send({ type: "rewind_execute", uuid: "u2", mode: "chat" });
+    var outcome = await ws.waitFor(function (m) { return m.type === "rewind_complete" || m.type === "rewind_error"; });
+    assert.equal(outcome.type, "rewind_complete", outcome.text);
+
+    var fork = sent.slice(before).filter(function (c) { return c.method === "thread/fork"; })[0];
+    assert.equal(credentialOf(fork), token, "thread/fork names the credential the session has");
+    assert.equal(session.cliSessionId, "forked");
+    assert.deepEqual(await bridgeNames(H, "alpha", token), offered);
+  } finally {
+    ws.ws.close();
+  }
 });
 
 test("with no slug a conversation is given no bridge", async function () {
