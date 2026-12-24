@@ -51,7 +51,9 @@ test("a plain session's file has no identity member, and a vouched session's rec
     vouched.cliSessionId = "sess-vouched";
     sm.sendAndRecord(vouched, { type: "user_message", text: "hello" });
     vouched.identity = { provider: "gatekeeper", grade: "workload", origin: "loop" };
+    vouched.identityActor = { actor: "agent:lead-agent", onBehalfOf: "human:sample-person" };
     sm.saveSessionFile(vouched);
+    assert.equal(fs.readFileSync(sessionFile(home, "sess-vouched"), "utf8").indexOf("sample-person"), -1, "the actor is kept in memory only");
     var meta = JSON.parse(fs.readFileSync(sessionFile(home, "sess-vouched"), "utf8").split("\n")[0]);
     assert.deepEqual(meta.identity, { provider: "gatekeeper", grade: "workload", origin: "loop" });
     assert.equal(JSON.stringify(meta).indexOf("identity.jwt"), -1);

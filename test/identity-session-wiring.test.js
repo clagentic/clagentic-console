@@ -159,7 +159,7 @@ test("with no provider configured, the launch options, the child environment and
       assert.equal(run.identityMember, false, "the SDK is handed no identity member");
       assert.equal(run.session.indexOf("identity"), -1, "the session record carries no identity field");
       assert.equal(run.session.indexOf("_identityLease"), -1);
-      assert.equal(/identity/i.test(run.sent), false, "no prompt, title, card or notice mentions identity");
+      assert.equal(/identity/i.test(run.sent), false, "no prompt, title, card or notice mentions identity, and no session_identity is sent");
       assert.deepEqual(run.options, runs[0].options, "the launch options do not depend on how none is spelled");
       assert.equal(run.sent, runs[0].sent);
       assert.deepEqual(run.session, runs[0].session);
@@ -432,6 +432,93 @@ test("a real worker puts the identity directory in its Claude process's environm
   var plain = await workerEnvFor({ [IDENTITY_ENV]: "/inherited" }, {});
   assert.equal(IDENTITY_ENV in plain.env, false);
   assert.equal(plain.env.CLAUDE_AGENT_SDK_CLIENT_APP, APP_ID);
+});
+
+// --- Who is acting, as the session's pages are told ---
+
+// A provider module whose assertion carries `claims` over the ones the contract
+// needs, read from the same file at every start.
+function claimsModule(dir) {
+  var claimsFile = path.join(dir, "claims.json");
+  var modulePath = path.join(dir, "provider.js");
+  fs.writeFileSync(modulePath, [
+    "var fs = require('fs');",
+    "module.exports = { name: 'sample-provider', obtainSession: function (definition, origin, rt, ctx) {",
+    "  var out = ctx.allocateDir();",
+    "  var claims = Object.assign({ cia: 1, dir: out, exp: Math.floor(Date.now() / 1000) + 600 }, JSON.parse(fs.readFileSync(" + JSON.stringify(claimsFile) + ", 'utf8')));",
+    "  var part = function (o) { return Buffer.from(JSON.stringify(o)).toString('base64url'); };",
+    "  return { dir: out, assertion: part({ alg: 'EdDSA' }) + '.' + part(claims) + '.c2lnbmF0dXJl' };",
+    "} };",
+  ].join("\n"));
+  return {
+    claims: function (c) { fs.writeFileSync(claimsFile, JSON.stringify(c)); },
+    config: { identity: { provider_module: modulePath, spawn_root: path.join(dir, "spawn") } },
+  };
+}
+
+function actChain(names) {
+  return names.slice().reverse().reduce(function (inner, sub) { return inner ? { sub: sub, act: inner } : { sub: sub }; }, undefined);
+}
+
+var NINE = [1, 2, 3, 4, 5, 6, 7, 8, 9].map(function (n) { return "agent:a" + n; });
+var ACTOR_ROWS = [
+  {
+    name: "an agent acting for a person, through a runtime",
+    claims: { sub: "human:sample-person", origin: "human", grade: "workload", act: actChain(["agent:lead-agent", "runtime:outer"]), jti: "SECRET-CLAIM" },
+    actor: { actor: "agent:lead-agent", onBehalfOf: "human:sample-person", via: ["runtime:outer"], cut: false, origin: "human", provider: "sample-provider", grade: "workload" },
+  },
+  {
+    name: "a runtime acting for itself",
+    claims: { sub: "runtime:claude-code", origin: "human", grade: "harness" },
+    actor: { actor: "runtime:claude-code", onBehalfOf: "", via: [], cut: false, origin: "human", provider: "sample-provider", grade: "harness" },
+  },
+  {
+    name: "a chain longer than eight, and a subject that is no name",
+    claims: { sub: "somebody <b>", origin: "human", grade: "harness", act: actChain(NINE) },
+    actor: { actor: "agent:a1", onBehalfOf: "", via: NINE.slice(1, 8), cut: true, origin: "human", provider: "sample-provider", grade: "harness" },
+  },
+];
+
+test("the session's pages are told the assertion's actor and chain, and nothing else of it; a start without one takes it back", async function () {
+  var provider = claimsModule(scratch());
+  var logged = [];
+  var real = { log: console.log, warn: console.warn, error: console.error };
+  var daemonConfig = { identity: provider.config.identity };
+  var h = makeBridge(daemonConfig);
+  var session = makeSession();
+  h.sm.sessions.set(session.localId, session);
+  async function start() {
+    var before = h.sent.length;
+    await h.bridge.startQuery(session, "hello", undefined, null, INITIATORS.HUMAN);
+    await sleep(40);
+    var told = h.sent.slice(before).filter(function (m) { return m.type === "session_identity"; });
+    var dir = lastFakeQuery().env[IDENTITY_ENV];
+    var token = dir ? fs.readFileSync(path.join(dir, "identity.jwt"), "utf8") : null;
+    session.queryInstance.close();
+    await sleep(60);
+    session.queryInstance = null;
+    return { told: told, dir: dir, token: token, all: JSON.stringify(h.sent.slice(before)) };
+  }
+  ["log", "warn", "error"].forEach(function (level) { console[level] = function () { logged.push(Array.from(arguments).join(" ")); }; });
+  try {
+    for (var row of ACTOR_ROWS) {
+      provider.claims(row.claims);
+      var shown = await start();
+      assert.deepEqual(shown.told, [{ type: "session_identity", id: session.localId, actor: row.actor }], row.name);
+      [shown.token, shown.dir, "SECRET-CLAIM"].forEach(function (secret) {
+        assert.equal((shown.all + logged.join("\n")).indexOf(secret), -1, row.name + ": " + secret);
+      });
+      assert.equal(/verif|attest|trusted|authentic/i.test(JSON.stringify(shown.told)), false, row.name);
+      assert.equal(logged.join("\n").indexOf("sample-person"), -1, row.name + ": no name is logged");
+    }
+    assert.deepEqual((await start()).told, [], "the same actor is not sent again");
+    delete daemonConfig.identity;
+    assert.deepEqual((await start()).told, [{ type: "session_identity", id: session.localId, actor: null }]);
+    assert.equal("identityActor" in session && session.identityActor !== null, false);
+    assert.deepEqual((await start()).told, [], "with none shown, none is taken back");
+  } finally {
+    Object.assign(console, real);
+  }
 });
 
 // --- A later start without an identity ---
