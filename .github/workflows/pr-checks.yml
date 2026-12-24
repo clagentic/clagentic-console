@@ -97,10 +97,12 @@ jobs:
 
       # The rows that need a second Linux account run here, as root. The variable
       # that names the account makes them required: with it set, none is skipped.
+      # The second variable adds the rows that make and remove accounts.
       - name: Run the rows that need a second account
         run: |
           sudo useradd --create-home console-test-account
           sudo env "PATH=$PATH" "HOME=$(sudo mktemp -d)" CLAGENTIC_CONSOLE_TEST_ACCOUNT=console-test-account \
+            CLAGENTIC_CONSOLE_TEST_CREATE_ACCOUNTS=1 \
             "$(command -v node)" --require ./test/helpers/per-process-tmpdir.js --test test/os-users-real-account.test.js test/os-users-lite.test.js
 
       # Access to a project's folder, with the real setfacl and getfacl and

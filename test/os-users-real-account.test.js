@@ -2,7 +2,9 @@
 // What runs as a person, checked with a real second Linux account and the real
 // git. Needs root and an account to run as, named by
 // CLAGENTIC_CONSOLE_TEST_ACCOUNT (CI sets both up). Without the variable the
-// rows are skipped; with it, anything missing is a failure.
+// rows are skipped; with it, anything missing is a failure. The rows that make
+// and remove accounts of their own also need
+// CLAGENTIC_CONSOLE_TEST_CREATE_ACCOUNTS=1, for a host that is thrown away.
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
@@ -129,7 +131,7 @@ async function preview(info, home, prepare) {
   var realHome = config.REAL_HOME;
   config.REAL_HOME = fs.mkdtempSync(path.join(SANDBOX, "console-user-"));
   var cwd = fs.mkdtempSync(path.join(SANDBOX, "project-"));
-  var slug = cwd.replace(/\//g, "-");
+  var slug = cwd.replace(/[^a-zA-Z0-9]/g, "-");
   var mine = path.join(config.REAL_HOME, ".claude", "projects", slug, "cli-1.jsonl");
   fs.mkdirSync(path.dirname(mine), { recursive: true });
   fs.writeFileSync(mine, "conversation\n", { mode: 0o600 });
@@ -292,6 +294,150 @@ test("only the worktrees inside a shared project are projects and get a grant", 
   }
 });
 
+// A project and a home of the account's, each with a link to a file that only
+// root reads beside an ordinary file.
+function peopleFiles(home, info) {
+  var secret = path.join(fs.mkdtempSync(path.join(SANDBOX, "secret-")), "file");
+  fs.writeFileSync(secret, "---\ndescription: root's\n---\nroot's\n", { mode: 0o600 });
+  var cwd = fs.mkdtempSync(path.join(SANDBOX, "read-"));
+  fs.chmodSync(cwd, 0o755);
+  var put = function (file, content) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (content === null) fs.symlinkSync(secret, file);
+    else fs.writeFileSync(file, content);
+  };
+  put(path.join(cwd, "CLAUDE.md"), null);
+  put(path.join(cwd, "COPILOT.md"), "open notes");
+  [[cwd, "project"], [home, "home"]].forEach(function (row) {
+    var dot = path.join(row[0], ".claude");
+    put(path.join(dot, "skills", row[1] + "-skill", "SKILL.md"), "description: open\n");
+    put(path.join(dot, "skills", "hidden", "SKILL.md"), null);
+    put(path.join(dot, "workflows", "hidden.md"), null);
+    put(path.join(dot, "agents", row[1] + "-agent.md"), "open\n");
+    put(path.join(dot, "agents", "hidden.md"), null);
+  });
+  give(home, info);
+  return cwd;
+}
+
+test("the instructions of a query hold only what the account may read", { skip: SKIP }, async function () {
+  var info = account();
+  await inSandboxHome(info, async function (home) {
+    var cwd = peopleFiles(home, info);
+    var who = require("../lib/person-files").personFor(ACCOUNT);
+    var merged = await require("../lib/yoke/instructions").scanAndMergeAs(who, cwd, "codex");
+    assert.equal(merged, "--- Instructions from COPILOT.md ---\nopen notes");
+  });
+});
+
+test("the skill, workflow and agent lists hold only what the account may read", { skip: SKIP }, async function () {
+  var info = account();
+  await inSandboxHome(info, async function (home) {
+    var cwd = peopleFiles(home, info);
+    var who = require("../lib/person-files").personFor(ACCOUNT);
+    var found = await require("../lib/sdk-slash-enrichment").discoveryAs(who, cwd);
+    var names = function (list) { return list.map(function (e) { return e.name; }).sort(); };
+    assert.deepEqual(names(found.discoverSkillsWithMeta()), ["home-skill", "project-skill"]);
+    assert.deepEqual(names(found.discoverWorkflows()), []);
+    assert.deepEqual(names(await require("../lib/agents").readProjectAgentsAs(who, cwd)), ["home-agent", "project-agent"]);
+  });
+});
+
+// The list, an import and a fork of the account's own conversation, beside one
+// of the console's account that must not show.
+test("a person's conversations are listed, imported and forked by their own account", { skip: SKIP }, async function () {
+  var transcripts = require("./helpers/claude-transcript");
+  var info = account();
+  var config = require("../lib/config");
+  var realHome = config.REAL_HOME;
+  await inSandboxHome(info, async function (home) {
+    var cwd = fs.mkdtempSync(path.join(SANDBOX, "talk-"));
+    fs.chmodSync(cwd, 0o755);
+    var own = require("crypto").randomUUID();
+    var other = require("crypto").randomUUID();
+    var made = transcripts.conversation(home, own, { cwd: cwd, words: "the account's words", uid: info.uid });
+    config.REAL_HOME = fs.mkdtempSync(path.join(SANDBOX, "console-user-"));
+    transcripts.conversation(config.REAL_HOME, other, { cwd: cwd, words: "the console's words" });
+    require("../lib/users").findUserById = function () { return USER; };
+    try {
+      var adapter = require("../lib/yoke").createAdapter({ vendor: "claude", cwd: cwd });
+      var bridge = require("../lib/sdk-bridge").createSDKBridge({
+        cwd: cwd, slug: "real", osUsers: true, send: function () {},
+        sessionManager: { modelsByVendor: {}, sendAndRecord: function () {}, saveSessionFile: function () {}, broadcastSessionList: function () {} },
+        adapter: adapter, adapters: { claude: adapter },
+      });
+      var ids = function (rows) { return rows.map(function (row) { return row.sessionId; }); };
+      var listed = await bridge.listAllVendorSessions({ linuxUser: ACCOUNT });
+      assert.equal(listed.failed, 0);
+      assert.deepEqual(ids(listed.rows), [own], "the agent's list");
+      assert.deepEqual(ids(await bridge.listStoredSessions(ACCOUNT)), [own], "the list read by hand");
+
+      assert.equal((await bridge.findVendorSessionInfo(own, { linuxUser: ACCOUNT })).sessionId, own);
+      assert.match(JSON.stringify(await bridge.readConversation(own, { linuxUser: ACCOUNT })), /the account's words/);
+      assert.equal(await bridge.readConversation(other, { linuxUser: ACCOUNT }), null);
+
+      var session = { localId: 1, vendor: "claude", history: [], cliSessionId: own, ownerId: USER.id };
+      var copy = await bridge.forkSession(session, made.replyUuid, null, {});
+      var file = path.join(transcripts.folderOf(home, cwd), copy.sessionId + ".jsonl");
+      assert.equal(fs.statSync(file).uid, info.uid, "the copy is the account's");
+      assert.equal(fs.existsSync(path.join(transcripts.folderOf(config.REAL_HOME, cwd), copy.sessionId + ".jsonl")), false);
+      assert.match(JSON.stringify(await bridge.readConversation(copy.sessionId, { session: session })), /the account's words/);
+    } finally {
+      config.REAL_HOME = realHome;
+    }
+  });
+});
+
+var SKIP_CREATE = ACCOUNT && process.env.CLAGENTIC_CONSOLE_TEST_CREATE_ACCOUNTS === "1" ? false
+  : "makes and removes accounts: needs CLAGENTIC_CONSOLE_TEST_CREATE_ACCOUNTS=1 and root";
+
+// Runs `fn(make)`, where make(username) makes a new account for that user, and
+// removes the accounts made, with their home folders.
+async function withNewAccounts(fn) {
+  account();
+  var osUsers = require("../lib/os-users");
+  var made = [];
+  try {
+    await fn(function (username) {
+      var result = osUsers.createLinuxAccount(username);
+      assert.equal(result.ok, true, result.error);
+      assert.equal(result.created, true, result.linuxUser);
+      made.push(result.linuxUser);
+      return osUsers.resolveOsUserInfo(result.linuxUser);
+    });
+  } finally {
+    made.forEach(function (name) { childProcess.execFileSync("userdel", ["-r", name], { stdio: "pipe" }); });
+  }
+}
+
+test("two users whose names give one account name get two accounts", { skip: SKIP_CREATE }, async function () {
+  await withNewAccounts(function (make) {
+    var first = make("console-row");
+    var second = make("Console.Row");
+    assert.equal(first.user, "clay-console-row");
+    assert.equal(second.user, "clay-console-row-2");
+    assert.notEqual(second.uid, first.uid);
+    assert.notEqual(second.home, first.home);
+  });
+});
+
+test("a new user of a removed user's name gets another account and home", { skip: SKIP_CREATE }, async function () {
+  var osUsers = require("../lib/os-users");
+  await withNewAccounts(function (make) {
+    var old = make("console-gone");
+    var file = path.join(old.home, "kept");
+    fs.writeFileSync(file, "the first user's\n", { mode: 0o600 });
+    give(file, old);
+    assert.equal(osUsers.deactivateLinuxUser(old.user).ok, true);
+
+    var next = make("console-gone");
+    assert.equal(next.user, "clay-console-gone-2");
+    assert.notEqual(next.uid, old.uid);
+    assert.notEqual(next.home, old.home);
+    assert.throws(function () { osUsers.fsAsUser("read", { file: file, readContent: true }, next); }, /EACCES/);
+  });
+});
+
 // The rows below run a console from its program folder inside its data folder,
 // with the modes of an installed console (helpers/installed-console.js). A
 // checkout everybody can read says nothing about what an account can reach.
@@ -376,6 +522,38 @@ test("the tool bridge of Codex starts for the account, first of all and after th
     if (savedBinary === undefined) delete process.env.CLAGENTIC_CONSOLE_CODEX_PATH;
     else process.env.CLAGENTIC_CONSOLE_CODEX_PATH = savedBinary;
   }
+});
+
+// No agent of this console has been started when the first request is made.
+test("conversations are read from a console whose code lies in closed folders", { skip: SKIP }, async function () {
+  var transcripts = require("./helpers/claude-transcript");
+  var info = account();
+  var c = installed.installedConsole(SANDBOX);
+  // Claude's library, which an installed console has beside its own code.
+  var library = path.join("node_modules", "@anthropic-ai", "claude-agent-sdk");
+  fs.cpSync(path.join(__dirname, "..", library), path.join(c.release, library), { recursive: true });
+  await inSandboxHome(info, async function (home) {
+    var cwd = fs.mkdtempSync(path.join(SANDBOX, "closed-project-"));
+    fs.chmodSync(cwd, 0o755);
+    var own = require("crypto").randomUUID();
+    transcripts.conversation(home, own, { cwd: cwd, words: "read from a release", uid: info.uid });
+    var who = { info: c.lib("os-users").resolveOsUserInfo(ACCOUNT), home: home };
+    var accounts = c.lib("account-conversations");
+    async function assertReads(label) {
+      // The first needs no more than the console's own files, the second Claude's library.
+      var stored = await accounts.run(who, "stored", { cwd: cwd });
+      assert.deepEqual(stored.map(function (row) { return row.sessionId; }), [own], label + ": read by hand");
+      var listed = await accounts.run(who, "list", { dir: cwd });
+      assert.deepEqual(listed.map(function (row) { return row.sessionId; }), [own], label + ": read by Claude's library");
+    }
+    await assertReads("first");
+    for (var n = 1; n <= 3; n++) {
+      await saveAndSwitch(c, n);
+      await assertReads("after save " + n);
+    }
+    assert.equal(modeOf(c.data), 0o701, "others pass through and never list");
+    assert.deepEqual(installed.accountReaches(c, info, [c.data, path.join(c.data, "releases")]), []);
+  });
 });
 
 // The mode of the socket and what the account can do with it, both looked at
@@ -609,6 +787,7 @@ var STAYS_SHUT_ROWS = [
   { name: "a file whose mode cannot be set, at a start of the console", plant: openFile, atStart: true },
   { name: "the folder's own mode, which cannot be set, at an agent start", plant: stuckFolder },
   { name: "the folder's own mode, which cannot be set, at a start of the console", plant: stuckFolder, atStart: true },
+  { name: "a file whose mode cannot be set, at a title read for a person", plant: openFile, forReader: true },
 ];
 
 // A start of the console, with what it writes to the log. It must not throw.
@@ -622,6 +801,23 @@ function startConsole(c, said) {
   }
 }
 
+// The read of an agent's title at the end of a turn, which starts a process of
+// the person from the console's program files. A refusal is answered and logged.
+async function readTitle(c, said) {
+  var who = c.lib("person-files").personFor(ACCOUNT);
+  var refresh = c.lib("session-ai-title").createAiTitleRefresher({
+    sm: { saveSessionFile: function () {}, broadcastSessionList: function () {} },
+    cwd: c.top, daemonHome: c.home, person: function () { return who; },
+  });
+  var error = console.error;
+  console.error = function () { said.push(Array.prototype.join.call(arguments, " ")); };
+  try {
+    return await refresh({ cliSessionId: "row-1", title: "New Session" });
+  } finally {
+    console.error = error;
+  }
+}
+
 STAYS_SHUT_ROWS.forEach(function (row) {
   test("the way is not opened over " + row.name, { skip: SKIP }, async function () {
     var info = account();
@@ -629,18 +825,22 @@ STAYS_SHUT_ROWS.forEach(function (row) {
     if (row.atStart) fs.chmodSync(c.data, 0o701);
     var planted = row.plant(c);
     var said = [];
-    function attempt() {
+    async function attempt() {
       if (row.atStart) startConsole(c, said);
+      else if (row.forReader) {
+        assert.equal(await readTitle(c, said), false, "answered, with no title");
+        assert.match(said.join("\n"), /could not read the session title: Clagentic: Console did not start this/);
+      }
       else assert.throws(function () { prepare(c, null, said); }, /administrator.*try again/);
       if (!planted.keepsMode) assert.equal(modeOf(c.data), 0o700);
     }
     try {
-      attempt();
+      await attempt();
       assert.ok(said.join("\n").indexOf(planted.name) !== -1, "the log names the entry: " + said.join("\n"));
       if (planted.closes) assert.equal(modeOf(planted.closes), 0o600, "closed in the folder that stays as it was");
       // A folder that was passable is shut again.
       if (!planted.keepsMode) fs.chmodSync(c.data, 0o701);
-      attempt();
+      await attempt();
       if (planted.left) planted.left();
     } finally {
       planted.undo();

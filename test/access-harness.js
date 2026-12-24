@@ -39,7 +39,8 @@ function userRecord(spec) {
 
 /**
  * spec.users      [{ key, username, role?, permissions?, linuxUser? }]
- * spec.projects   [{ slug, visibility?, ownerKey?, allowedKeys?, parent?, noRecord?, files? }]
+ * spec.projects   [{ slug, folder?, visibility?, ownerKey?, allowedKeys?, parent?, noRecord?, files? }]
+ *                 `folder` names the project's directory when it is not the slug.
  *                 `parent` makes a worktree that takes its parent's access.
  *                 `noRecord` leaves the access lookup without an answer for it.
  *                 `files` maps a relative path to its text content.
@@ -118,7 +119,7 @@ async function start(spec) {
 
   var dirs = {};
   (spec.projects || []).forEach(function (p) {
-    var dir = path.join(home, "projects", p.slug);
+    var dir = path.join(home, "projects", p.folder || p.slug);
     fs.mkdirSync(dir, { recursive: true });
     Object.keys(p.files || {}).forEach(function (rel) {
       fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });

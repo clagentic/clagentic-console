@@ -1048,8 +1048,10 @@ REWIND_CASES.forEach(function (row) {
 
 // --- The session folder, the conversation copy and the shell file ------------
 
+// The process that reads project and home files (lib/person-files.js) is not
+// one of these: it has its own tests.
 function accountScripts(acct) {
-  return W.calls.filter(function (c) { return c.command === process.execPath && c.args[0] === "-e" && c.options.uid === acct.uid; });
+  return W.calls.filter(function (c) { return c.command === process.execPath && c.args[0] === "-e" && c.options.uid === acct.uid && c.args[1].indexOf("function readWork(") === -1; });
 }
 
 function assertAccountScripts(calls, acct) {
@@ -1097,7 +1099,7 @@ SESSION_ROWS.forEach(function (row) {
     var user = userOf(acct);
     var realHome = config.REAL_HOME;
     config.REAL_HOME = fs.mkdtempSync(path.join(SANDBOX, "console-user-"));
-    var slug = PROJ.replace(/\//g, "-");
+    var slug = PROJ.replace(/[^a-zA-Z0-9]/g, "-");
     var conversationId = row.conversationId || "cli-41";
     var theirs = path.join(config.REAL_HOME, ".claude", "projects", slug, conversationId + ".jsonl");
     var s = { dir: path.join(acct.home, ".claude", "projects", slug), elsewhere: path.join(acct.home, "elsewhere") };
