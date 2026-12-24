@@ -26,7 +26,8 @@ function frame(raw) { return claudeAdapter._test_flattenEvent(raw); }
 
 // A stand-in for the agent: a resume of a lost id ends as Claude ends one, in a
 // result or in a thrown error, and a start under that id is taken. `row.second`
-// is how such a start fails instead.
+// is how such a start fails instead. Every pushed message is a turn of its own,
+// as with Claude: what one push holds is all that turn is told.
 function standIn(row, out) {
   return function createQuery(queryOpts) {
     var waiting = null;
@@ -49,7 +50,7 @@ function standIn(row, out) {
         row.second(start.newId, { deliver: deliver, failed: failed });
       } else {
         send({ type: "system", subtype: "init", session_id: start.newId });
-        send({ type: "result", subtype: "success", session_id: start.newId, total_cost_usd: 1 });
+        start.pushed.forEach(function () { send({ type: "result", subtype: "success", session_id: start.newId, total_cost_usd: 1 }); });
       }
       deliver({ done: true });
     }
@@ -194,6 +195,11 @@ function withImages() {
   return history;
 }
 
+// The stopped first message and the one after it, as the agent is given them.
+function together(last) {
+  return "first message\n\n" + PASTE + "\n[Request interrupted by user]\n\n" + last;
+}
+
 // How a turn reaches the bridge when no person typed it.
 function inject(initiator, more) {
   return function (h) {
@@ -281,7 +287,7 @@ WAYS.forEach(function (way) {
       way.run(h);
       await settle();
       assert.deepEqual(h.out.starts.map(function (s) { return [s.resume, s.newId]; }), [[OLD_ID, undefined], [undefined, OLD_ID]]);
-      assert.deepEqual(h.out.starts[1].pushed.map(function (p) { return p.text; }), ["first message\n\n" + PASTE, way.last]);
+      assert.deepEqual(h.out.starts[1].pushed.map(function (p) { return p.text; }), [together(way.last)], "one message, so one turn");
       assert.deepEqual(h.entries("error"), [], "no error for the start that failed");
       assert.equal(h.entries("user_message").length, 2);
       assert.equal(h.session.cliSessionId, OLD_ID);
@@ -308,13 +314,33 @@ WAYS.forEach(function (way) {
   });
 });
 
+test("the stopped text is never pushed alone", async function () {
+  var h = await harness({ history: stopped() });
+  try {
+    h.send({ text: "corrected message" });
+    await settle();
+    var withStopped = h.out.starts[1].pushed.filter(function (p) { return p.text.indexOf("first message") !== -1; });
+    assert.deepEqual(withStopped.map(function (p) { return p.text.indexOf("corrected message") !== -1; }), [true]);
+  } finally { h.done(); }
+});
+
+test("an earlier message that was not stopped carries no note of a stop", async function () {
+  var history = [stopped()[0], { type: "error", text: "Failed to start query" }, { type: "done", code: 1 }];
+  var h = await harness({ history: history });
+  try {
+    h.send({ text: "corrected message" });
+    await settle();
+    assert.deepEqual(h.out.starts[1].pushed.map(function (p) { return p.text; }), ["first message\n\n" + PASTE + "\n\ncorrected message"]);
+  } finally { h.done(); }
+});
+
 test("a message that waited for the start goes along, after the one that started it", async function () {
   var h = await harness({ history: stopped() });
   try {
     h.send({ text: "corrected message" });
     h.send({ text: "waiting message" });
     await settle();
-    assert.deepEqual(h.out.starts[1].pushed.map(function (p) { return p.text; }), ["first message\n\n" + PASTE, "corrected message", "waiting message"]);
+    assert.deepEqual(h.out.starts[1].pushed.map(function (p) { return p.text; }), [together("corrected message"), "waiting message"]);
   } finally { h.done(); }
 });
 
@@ -336,9 +362,10 @@ test("the pastes and images of both messages go along, and an image that is gone
     h.send({ text: "corrected message", pastes: ["second paste"], images: [{ mediaType: "image/png", data: "aGk=" }] });
     await settle();
     var pushed = h.out.starts[1].pushed;
-    assert.deepEqual(pushed.map(function (p) { return p.images; }), [[Buffer.from("one").toString("base64")], ["aGk="]]);
-    assert.equal(pushed[0].text, "[Uploaded image: " + path.join(h.imagesDir, "kept.png") + "]\nfirst message\n\n" + PASTE);
-    assert.match(pushed[1].text, /corrected message\n\nsecond paste$/);
+    assert.equal(pushed.length, 1);
+    assert.deepEqual(pushed[0].images, [Buffer.from("one").toString("base64"), "aGk="]);
+    assert.equal(pushed[0].text, "[Uploaded image: " + path.join(h.imagesDir, "kept.png") + "]\n" + together("[Uploaded image: " + path.join(h.imagesDir, "image-1.png") + "]\ncorrected message\n\nsecond paste"));
+    assert.equal(pushed[0].messageId, h.entries("user_message")[1].messageId);
     assert.match(h.entries("info").slice(-1)[0].text, /image gone\.png .* was not sent/);
   } finally { h.done(); }
 });
