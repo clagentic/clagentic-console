@@ -148,6 +148,7 @@ test.before(async function () {
       { key: "two", username: "two", linuxUser: TWO.name },
       { key: "none", username: "none", role: "admin" },
       { key: "head", username: "head", role: "admin", linuxUser: TWO.name },
+      { key: "plain", username: "plain" },
     ],
     projects: [
       { slug: "p", visibility: "public", ownerKey: "one" },
@@ -725,6 +726,39 @@ test("after a takeover a fork and the first turn work from the new owner's home"
   var query = await say(back, made.session, "the first turn");
   assert.equal(query.opts.resumeSessionId, sessionId);
   assert.equal(query.opts.readAsUser, TWO.name);
+});
+
+test("after a takeover the new owner may rewind and fork, and somebody who may not is refused both", async function () {
+  var made = nobodys(id("taken-then-rewound"), "rewound by its new owner only");
+  var session = made.session;
+  var target = session.messageUUIDs[0].uuid;
+  var owner = await open("head", session);
+  owner.send({ type: "take_over_session", localId: session.localId, scheduled: [] });
+  var taken = await owner.waitFor(function (m) { return m.type === "session_has_owner" && m.localId === session.localId; });
+  assert.equal(taken.forkRefusal, "", "the new owner may fork");
+
+  // What the other person's page draws both controls from.
+  var other = await open("plain", session);
+  function last(type) { return other.inbox.filter(function (m) { return m.type === type; }).pop(); }
+  assert.equal(last("my_permissions").permissions.sessionDelete, false);
+  assert.equal(last("session_list").sessions.filter(function (s) { return s.id === session.localId; })[0].ownerId, server.people.head.id);
+  assert.match(String(last("session_switched").forkRefusal), /only by the person it belongs to/);
+
+  var history = session.history.length;
+  var count = manager().sessions.size;
+  var preview = await answerTo(other, { type: "rewind_preview", uuid: target }, ["rewind_preview_result", "rewind_error"]);
+  var rewind = await answerTo(other, { type: "rewind_execute", uuid: target, mode: "chat" }, ["rewind_complete", "rewind_error"]);
+  [preview, rewind].forEach(function (answer) {
+    assert.equal(answer.text, "Only the owner of this session, or somebody who may delete sessions, can rewind it.", answer.type);
+  });
+  var fork = await answerTo(other, { type: "fork_session", uuid: made.uuid }, ["fork_complete", "error"]);
+  assert.match(String(fork.text), /only by the person it belongs to/, fork.type);
+  assert.equal(session.history.length, history, "nothing is cut");
+  assert.equal(manager().sessions.size, count, "no copy");
+
+  var done = await answerTo(owner, { type: "rewind_execute", uuid: target, mode: "chat" }, ["rewind_complete", "rewind_error"]);
+  assert.equal(done.type, "rewind_complete", done.text);
+  assert.equal(session.messageUUIDs.length, 0, "the conversation is cut");
 });
 
 // --- A conversation the agent does not have ---
