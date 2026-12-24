@@ -202,7 +202,45 @@ function rootProject() {
   return project;
 }
 
+// A setfacl that says an entry of another account was refused, and ends with `status`.
+function refusing(status) {
+  return async function () {
+    var project = dir(path.join(base(), "project"), P);
+    file(path.join(project, "other"), null);
+    var bin = dir(path.join(base(), "bin"), null);
+    fs.writeFileSync(path.join(bin, "setfacl"), "#!/bin/sh\necho 'setfacl: ./other: Operation not permitted' >&2\nexit " + status + "\n");
+    fs.chmodSync(path.join(bin, "setfacl"), 0o755);
+    var saved = process.env.PATH;
+    process.env.PATH = bin + path.delimiter + saved;
+    try {
+      assert.deepEqual(await all(started().grantProjectAccess(project, who(P))),
+        { ok: true, leftOut: { count: 1, entries: [{ name: "other", owner: "root" }] } });
+    } finally {
+      process.env.PATH = saved;
+    }
+  };
+}
+
 var ROWS = [
+  { name: "a refused run that ends with 2 leaves the entry out", run: refusing(2) },
+  { name: "a refused run that ends with 0 leaves the entry out", run: refusing(0) },
+
+  // The status is printed: the console does not go by it.
+  { name: "what setfacl says when it is refused once and several times", run: async function (t) {
+    for (var count of [1, 3]) {
+      var folder = dir(path.join(base(), "project"), Q);
+      for (var i = 0; i < count; i++) file(path.join(folder, "of-p" + i), P);
+      var info = osUsers.resolveOsUserInfo(Q);
+      var ran = childProcess.spawnSync("setfacl", ["-R", "-m", "u:" + R + ":rw", "."],
+        { cwd: folder, uid: info.uid, gid: info.gid, encoding: "utf8", env: Object.assign({}, process.env, { LC_ALL: "C" }) });
+      t.diagnostic("setfacl ended with status " + ran.status + " after " + count + " refusal(s)");
+      var said = ran.stderr.split("\n").filter(Boolean);
+      assert.equal(said.length, count, ran.stderr);
+      said.forEach(function (line) { assert.match(line, /^setfacl: .*of-p\d: Operation not permitted$/); });
+    }
+  } },
+
+
   { name: "a file of uid 0 moved into a person's project, and a second name of one outside, get no entry", run: async function () {
     var top = base();
     var project = dir(path.join(top, "project"), P);
@@ -405,10 +443,10 @@ var ROWS = [
 
 test("access to a project's folder", { skip: SKIP }, async function (t) {
   for (var row of ROWS) {
-    await t.test(row.name, function () {
+    await t.test(row.name, function (st) {
       lines.length = 0;
       return quietly(async function () {
-        if (row.run) return row.run();
+        if (row.run) return row.run(st);
         var w = row.make();
         if (!row.given) return refusedLink(w);
         assert.deepEqual(await all(started().grantProjectAccess(w.project, who(P, R))), { ok: true });
