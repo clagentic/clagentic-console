@@ -128,6 +128,66 @@ test("a host server keeps its name against a browser's server", async function (
   c.ws.close();
 });
 
+test("a server switched off takes no further call from a session that has its tools", async function (t) {
+  var localMcp = require("../lib/mcp-local").createLocalMcp();
+  t.after(function () { localMcp.shutdown(); });
+  await new Promise(function (resolve) {
+    localMcp.initialize(function () {
+      if (localMcp.getAvailableServers().every(function (s) { return s.ready; })) resolve();
+    });
+  });
+  // What reaches the host's servers and the browser.
+  var reached = [];
+  var callHost = localMcp.callTool;
+  localMcp.callTool = function (server, tool, args) {
+    reached.push(server);
+    return callHost(server, tool, args);
+  };
+  var extension = {};
+  var on = [];
+  var mcp = require("../lib/project-mcp").attachMcp({
+    send: function () {},
+    sendTo: function (ws, msg) {
+      reached.push(msg.server);
+      mcp.handleMcpMessage(ws, { type: "mcp_tool_result", callId: msg.callId, result: {} });
+    },
+    slug: "alpha",
+    browser: { forSession: function () { return { ws: extension, servers: { browser: { name: "browser", enabled: true, tools: [BROWSER_TOOL] } } }; } },
+    getEnabledMcpServers: function () { return on; },
+    setEnabledMcpServers: function () {},
+    localMcp: localMcp,
+  });
+  var call = require("../lib/sdk-bridge").callMcpToolHandler;
+  var tools = { stand: "ping", browser: "browser_only" };
+  // The session's set is made while both are on.
+  on = ["stand", "browser"];
+  var set = mcp.getMcpServers({ localId: 1 });
+
+  var off = /switched off for this project/;
+  var rows = [
+    { name: "host's, both on", on: ["stand", "browser"], server: "stand" },
+    { name: "host's, switched off", on: ["browser"], server: "stand", refused: off },
+    { name: "browser's, the host's off", on: ["browser"], server: "browser" },
+    { name: "host's, switched on again", on: ["stand", "browser"], server: "stand" },
+    { name: "browser's, switched off", on: ["stand"], server: "browser", refused: off },
+    { name: "host's, the browser's off", on: ["stand"], server: "stand" },
+    { name: "browser's, switched on again", on: ["stand", "browser"], server: "browser" },
+    { name: "a server never offered", on: ["stand", "browser", "other"], server: "other", tool: "ping", refused: /MCP server not found/ },
+    { name: "an unknown tool", on: ["stand", "browser"], server: "stand", tool: "nope", refused: /MCP tool not found/ },
+  ];
+  var wrong = [];
+  for (var row of rows) {
+    on = row.on;
+    reached.length = 0;
+    var reason = await call(set, row.server, row.tool || tools[row.server], {}).then(
+      function () { return null; }, function (e) { return e.message; });
+    var answered = row.refused ? reason !== null && row.refused.test(reason) : reason === null;
+    var expected = row.refused ? "" : row.server;
+    if (!answered || reached.join() !== expected) wrong.push(row.name + ": " + (reason || "answered") + ", reached [" + reached.join() + "]");
+  }
+  assert.deepEqual(wrong, []);
+});
+
 test("Codex is handed, and can call, only the servers switched on for the project", async function () {
   enabled.alpha = ["stand"];
   var c = await open("admin");
