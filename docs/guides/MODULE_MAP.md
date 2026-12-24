@@ -70,6 +70,7 @@ Wires all modules, sets up session manager and SDK bridge, dispatches messages.
 | `project-file-scope.js` | File policy shared by the WS file handlers, `GET /api/file` and the watchers: fileBrowser permission, OS-identity requirement, one path resolver, reads and listings as the caller |
 | `project-git.js` | Read-only git for a connected client: hex-only revisions, run as the repository's owner (never the viewer), repo-config programs switched off |
 | `project-browser.js` | What each connection reported about its browser, and which browser a session or a connection has |
+| `session-takeover.js` | How a session without an owner gets one with several people: a message into it is held back and asked about, and taken over with `take_over_session` |
 | `extension-commands.js` | Commands sent to the browser extension; each remembers the socket it went to, and only that socket may answer it |
 | `ws-origin.js` | WebSocket upgrade origin check: host and port against the request host, operator allow-list |
 | `sdk-bridge.js` | SDK bridge coordinator: createSDKBridge factory, worker lifecycle, query stream, tool permissions, mention sessions |
@@ -226,6 +227,7 @@ Bootstraps UI, initializes store, wires remaining Tier 3 modules. All business l
 | `scheduler-config.js` | Schedule create/edit modal, delete dialog, cron builder, recurrence/interval UI, calendar date picker, preview events |
 | `scheduler-history.js` | Run history rendering, schedule event message handlers (registry updates, run started/finished, loop scheduled) |
 | `loop-people.js` | Who made a loop and who has it now, and the question before it becomes the reader's |
+| `session-takeover.js` | The question before a session that belongs to nobody becomes the reader's, and the message kept until then |
 
 ---
 

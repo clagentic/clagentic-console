@@ -104,8 +104,9 @@ The file is archived with a `refused` result, and no session is made, when:
 - it gives both `sessionId` and `user`: a session keeps its own owner.
 
 In os-users mode nothing starts for an existing session that belongs to no user,
-so an inject into one is `refused`. At start the console log names the pending
-files that name no user.
+so an inject into one is `refused`. An administrator can take such a session over
+by writing into it in the console, after which injects run as that
+administrator. At start the console log names the pending files that name no user.
 
 ## Critical: `projectSlug` is NOT a path encoding
 
