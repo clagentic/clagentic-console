@@ -119,7 +119,7 @@ function world(row, ahead) {
   var w = { max: 50, others: 0, rights: null, config: null, handle: null };
   if (row.arrange) row.arrange(w, ahead || 0);
   var cwd = fs.mkdtempSync(path.join(tmp, "project-"));
-  var sm = createSessionManager({ cwd: cwd, send: function () {}, sendTo: function () {}, sendEach: function () {} });
+  var sm = createSessionManager({ cwd: cwd, send: function () {}, sendTo: function () {}, sendEach: function (each) { [w.watcher, w.viewer].forEach(function (page) { if (page) each(page); }); } });
   sm.defaultVendor = w.noDefault || w.unreadable ? null : "claude";
   if (w.unreadable) sm.lookupMetaVendor = function () { return { state: "error", vendor: null }; };
   w.sm = sm;
@@ -299,4 +299,89 @@ test("a stop with a message waiting behind it refuses the first and leaves the s
   var out = await w.input.sendInput({ projectSlug: "p", sessionId: String(s.localId), prompt: "go" });
   assert.equal(out.result, "refused");
   assert.equal(s.isProcessing, true);
+});
+
+// A page of somebody who looks at another session, which counts what is unread,
+// and one that shows the session, which gets its notices.
+function watched(w, s) {
+  w.watcher = { readyState: 0 };
+  var notices = 0;
+  w.viewer = { readyState: 1, _clagenticActiveSession: s.localId, send: function (data) { if (JSON.parse(data).type === "toast") notices++; } };
+  return function () {
+    return {
+      lines: types(s),
+      unread: (w.watcher._clagenticUnread || {})[s.localId] || 0,
+      notices: notices,
+    };
+  };
+}
+
+// One session, the steps in order. `speaks`: the lines of a refusal are added,
+// the session counts as unread once more and its pages get the notice.
+var MIN = 60000;
+var WAIT = [
+  { name: "the first try of a scheduled input", by: "scheduled", speaks: true },
+  { name: "its second try", by: "scheduled", speaks: false },
+  { name: "its third try", by: "scheduled", speaks: false },
+  { name: "a trigger file that waits there", by: "trigger", speaks: false },
+  { name: "a loop's turn", by: "loop", speaks: false },
+  { name: "a scheduled input sent now", by: "scheduled-now", speaks: false },
+  { name: "a person writes", by: "human", speaks: true },
+  { name: "the next try", by: "scheduled", speaks: false },
+  { name: "a refusal that stays", by: "scheduled", stays: true, speaks: true, noNotice: true },
+  { name: "load after it", by: "scheduled", speaks: true },
+  { name: "a failure in the middle of the wait", by: "scheduled", fails: true, speaks: true, noNotice: true },
+  { name: "load after the failure", by: "scheduled", speaks: true },
+  { name: "a turn starts", by: "scheduled", starts: true },
+  { name: "load after a turn", by: "scheduled", speaks: true },
+  { name: "19 minutes later", by: "trigger", later: 19 * MIN, speaks: false },
+  { name: "19 minutes after that one", by: "trigger", later: 19 * MIN, speaks: false },
+  { name: "20 minutes after the last refusal", by: "trigger", later: 20 * MIN, speaks: true },
+];
+
+test("a session that waits for room says so once", async function (t) {
+  var clock = 1e12;
+  t.mock.method(Date, "now", function () { return clock; });
+  var failing = false;
+  var w = world({ during: function () { if (failing) throw new Error("no worker"); } });
+  var s = session(w);
+  var seen = watched(w, s);
+  await w.ready();
+  for (var step of WAIT) {
+    clock += step.later || 1000;
+    w.config = { memAvailableMinMB: step.starts || step.fails ? 0 : 1e12 };
+    s.settingsFile = step.stays ? GONE : undefined;
+    failing = !!step.fails;
+    var before = seen();
+    s.isProcessing = true;
+    var outcome = await w.bridge.startQuery(s, "go", undefined, undefined, step.by, "m1");
+    var after = seen();
+    if (step.starts) {
+      assert.equal(outcome, undefined, step.name);
+      s.queryInstance.close();
+      await s.streamPromise;
+      s.queryInstance = null;
+      continue;
+    }
+    assert.ok(outcome.refused.text, step.name + ": the caller is told");
+    assert.equal(outcome.refused.retryable, !step.stays, step.name);
+    assert.equal(!!s.isProcessing, false, step.name);
+    assert.deepEqual(after.lines.slice(before.lines.length), step.speaks ? ["error", "done"] : [], step.name);
+    assert.equal(after.unread - before.unread, step.speaks ? 1 : 0, step.name + ": unread");
+    assert.equal(after.notices - before.notices, step.speaks && !step.noNotice ? 1 : 0, step.name + ": notice");
+  }
+});
+
+PLACES.filter(function (row) { return !row.stays; }).forEach(function (row) {
+  var silent = row.want.retryable && row.want.result === "refused";
+  test("a second try " + (silent ? "adds nothing" : "is told again") + ": " + row.name, async function () {
+    var r = await refusedStart(row);
+    var seen = watched(r.w, r.s);
+    var before = seen();
+    var again = await r.w.bridge.startQuery(r.s, "go", undefined, r.w.linuxUser, "trigger", "m2");
+    assert.equal(again.refused.retryable, !!row.want.retryable);
+    var after = seen();
+    assert.equal(after.lines.length > before.lines.length, !silent);
+    if (silent) assert.deepEqual([after.unread, after.notices], [before.unread, before.notices]);
+  });
 });

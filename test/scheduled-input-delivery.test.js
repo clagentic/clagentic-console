@@ -343,11 +343,16 @@ function waitingWorld(answers, dir) {
     return Promise.resolve(answer);
   };
   w.clock = clock;
+  w.sm.sendAndRecord = function (s, entry) { s.history.push(entry); };
   w.dir = dir || fakes.tmpDir("console-waiting-");
   w.service = createScheduledInputService({
     dir: w.dir,
     getProject: function (slug) { return slug === "p" ? w.project : null; },
     sessionInput: w.input,
+    publish: createPublisher({
+      getProject: function () { return w.project; },
+      listFor: function (slug, session) { return w.service.armedForSession(slug, session); },
+    }),
     now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer,
   });
   w.service.attachProject("p");
@@ -357,6 +362,7 @@ function waitingWorld(answers, dir) {
     }, extra)).record.id;
   };
   w.record = function () { return w.service.list("p", { state: "any" }).inputs[0]; };
+  w.lines = function () { return w.session(1).history.filter(function (e) { return e.type === "system_info"; }); };
   w.done = function () { w.service.stop(); w.cleanup(); fakes.removeDir(w.dir); };
   return w;
 }
@@ -380,6 +386,7 @@ test("a once input refused for load waits with growing pauses, uncounted, and is
     assert.equal(w.delivered.length, 1);
     assert.equal(w.record().state, "done");
     assert.equal("waiting" in w.record(), false);
+    assert.deepEqual(w.lines(), [], "the sent text shows that it was delivered");
   } finally { w.done(); }
 });
 
@@ -487,4 +494,50 @@ test("a restart keeps since when an input waits, and begins the pauses again", a
     if (again) again.done();
     w.done();
   }
+});
+
+[
+  { name: "one that waited says that it was not sent, and why", busy: false,
+    lines: ["A scheduled message was not sent: its end time came while it waited. no room"] },
+  { name: "one that did not wait says nothing", busy: true, lines: [] },
+].forEach(function (row) {
+  test("a repeat at its end time: " + row.name, async function () {
+    var w = waitingWorld(until(1000));
+    try {
+      w.arm({ kind: "recurring", at: undefined, every: 5 * MIN, until: w.clock.now() + 8 * MIN });
+      // A session with a turn that runs is skipped, which is no waiting.
+      if (row.busy) Object.assign(w.session(1), { isProcessing: true, queryInstance: {} });
+      await w.clock.advance(10 * MIN);
+      assert.equal(w.record().state, "done");
+      assert.deepEqual(w.lines().map(function (e) { return e.text; }), row.lines);
+    } finally { w.done(); }
+  });
+});
+
+[
+  { name: "deleted", end: function (w, ids) { w.service.remove("p", ids[0]); }, left: 1 },
+  { name: "delivered", end: function (w) { w.room = 1; }, left: 0 },
+].forEach(function (row) {
+  test("two inputs wait in one session, one is " + row.name + ": the other still shows that it waits", async function () {
+    var w = waitingWorld(function () { return w.room-- > 0 ? undefined : LOAD; });
+    w.room = 0;
+    try {
+      var ids = [w.arm(), w.arm({ text: "also" })];
+      var waits = function () {
+        return w.service.list("p", {}).inputs.map(function (i) { return [i.id, i.waiting.reason, i.waiting.since]; });
+      };
+      await w.clock.advance(MIN);
+      var both = waits();
+      assert.equal(both.length, 2);
+      row.end(w, ids);
+      await w.clock.advance(30 * SEC);
+      var left = waits();
+      assert.equal(left.length, 1);
+      assert.deepEqual(left[0], both.filter(function (x) { return x[0] === left[0][0]; })[0]);
+      w.room = 1;
+      w.session(1).isProcessing = false;
+      await w.clock.advance(2 * MIN);
+      assert.equal(waits().length, 0);
+    } finally { w.done(); }
+  });
 });

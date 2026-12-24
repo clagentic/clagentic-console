@@ -29,7 +29,7 @@ function world(answers, opts) {
   if (opts.judge) fs.writeFileSync(path.join(dir, "JUDGE.md"), "Is it done?");
   fs.writeFileSync(path.join(dir, "LOOP.json"), JSON.stringify({ loopMode: mode, maxIterations: 3 }));
 
-  var w = { starts: [], sent: [], sessions: new Map(), at: 0, unread: false };
+  var w = { starts: [], sent: [], working: [], sessions: new Map(), at: 0, unread: false };
   var noop = function () {};
   var next = 1;
   var sm = {
@@ -49,14 +49,15 @@ function world(answers, opts) {
         var refused = answers(n, session.loop.role);
         if (refused) {
           session.isProcessing = false;
-          session.history.push({ type: "error", text: refused.text }, { type: "done", code: 1 });
+          // opts.once: only the first try writes, as the console does for load.
+          if (!opts.once || n === opts.first) session.history.push({ type: "error", text: refused.text }, { type: "done", code: 1 });
           return Promise.resolve({ refused: refused });
         }
         return Promise.resolve();
       },
       stopTurn: noop, removeResume: noop,
     },
-    send: function (m) { w.sent.push(m); }, sendTo: noop, sendToSession: noop, pushModule: null, notificationsModule: null,
+    send: function (m) { w.sent.push(m); }, sendTo: noop, sendToSession: function (id, m) { if (m.status === "processing") w.working.push(id); }, pushModule: null, notificationsModule: null,
     getHubSchedules: function () { return []; }, getAllProjectSessions: function () { return []; }, getStatus: noop,
     getLinuxUserForSession: function () { return null; }, onProcessingChanged: noop, hydrateImageRefs: noop,
     rights: Object.assign({}, everyRight, {
@@ -173,6 +174,27 @@ var JUDGE = { name: "a judge", role: "judge", judge: true, first: 2 };
     await w.run(t, 2);
     assert.equal(w.starts.length, kind.first + 1);
   });
+});
+
+[ROUND, JUDGE].forEach(function (kind) {
+  var refusedThree = function (n) { return n >= kind.first && n < kind.first + 3 ? LOAD : undefined; };
+  row("after tries that write nothing, " + kind.name + " is not shown working until one started, and is not taken for failed",
+    refusedThree, Object.assign({ once: true }, kind), async function (w, t) {
+      w.start();
+      if (kind.judge) turnEnds(w.starts[0].session);
+      await w.read();
+      var session = w.starts[kind.first - 1].session;
+      var shown = function () { return w.working.filter(function (id) { return id === session.localId; }).length; };
+      // A round is announced when it is made, a judge is not.
+      var made = kind.judge ? 0 : 1;
+      await w.run(t, 30 + 60);
+      assert.equal(shown(), made);
+      await w.run(t, 120);
+      assert.equal(shown(), made + 1);
+      if (kind.judge) session.history.push({ type: "delta", text: "PASS: done" });
+      turnEnds(session);
+      assert.ok(verdicts(w).every(function (v) { return v[0] !== "error"; }));
+    });
 });
 
 row("a round that ran after a refused try is not taken for failed", function (n) { return n === 1 ? LOAD : undefined; }, {}, async function (w, t) {
