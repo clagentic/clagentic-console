@@ -349,6 +349,19 @@ var ROWS = [
     assert.deepEqual(entered(Q, below(project)), []);
   } },
 
+  { name: "a person taken off a project stays off it after a start in a project nested in it", run: async function () {
+    var project = dir(path.join(base(), "project"), P);
+    file(path.join(project, "of-p"), P, 0o600);
+    file(path.join(dir(path.join(project, "of-r"), R), "deep"), R, 0o600);
+    var nested = dir(path.join(project, "nested"), P);
+    var shares = started();
+    var first = shares.grantProjectAccess(project, who(P, Q, R));
+    assert.equal(shares.revokeProjectAccess(project, Q).ok, true);
+    await all(shares.grantSessionAccess(nested, Q, who(P)));
+    await all(first);
+    assert.deepEqual(entered(Q, below(project).filter(function (p) { return p.indexOf(nested) !== 0; })), []);
+  } },
+
   { name: "an account that is gone gets no run, and the others' runs are made", run: async function () {
     var project = dir(path.join(base(), "project"), P);
     var ofR = file(path.join(project, "of-r"), R, 0o600);
