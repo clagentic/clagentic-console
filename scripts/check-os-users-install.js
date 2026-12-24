@@ -18,6 +18,7 @@
 // (said on the first line). Exit 1: a line failed.
 
 var childProcess = require("child_process");
+var crypto = require("crypto");
 var fs = require("fs");
 var http = require("http");
 var net = require("net");
@@ -25,7 +26,6 @@ var os = require("os");
 var path = require("path");
 
 var REPO = path.join(__dirname, "..");
-var PIN = "135790";
 var SLUG = "check";
 var STEP_MS = 60000;
 
@@ -170,7 +170,8 @@ function freePort() {
 }
 
 // The home of the console: settings, one project and one person with the account.
-function prepareHome(top, pkg, env, account, port) {
+// The PIN reaches the child on its standard input, never on a command line.
+function prepareHome(top, pkg, env, account, port, pin) {
   var data = path.join(env.HOME, ".clagentic", "console");
   var project = path.join(top, "project");
   fs.mkdirSync(data, { recursive: true, mode: 0o700 });
@@ -181,11 +182,12 @@ function prepareHome(top, pkg, env, account, port) {
   }), { mode: 0o600 });
   run(process.execPath, ["-e", [
     "var users = require(" + JSON.stringify(path.join(pkg, "lib", "users.js")) + ");",
-    "var made = users.createAdmin({ username: 'check', pin: " + JSON.stringify(PIN) + " });",
+    "var pin = require('fs').readFileSync(0, 'utf8');",
+    "var made = users.createAdmin({ username: 'check', pin: pin });",
     "if (made.error) throw new Error(made.error);",
     "var set = users.updateLinuxUser(made.user.id, " + JSON.stringify(account.name) + ");",
     "if (set.error) throw new Error(set.error);",
-  ].join("\n")], { env: env, cwd: top });
+  ].join("\n")], { env: env, cwd: top, input: pin, stdio: ["pipe", "pipe", "pipe"] });
   return { data: data, project: project };
 }
 
@@ -211,10 +213,10 @@ async function until(label, probe, ms) {
   }
 }
 
-async function signIn(port) {
+async function signIn(port, pin) {
   var res = await until("answer from the console", function () {
     return request(port, { method: "POST", path: "/auth/login", headers: { "Content-Type": "application/json" } },
-      JSON.stringify({ username: "check", pin: PIN })).catch(function () { return null; });
+      JSON.stringify({ username: "check", pin: pin })).catch(function () { return null; });
   });
   if (res.statusCode !== 200) throw new Error("sign-in answered " + res.statusCode);
   return res.headers["set-cookie"][0].split(";")[0];
@@ -316,7 +318,9 @@ async function check(top, account) {
   console.log("Packing and installing into a throwaway prefix.");
   var pkg = install(top, env);
   var port = await freePort();
-  var home = prepareHome(top, pkg, env, account, port);
+  // Six digits, as the console takes a PIN; new for each run and printed nowhere.
+  var pin = String(crypto.randomInt(0, 1000000)).padStart(6, "0");
+  var home = prepareHome(top, pkg, env, account, port, pin);
   var WebSocket = require(require.resolve("ws", { paths: [pkg] }));
   var log = path.join(top, "console.log");
   var logFd = fs.openSync(log, "a", 0o600);
@@ -331,7 +335,7 @@ async function check(top, account) {
     console.log((result.ok ? "PASS  " : "FAIL  ") + label + ": " + result.said);
   }
   try {
-    var cookie = await signIn(port);
+    var cookie = await signIn(port, pin);
     async function session(label, token) {
       var started = await startSession(WebSocket, port, cookie, token);
       sessions.push(started);
