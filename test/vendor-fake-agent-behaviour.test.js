@@ -14,6 +14,7 @@ var path = require("path");
 var { pathToFileURL } = require("url");
 var world = require("./prompt-harness-world");
 var fakeDom = require("./fake-dom-prompt-cards");
+var { pressMessageAction } = require("./helpers/press-message-action");
 
 var FAKE_ID = "acme";
 var PUBLIC_MODULES = path.join(__dirname, "..", "lib", "public", "modules");
@@ -128,6 +129,7 @@ function markupAwareElement(tag) {
         var button = new fakeDom.FakeElement("button");
         button.className = found[1];
         button.disabled = /(^|\s)disabled(\s|$)/.test(found[2]);
+        if (/aria-disabled="true"/.test(found[2])) button.setAttribute("aria-disabled", "true");
         var title = /title="([^"]*)"/.exec(found[2]);
         button.title = title ? unescapeAttr(title[1]) : "";
         el.appendChild(button);
@@ -151,6 +153,16 @@ function prepareBrowser() {
   global.marked.setOptions = function () {};
   global.mermaid.render = function () { return Promise.resolve({ svg: "" }); };
   global.ResizeObserver = function () { this.observe = function () {}; this.disconnect = function () {}; };
+}
+
+// A message action is off exactly when the agent cannot do it, and then a press
+// sends nothing and says why.
+function assertAction(rewind, button, can, reason, label) {
+  assert.equal(button.getAttribute("aria-disabled") === "true", !can, label);
+  assert.equal(button.disabled, false, label + " takes a press");
+  if (can) return;
+  var markup = '<button class="' + button.className + '" aria-disabled="true"></button>';
+  assert.deepEqual(pressMessageAction(rewind, markup), { sent: [], notes: [reason], reached: 0 }, label);
 }
 
 function historyOf(session, type) {
@@ -254,7 +266,7 @@ CASES.forEach(function (testCase) {
       rewind.addRewindButton(rewindHost);
       var button = rewindHost.querySelector(".msg-user-rewind-btn");
       assert.ok(button, "a rewind button is drawn");
-      assert.equal(button.disabled, !caps.rewind, "rewind button");
+      assertAction(rewind, button, caps.rewind, VR.capabilityGate("rewind").reason, "rewind button");
     });
   });
 
@@ -266,6 +278,7 @@ CASES.forEach(function (testCase) {
       var messages = await frontend("app-messages.js");
       var rendering = await frontend("app-rendering.js");
       var sidebar = await frontend("sidebar-sessions.js", testCase.name);
+      var rewindModule = await frontend("rewind.js");
       storeMod.createStore({ connected: true, cachedAllUsers: [] });
       var store = storeMod.store;
 
@@ -287,8 +300,8 @@ CASES.forEach(function (testCase) {
       var actions = pageElement("messages").querySelector(".msg-actions");
       var fork = actions.querySelector(".msg-action-fork");
       var rewind = actions.querySelector(".msg-action-rewind");
-      assert.equal(fork.disabled, !caps.fork, "fork button");
-      assert.equal(rewind.disabled, !caps.rewind, "rewind button");
+      assertAction(rewindModule, fork, caps.fork, VR.capabilityGate("fork").reason, "fork button");
+      assertAction(rewindModule, rewind, caps.rewind, VR.capabilityGate("rewind").reason, "rewind button");
       if (!caps.rewind) assert.ok(rewind.title.indexOf(VR.capabilityGate("rewind").reason) !== -1, "the reason is in the title");
 
       // Notification module: a not-logged-in notice for the agent names the
