@@ -304,6 +304,6 @@ test("AC6 a change just before an ordinary shutdown is in the file", function ()
   var env = Object.assign({}, process.env, { HOME: home, USERPROFILE: home, CLAGENTIC_CONSOLE_HOME: home });
   delete env.SUDO_USER;
   childProcess.execFileSync(process.execPath, ["-e", script], { env: env });
-  var file = path.join(home, "user-presence.json");
+  var file = path.join(home, "console", "user-presence.json");
   assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).p.someone.sessionId, "last-id");
 });
