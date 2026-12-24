@@ -25,6 +25,7 @@ process.env.PATH = BIN + path.delimiter + process.env.PATH;
 process.env.SETFACL_CALLS = CALLS;
 
 var daemonProjects = require("../lib/daemon-projects");
+var { createWorktree } = require("../lib/worktree");
 var osUsers = require("../lib/os-users");
 
 test.after(function () { fs.rmSync(SANDBOX, { recursive: true, force: true }); });
@@ -153,6 +154,19 @@ var ROWS = [
     },
     projects: {},
     skipped: ["repo/../elsewhere/wt"],
+  },
+  {
+    name: "the app adds no worktree under a name that leads out of the project",
+    osUsers: true,
+    build: function (dir) {
+      var repo = repository(path.join(dir, "repo"));
+      fs.mkdirSync(path.join(dir, "elsewhere"));
+      fs.symlinkSync(path.join(dir, "elsewhere"), path.join(repo, "out"));
+      var account = osUsers.resolveOsUserInfoByUid(process.getuid());
+      assert.equal(createWorktree(repo, "out", "out", "main", { osUsers: true, account: account }).ok, false);
+      return { parent: repo };
+    },
+    projects: {},
   },
 ];
 
