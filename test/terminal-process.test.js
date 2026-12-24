@@ -383,6 +383,32 @@ CONSOLE_ENDS.forEach(function (row) {
   });
 });
 
+// A console with no descriptor left, so that the process of a terminal cannot be
+// started at all.
+var EXHAUSTED = path.join(SANDBOX, "exhausted.js");
+fs.writeFileSync(EXHAUSTED, [
+  "var fs = require('fs');",
+  "var { createTerminalManager } = require(" + JSON.stringify(path.join(LIB, "terminal-manager")) + ");",
+  "var said = [];",
+  "var ws = { readyState: 1, bufferedAmount: 0, send: function (text) { said.push(JSON.parse(text)); } };",
+  "var m = createTerminalManager({ cwd: process.argv[2], send: function () {}, sendTo: function () {} });",
+  "var taken = [];",
+  "try { for (;;) taken.push(fs.openSync(__filename, 'r')); } catch (e) { if (e.code !== 'EMFILE') throw e; }",
+  "var session = m.create(80, 24, null, ws);",
+  "m.attach(session.id, ws);",
+  "taken.forEach(function (fd) { fs.closeSync(fd); });",
+  "setTimeout(function () { process.stdout.write(JSON.stringify(said)); }, 500);",
+].join("\n"));
+
+test("a terminal whose process cannot be started says so and ends", { skip: LINUX }, function () {
+  var ran = childProcess.spawnSync("/bin/sh", ["-c", 'ulimit -n 64; exec "$0" "$@"', process.execPath, EXHAUSTED, folder("exhausted")],
+    { encoding: "utf8", timeout: 20000 });
+  assert.equal(ran.status, 0, ran.stderr);
+  var said = JSON.parse(ran.stdout);
+  assert.ok(said.some(function (x) { return x.type === "term_output" && /could not be opened: .*EMFILE/.test(x.data); }), ran.stdout);
+  assert.ok(said.some(function (x) { return x.type === "term_exited"; }), ran.stdout);
+});
+
 var HOST_ENDS = [
   { id: "killed with SIGKILL", signal: "SIGKILL", shell: "/bin/bash" },
   { id: "killed with SIGKILL, its shell not hanging up", signal: "SIGKILL", shell: DEAF_SHELL },
