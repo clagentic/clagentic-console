@@ -1,7 +1,7 @@
 "use strict";
 // Every place where the console ends a start without a turn, over the real
-// startQuery and a real session manager: what startQuery answers and what the
-// session is told.
+// startQuery and a real session manager: what startQuery answers, what the
+// session is told, and what send-input and open-session answer.
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
@@ -9,8 +9,10 @@ var fs = require("fs");
 var os = require("os");
 var path = require("path");
 
+var { createSessionInput } = require("../lib/session-input");
 var { createSessionManager } = require("../lib/sessions");
 var sessionEnd = require("../lib/session-end");
+var { exitCodeFor } = require("../lib/cli/session-subcommands");
 var yoke = require("../lib/yoke");
 var users = require("../lib/users");
 var osUsers = require("../lib/os-users");
@@ -159,6 +161,17 @@ function world(row, ahead) {
     if (row.prep) row.prep(s);
     w.started = s;
   };
+  w.project = {
+    cwd: cwd, sm: sm, sdk: w.bridge,
+    onProcessingChanged: function () {},
+    getLinuxUserForSession: function () { return w.linuxUser || null; },
+  };
+  w.ledger = [];
+  w.input = createSessionInput({
+    outboundLedger: { record: function (entry) { w.ledger.push(entry); } },
+    getProject: function (slug) { return slug === "p" ? w.project : null; },
+    agentCatalog: function () { return []; },
+  });
   return w;
 }
 
@@ -199,4 +212,91 @@ PLACES.forEach(function (row) {
     assert.equal(!!r.s.isProcessing, false);
   });
 
+  test("send-input answers the refusal and records nothing as delivered: " + row.name, async function () {
+    var w = world(row, 1);
+    var s = session(w);
+    await w.ready();
+    var out = await w.input.sendInput({ projectSlug: "p", sessionId: String(s.localId), prompt: "go" });
+    assert.equal(out.ok, false);
+    assert.equal(out.result, row.want.result);
+    assert.match(out.reason, row.reason);
+    assert.equal(!!out.retryable, !!row.want.retryable);
+    assert.equal(!!out.stopped, !!row.stopped);
+    assert.equal(types(s).indexOf("user_message"), -1);
+  });
+
+  if (row.noOpen) return;
+  test("open-session answers the refusal and leaves no empty session: " + row.name, async function () {
+    var w = world(row, 1);
+    var create = w.sm.createSession;
+    await w.ready();
+    w.sm.createSession = function (options) {
+      var s = create(options);
+      w.prepare(s);
+      return s;
+    };
+    var before = w.sm.sessions.size;
+    var out = await w.input.openSession({ projectSlug: "p", prompt: "go" });
+    assert.equal(out.ok, false);
+    assert.equal(out.result, row.want.result);
+    assert.match(out.reason, row.reason);
+    assert.equal(!!out.retryable, !!row.want.retryable);
+    assert.equal(w.sm.sessions.size, before + (row.stays ? 1 : 0));
+  });
+});
+
+test("a refused open takes no session's name, and a session somebody wrote into stays", async function () {
+  var row = { prep: function (s) { s.settingsFile = GONE; } };
+  var w = world(row);
+  var holder = w.sm.createSession({ vendor: "claude", sessionName: "worker", activate: false });
+  var create = w.sm.createSession;
+  await w.ready();
+  var written = false;
+  w.sm.createSession = function (options) {
+    var s = create(options);
+    w.prepare(s);
+    if (written) s.pendingMessages = [{ text: "from a person", messageId: "m-person" }];
+    return s;
+  };
+  var held = Array.from(w.sm.sessions.keys());
+  var out = await w.input.openSession({ projectSlug: "p", prompt: "go", sessionName: "worker" });
+  assert.equal(out.result, "refused");
+  assert.equal(holder.sessionName, "worker");
+  assert.deepEqual(Array.from(w.sm.sessions.keys()), held);
+  written = true;
+  await w.input.openSession({ projectSlug: "p", prompt: "go" });
+  assert.equal(w.sm.sessions.size, held.length + 1);
+});
+
+test("a stored session whose settings file is gone is answered refused with the file's own words", async function () {
+  var w = world({});
+  var s = w.sm.createSession({ vendor: "claude", settingsFile: GONE, activate: false });
+  s.cliSessionId = "stored-1";
+  w.sm.sendAndRecord(s, { type: "delta", text: "earlier" });
+  w.sm.saveSessionFile(s);
+  w.sm.sessions.delete(s.localId);
+  await w.ready();
+  var out = await w.input.sendInput({ projectSlug: "p", sessionId: "stored-1", prompt: "go" });
+  assert.equal(out.result, "refused");
+  assert.match(out.reason, /gone\.json/);
+  assert.equal(!!out.retryable, false);
+  assert.equal(exitCodeFor(out), exitCodeFor({ ok: false, result: "refused" }));
+  assert.deepEqual(w.ledger.map(function (e) { return e.result; }), ["refused"]);
+  assert.equal(Array.from(w.sm.sessions.values()).some(function (x) {
+    return x.history.some(function (h) { return h.type === "user_message"; });
+  }), false);
+});
+
+test("a stop with a message waiting behind it refuses the first and leaves the second turn running", async function () {
+  var w;
+  w = world({ during: function (world, s) {
+    if (s.stopCount) return;
+    sessionEnd.stopTurn(s);
+    s.pendingMessages = [{ text: "after the stop", messageId: "m2", initiator: "trigger" }];
+  } });
+  var s = session(w);
+  await w.ready();
+  var out = await w.input.sendInput({ projectSlug: "p", sessionId: String(s.localId), prompt: "go" });
+  assert.equal(out.result, "refused");
+  assert.equal(s.isProcessing, true);
 });
