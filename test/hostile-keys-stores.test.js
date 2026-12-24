@@ -348,12 +348,12 @@ var LISTS = [
     run: function () {
       var presence = require("../lib/user-presence");
       return FOLDERS.map(function (slug) {
-        presence.setPresence(slug, "person", 1, null);
+        presence.setPresence(slug, "person", { cliSessionId: "one" }, null);
         return presence.getPresence(slug, "person");
       });
     },
     check: function (kept) {
-      kept.forEach(function (entry) { assert.deepEqual(entry, { sessionId: 1, mateDm: null }); });
+      kept.forEach(function (entry) { assert.deepEqual([entry.sessionId, entry.mateDm], ["one", null]); });
     },
   },
   {
@@ -362,10 +362,8 @@ var LISTS = [
       var presence = require("../lib/user-presence");
       return FOLDERS.map(function (person) {
         var seen = { before: presence.getPresence("people", person) };
-        presence.setPresence("people", person, 7, null);
-        seen.set = Object.assign({}, presence.getPresence("people", person));
-        presence.clearSession("people", 7);
-        seen.ended = Object.assign({}, presence.getPresence("people", person));
+        presence.setPresence("people", person, { cliSessionId: "seven" }, null);
+        seen.set = presence.getPresence("people", person).sessionId;
         presence.clearPresence("people", person);
         seen.after = presence.getPresence("people", person);
         return seen;
@@ -373,9 +371,7 @@ var LISTS = [
     },
     check: function (got) {
       got.forEach(function (seen) {
-        assert.deepEqual(seen, {
-          before: null, set: { sessionId: 7, mateDm: null }, ended: { sessionId: null, mateDm: null }, after: null,
-        });
+        assert.deepEqual(seen, { before: null, set: "seven", after: null });
       });
     },
   },
@@ -385,14 +381,14 @@ var LISTS = [
       var config = require("../lib/config");
       config.ensureConfigDir();
       fs.writeFileSync(path.join(config.CONFIG_DIR, "user-presence.json"),
-        JSON.stringify({ saved: { someone: { sessionId: 3, mateDm: null } } }));
+        JSON.stringify({ saved: { someone: { sessionId: "three", mateDm: null } } }));
       var modulePath = require.resolve("../lib/user-presence");
       delete require.cache[modulePath];
       var presence = require(modulePath);
       return { saved: presence.getPresence("saved", "someone"), others: NAMES.map(function (p) { return presence.getPresence("saved", p); }) };
     },
     check: function (got) {
-      assert.deepEqual(Object.assign({}, got.saved), { sessionId: 3, mateDm: null });
+      assert.deepEqual([got.saved.sessionId, got.saved.mateDm], ["three", null]);
       got.others.forEach(function (entry) { assert.equal(entry, null); });
     },
   },

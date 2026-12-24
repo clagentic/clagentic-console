@@ -456,7 +456,7 @@ function prepare(c, script, said) {
 // somebody switches a session, which is written a little later.
 async function saveAndSwitch(c, n) {
   c.lib("config").saveConfig(c.config);
-  c.lib("user-presence").setPresence("row", "person", n, null);
+  c.lib("user-presence").setPresence("row", "person", { cliSessionId: "session-" + n }, null);
   await new Promise(function (resolve) { setTimeout(resolve, 400); });
 }
 
