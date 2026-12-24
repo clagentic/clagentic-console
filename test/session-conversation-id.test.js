@@ -65,6 +65,9 @@ var claudeQueries = [];
 // The ids the next forks are answered with, oldest first.
 var claudeForkIds = [];
 var codexForkIds = [];
+// While set, the Codex server does not have the thread it is asked to resume.
+var codexLacks = null;
+var codexStarted = 0;
 
 // A claude whose reports the test sends one by one.
 function standInClaude() {
@@ -124,6 +127,8 @@ test.before(async function () {
       var AppServer = require("../lib/yoke/codex-app-server").CodexAppServer;
       var send = AppServer.prototype.send;
       AppServer.prototype.send = function (method) {
+        if (method === "thread/start") codexStarted++;
+        if (method === "thread/resume" && codexLacks) return Promise.reject(new Error("no rollout found for thread id " + codexLacks));
         if (method === "thread/fork" && codexForkIds.length) {
           return Promise.resolve({ thread: { id: codexForkIds.shift(), turns: [{ id: "turn-1" }] } });
         }
@@ -614,6 +619,30 @@ test("a fork and a rewind that land on a new id work", async function () {
   }, ["rewind_error", "rewind_complete"]);
   assert.equal(rewound.type, "rewind_complete", rewound.text);
   assert.equal(rewinding.session.cliSessionId, "rewind-codex-new");
+});
+
+test("a Codex thread the new owner's agent does not have is said to be missing, and no other is started", async function () {
+  var session = sm.createSession({ vendor: "codex", activate: false });
+  session.cliSessionId = "thread-elsewhere";
+  session.history.push({ type: "user_message", text: "before anybody owned it" });
+  sm.saveSessionFile(session);
+  var client = await connect("one");
+  client.send({ type: "switch_session", id: session.localId });
+  await browsers.until(function () { return client.inbox.some(function (m) { return m.type === "session_switched" && m.id === session.localId; }); });
+  client.send({ type: "take_over_session", localId: session.localId, scheduled: [] });
+  await browsers.until(function () { return session.ownerId; });
+  var started = codexStarted;
+  codexLacks = "thread-elsewhere";
+  try {
+    client.send({ type: "message", text: "go on" });
+    await browsers.until(function () {
+      return session.history.some(function (e) { return e.type === "error" && /no rollout found for thread id thread-elsewhere/.test(e.text); });
+    }, 8000);
+  } finally {
+    codexLacks = null;
+  }
+  assert.equal(codexStarted, started);
+  assert.equal(session.cliSessionId, "thread-elsewhere");
 });
 
 // --- What is said when an id is not taken ---

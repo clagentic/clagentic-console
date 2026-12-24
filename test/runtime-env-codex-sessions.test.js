@@ -549,16 +549,22 @@ test("a rewound session is one session on the new thread after a reload, with th
   { name: "a Codex fork is refused and makes no session", vendor: "codex", ask: "fork" },
   { name: "a Claude fork is refused and makes no session", vendor: "claude", ask: "fork" },
   { name: "a Codex rewind fails and the session stays on its thread", vendor: "codex", ask: "rewind" },
+  { name: "a Codex rewind onto another session's thread fails the same way", vendor: "codex", ask: "rewind", held: "thread-of-another" },
 ].forEach(function (row, n) {
   test("a new thread's id that does not pass is not used: " + row.name, async function () {
     var threadId = "thread-unsafe-" + n;
     var session = sessionWithTwoTurns(threadId);
     session.vendor = row.vendor;
     alpha.sm.saveSessionFile(session);
+    if (row.held) {
+      var other = sessionWithTwoTurns(row.held);
+      other.vendor = row.vendor;
+      alpha.sm.saveSessionFile(other);
+    }
     var history = session.history.length;
     var sessions = alpha.sm.sessions.size;
     var done;
-    threadStore.forkId = "../outside";
+    threadStore.forkId = row.held || "../outside";
     if (row.vendor === "claude") adaptersOfProject.claude = { vendor: "claude", forkSession: function () { return Promise.resolve({ sessionId: "../outside" }); } };
     try {
       if (row.ask === "rewind") {
@@ -575,7 +581,9 @@ test("a rewound session is one session on the new thread after a reload, with th
       delete threadStore.forkId;
       delete adaptersOfProject.claude;
     }
-    assert.match(done.text, row.ask === "rewind" ? /^Rewind failed: unsafe session id/ : /^Fork failed: unsafe session id/);
+    var refused = row.held ? /^Rewind failed: Another session of this project uses that conversation/
+      : row.ask === "rewind" ? /^Rewind failed: unsafe session id/ : /^Fork failed: unsafe session id/;
+    assert.match(done.text, refused);
     assert.equal(alpha.sm.sessions.size, sessions, "no session was made");
     assert.equal(session.cliSessionId, threadId);
     assert.equal(session.history.length, history, "the conversation is whole");
