@@ -16,7 +16,7 @@ Clagentic: Console requires no other tool. Integrations are optional and detecte
 
 ## Tests
 
-A test run has a home of its own: `test/helpers/per-process-tmpdir.js` gives every test process a temporary `HOME` and `USERPROFILE` and takes `SUDO_USER` and your console home and config variables away, and the test files that start the console or open its store require it themselves, so running one of them with `node --test` is safe too. Any other direct call of `node` that loads something under `lib/` needs a throwaway `HOME`, `USERPROFILE` and `CLAGENTIC_CONSOLE_HOME` and no `SUDO_USER`, because loading the configuration looks for older data in the home and copies it.
+`npm test` gives every test process a home of its own, through `test/helpers/per-process-tmpdir.js`: a temporary `HOME` and `USERPROFILE`, without `SUDO_USER` and without your console home and config variables. To run a single file, load the helper too: `node --require ./test/helpers/per-process-tmpdir.js --test test/<name>.test.js`. A test file that starts the console or opens its store requires the helper at its top, so that it is safe either way; a new one of that kind does the same. Any other direct call of `node` that loads something under `lib/` needs a throwaway `HOME`, `USERPROFILE` and `CLAGENTIC_CONSOLE_HOME` and no `SUDO_USER`, because loading the configuration looks for older data in the home and copies it.
 
 ## Before a release
 

@@ -2,7 +2,9 @@
 
 // Preload for every `node --test` process (node --require): gives the process
 // its own temp root and a home inside it, and removes both on exit. A test file
-// that must be safe when started by hand also requires it first. Tests build their scratch dirs with
+// that must be safe when started by hand also requires it first.
+//
+// Tests build their scratch dirs with
 // fs.mkdtempSync(path.join(os.tmpdir(), ...)); os.tmpdir() reads TMPDIR on each
 // call and child processes inherit the environment, so every such dir, in this
 // process and in the processes it spawns, lands inside the one directory this
