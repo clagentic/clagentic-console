@@ -579,9 +579,9 @@ test("a rename the agent refuses keeps the console title and tells the client, v
   }, { refuse: { codex: "renameSession" } });
 });
 
-// Every vendor session call builds its options through the one primitive, so an
-// agent that keeps its own servers is told the environment and, in os-users mode,
-// the account, whichever method it is; an agent that does not is told neither.
+// Every vendor session call builds its options through the one primitive, so in
+// os-users mode every agent is told the account, whichever method it is, and only
+// an agent that keeps its own servers is told the environment.
 [
   { shape: "list", call: function (b) { return b.listVendorSessions("codex", { linuxUser: "root" }); }, method: "listSessions" },
   { shape: "info", call: function (b) { return b.findVendorSessionInfo("cli-os-x", { linuxUser: "root" }); }, method: "getSessionInfo" },
@@ -591,7 +591,7 @@ test("a rename the agent refuses keeps the console title and tells the client, v
   { shape: "delete", call: function (b, s) { return b.deleteVendorSession(s); }, method: "deleteSession" },
   { shape: "fork", call: function (b, s) { return b.forkSession(s, null, { lastTurnId: "t1" }); }, method: "forkSession" },
 ].forEach(function (row) {
-  test("os-users mode, " + row.shape + ": the options carry the environment and the account for a server-keeping agent only", async function () {
+  test("os-users mode, " + row.shape + ": the options name the account for every agent, the environment for a server-keeping one", async function () {
     var server = await world.createServer({ users: [{ id: "u-os", username: "osuser", role: "user", linuxUser: "root" }] });
     try {
       var calls = [];
@@ -620,7 +620,7 @@ test("a rename the agent refuses keeps the console title and tells the client, v
       var claudeCall = own.filter(function (c) { return c.vendor === "claude"; })[0];
       if (claudeCall) {
         assert.equal("runtimeEnv" in claudeCall.opts, false);
-        assert.equal("linuxUser" in claudeCall.opts, false);
+        assert.equal(claudeCall.opts.linuxUser, "root", "the account is named");
       }
     } finally {
       server.shutdown();

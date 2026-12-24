@@ -123,6 +123,37 @@ async function fork(userKey, made, slug) {
   return { client: client, answer: answer, said: said, added: manager(slug).sessions.size - count, copy: answer.sessionId && manager(slug).sessions.get(answer.sessionId) };
 }
 
+test("without Linux accounts, listing, importing, renaming and helper texts are as before", async function () {
+  transcripts.conversation(consoleHome, id("from a terminal"), { cwd: project, words: "made in a terminal" });
+  var alice = await connect("alice");
+  var list = await answerTo(alice, { type: "list_cli_sessions" }, ["cli_session_list"]);
+  assert.ok(list.sessions.some(function (s) { return s.sessionId === id("from a terminal"); }), "listed");
+
+  var answer = await answerTo(alice, { type: "resume_session", cliSessionId: id("from a terminal") }, ["session_switched", "error"]);
+  var session = Array.from(manager().sessions.values()).filter(function (s) { return s.cliSessionId === id("from a terminal"); })[0];
+  assert.equal(session.ownerId || null, null, "no owner is set");
+  assert.equal(answer.type, "error", "a user without a say in it is refused");
+  assert.match(String(answer.error), /Access denied/);
+  var bob = await connect("bob");
+  assert.equal((await answerTo(bob, { type: "switch_session", id: session.localId }, ["session_switched", "error"]).catch(function () { return { type: "nothing" }; })).type, "nothing");
+  var admin = await connect("admin");
+  var opened = await answerTo(admin, { type: "switch_session", id: session.localId }, ["session_switched"]);
+  assert.equal(opened.forkRefusal, undefined);
+  assert.match(textsOf(session), /made in a terminal/);
+
+  var mine = withTurn("alice", "renamed words");
+  var owner = await connect("alice");
+  transcripts.helperAgent(consoleHome, id("renamed words"), "ab12", { cwd: project, words: "what a helper was asked" });
+  await answerTo(owner, { type: "switch_session", id: mine.session.localId }, ["session_switched"]);
+  var helper = await answerTo(owner, { type: "get_subagent_messages", sessionId: mine.session.localId, agentId: "ab12" }, ["subagent_transcript"]);
+  assert.match(JSON.stringify(helper), /what a helper was asked/);
+
+  owner.send({ type: "rename_session", id: mine.session.localId, title: "A new name" });
+  var file = path.join(transcripts.folderOf(consoleHome, project), id("renamed words") + ".jsonl");
+  await browsers.until(function () { return fs.readFileSync(file, "utf8").indexOf("A new name") !== -1; }, 8000);
+  assert.deepEqual(processes.filter(function (line) { return /account-conversations/.test(line); }), [], "no process of an account");
+});
+
 test("a fork in a project registered through a link holds the conversation", async function () {
   var made = withTurn("alice", "words through a link", null, "linked");
   made.session.history = [];

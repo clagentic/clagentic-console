@@ -296,6 +296,79 @@ test("the skill, workflow and agent lists hold only what the account may read", 
   });
 });
 
+// The list and an import of the account's own conversation, beside one of the
+// console's account that must not show.
+test("a person's conversations are listed and imported by their own account", { skip: SKIP }, async function () {
+  var transcripts = require("./helpers/claude-transcript");
+  var info = account();
+  var config = require("../lib/config");
+  var realHome = config.REAL_HOME;
+  await inSandboxHome(info, async function (home) {
+    var cwd = fs.mkdtempSync(path.join(SANDBOX, "talk-"));
+    fs.chmodSync(cwd, 0o755);
+    var own = require("crypto").randomUUID();
+    var other = require("crypto").randomUUID();
+    transcripts.conversation(home, own, { cwd: cwd, words: "the account's words", uid: info.uid });
+    config.REAL_HOME = fs.mkdtempSync(path.join(SANDBOX, "console-user-"));
+    transcripts.conversation(config.REAL_HOME, other, { cwd: cwd, words: "the console's words" });
+    require("../lib/users").findUserById = function () { return USER; };
+    try {
+      var adapter = require("../lib/yoke").createAdapter({ vendor: "claude", cwd: cwd });
+      var bridge = require("../lib/sdk-bridge").createSDKBridge({
+        cwd: cwd, slug: "real", osUsers: true, send: function () {},
+        sessionManager: { modelsByVendor: {}, sendAndRecord: function () {}, saveSessionFile: function () {}, broadcastSessionList: function () {} },
+        adapter: adapter, adapters: { claude: adapter },
+      });
+      var ids = function (rows) { return rows.map(function (row) { return row.sessionId; }); };
+      var listed = await bridge.listAllVendorSessions({ linuxUser: ACCOUNT });
+      assert.equal(listed.failed, 0);
+      assert.deepEqual(ids(listed.rows), [own], "the agent's list");
+      assert.deepEqual(ids(await bridge.listStoredSessions(ACCOUNT)), [own], "the list read by hand");
+
+      assert.equal((await bridge.findVendorSessionInfo(own, { linuxUser: ACCOUNT })).sessionId, own);
+      assert.match(JSON.stringify(await bridge.readConversation(own, { linuxUser: ACCOUNT })), /the account's words/);
+      assert.equal(await bridge.readConversation(other, { linuxUser: ACCOUNT }), null);
+    } finally {
+      config.REAL_HOME = realHome;
+    }
+  });
+});
+
+// An installed console runs from a release folder in its data folder, and the
+// data folder, the releases and the build are closed to everybody else. No
+// agent of this console has been started when the first request is made.
+test("conversations are read from a console whose code lies in closed folders", { skip: SKIP }, async function () {
+  var transcripts = require("./helpers/claude-transcript");
+  var info = account();
+  await inSandboxHome(info, async function (home) {
+    var cwd = fs.mkdtempSync(path.join(SANDBOX, "closed-project-"));
+    fs.chmodSync(cwd, 0o755);
+    var own = require("crypto").randomUUID();
+    transcripts.conversation(home, own, { cwd: cwd, words: "read from a release", uid: info.uid });
+
+    var box = fs.mkdtempSync(path.join(SANDBOX, "installed-"));
+    fs.chmodSync(box, 0o755);
+    var closed = ["console", "console/releases", "console/releases/build"].map(function (rel) { return path.join(box, rel); });
+    var build = closed[2];
+    closed.forEach(function (dir) { fs.mkdirSync(dir, { mode: 0o700 }); });
+    var checkout = path.join(__dirname, "..");
+    ["lib", "package.json"].forEach(function (name) { fs.cpSync(path.join(checkout, name), path.join(build, name), { recursive: true }); });
+    fs.symlinkSync(path.join(checkout, "node_modules"), path.join(build, "node_modules"));
+    closed.forEach(function (dir) { assert.equal(fs.statSync(dir).mode & 0o777, 0o700, dir); });
+
+    var accounts = require(path.join(build, "lib", "account-conversations"));
+    var who = { info: require("../lib/os-users").resolveOsUserInfo(ACCOUNT), home: home };
+    // The first needs no more than the console's own files, the second Claude's library.
+    var stored = await accounts.run(who, "stored", { cwd: cwd });
+    assert.deepEqual(stored.map(function (row) { return row.sessionId; }), [own], "read by hand");
+    var listed = await accounts.run(who, "list", { dir: cwd });
+    assert.deepEqual(listed.map(function (row) { return row.sessionId; }), [own], "read by Claude's library");
+
+    // The folders above the build can be passed through, nothing more.
+    assert.deepEqual(closed.map(function (dir) { return fs.statSync(dir).mode & 0o777; }), [0o701, 0o701, 0o705]);
+  });
+});
+
 var SKIP_CREATE = ACCOUNT && process.env.CLAGENTIC_CONSOLE_TEST_CREATE_ACCOUNTS === "1" ? false
   : "makes and removes accounts: needs CLAGENTIC_CONSOLE_TEST_CREATE_ACCOUNTS=1 and root";
 

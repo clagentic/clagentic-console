@@ -42,10 +42,25 @@ childProcess.execFileSync = function (command, args, options) {
 
 // Every process started under another account, by uid.
 var startedAs = [];
+// While `oddAnswer` is set, the process that reads conversations answers with
+// what that script writes.
+var oddAnswer = null;
+// The processes that read conversations and have not ended, and the most there
+// were at once, by account.
+var reading = {};
+var mostReading = {};
 var realExecFile = childProcess.execFile;
 childProcess.execFile = function (command, args, options) {
   if (options && options.uid !== undefined) startedAs.push(options.uid);
-  return realExecFile.apply(this, arguments);
+  var at = (args || []).findIndex(function (a) { return /account-conversations-process\.js$/.test(a); });
+  if (at === -1) return realExecFile.apply(this, arguments);
+  if (oddAnswer !== null) arguments[1] = args.slice(0, at).concat("-e", oddAnswer, args.slice(at + 1));
+  var uid = options.uid;
+  reading[uid] = (reading[uid] || 0) + 1;
+  mostReading[uid] = Math.max(mostReading[uid] || 0, reading[uid]);
+  var child = realExecFile.apply(this, arguments);
+  child.on("exit", function () { reading[uid]--; });
+  return child;
 };
 
 var logged = [];
@@ -146,6 +161,7 @@ test.before(async function () {
       var send = AppServer.prototype.send;
       AppServer.prototype.send = function (method) {
         if (method === "thread/fork") codexForks++;
+        if (method === "thread/list" && listFails) return Promise.reject(new Error("stand-in: cannot list"));
         return send.apply(this, arguments);
       };
     },
@@ -248,6 +264,258 @@ async function everyRow(rows, holds) {
 function textsOf(session) {
   return session.history.map(function (entry) { return entry.text || ""; }).join("\n");
 }
+
+// --- The list and the import ---
+
+test("the list shows the asker's own conversations, read as them", async function () {
+  mine(id("own-listed"), "my own listed words");
+  consoles(id("console-listed"), "words of the console account");
+  var rows = [
+    { name: "the agent's list", fails: false },
+    { name: "the list read by hand", fails: true },
+  ];
+  await everyRow(rows, async function (row) {
+    listFails = row.fails;
+    try {
+      var before = startedAs.length;
+      var got = (await listed("one")).map(function (s) { return s.sessionId; });
+      assert.ok(got.indexOf(id("own-listed")) !== -1, row.name + ": their own");
+      assert.equal(got.indexOf(id("console-listed")), -1, row.name + ": not the console's");
+      assert.ok(startedAs.slice(before).indexOf(ONE.uid) !== -1, row.name + ": a process of theirs");
+    } finally {
+      listFails = false;
+    }
+  });
+});
+
+test("an import takes their own conversation and makes the session theirs", async function () {
+  mine(id("own-import"), "my own imported words");
+  var made = await importAs("one", id("own-import"));
+  assert.equal(made.answer.type, "session_switched", made.answer.error || made.answer.text);
+  assert.equal(made.session.ownerId, server.people.one.id);
+  assert.equal(made.session.sessionVisibility, "private");
+  assert.match(textsOf(made.session), /my own imported words[\s\S]*reply to my own imported words/);
+  assert.match(made.session.title, /my own imported words/);
+  var query = await say(made.client, made.session, "go on");
+  assert.equal(query.opts.resumeSessionId, id("own-import"));
+});
+
+test("an id found only in the console's home is not found, as an id that is nowhere", async function () {
+  consoles(id("console-only"), "words only the console account has");
+  var rows = [
+    { name: "a user", user: "one" },
+    { name: "an administrator without an account", user: "none" },
+  ];
+  for (var row of rows) {
+    var count = manager().sessions.size;
+    var nowhere = await importAs(row.user, id("nowhere " + row.user));
+    var only = await importAs(row.user, id("console-only"));
+    assert.equal(only.answer.type, "error", row.name);
+    assert.equal(only.answer.text, nowhere.answer.text, row.name + ": the same words");
+    assert.doesNotMatch(JSON.stringify(only.client.inbox), /words only the console account has/, row.name);
+    assert.equal(manager().sessions.size, count, row.name + ": no session");
+    assert.equal(fs.existsSync(path.join(manager().sessionsDir, id("console-only") + ".jsonl")), false, row.name + ": no record");
+  }
+});
+
+test("a person without an account is given nothing, and the log says so once", async function () {
+  consoles(id("console-unmapped"), "words for nobody");
+  assert.deepEqual(await listed("none"), []);
+  assert.deepEqual(await listed("none"), []);
+  assert.equal(logged.filter(function (l) { return /conversations not read/.test(l); }).length, 1);
+});
+
+test("a long conversation of their own is listed, titled and imported while others are answered", async function () {
+  mine(id("own-long"), "the long one", { filler: " " + "word ".repeat(1100000) });
+  var got = await listed("one");
+  assert.ok(got.some(function (s) { return s.sessionId === id("own-long"); }), "listed");
+  var ticks = 0;
+  var timer = setInterval(function () { ticks++; }, 5);
+  try {
+    var made = await importAs("one", id("own-long"));
+    assert.equal(made.answer.type, "session_switched", made.answer.text);
+    assert.match(made.session.title, /the long one/);
+    assert.ok(textsOf(made.session).length > 5000000, "the whole history");
+    assert.ok(ticks > 3, "the console went on: " + ticks);
+  } finally {
+    clearInterval(timer);
+  }
+});
+
+test("an odd answer from the person's process is refused, and the console goes on", async function () {
+  function writes(text) { return "process.stdout.write(" + text + ")"; }
+  var rows = [
+    { name: "not an answer", script: writes("'nothing of the kind'"), says: /could not be understood/ },
+    { name: "another shape", script: writes("JSON.stringify({ result: { length: 1 } })"), says: /could not be understood/ },
+    { name: "a date outside any calendar", script: writes("JSON.stringify({ result: [{ sessionId: 'a', createdAt: 1e300 }] })"), says: /could not be understood/ },
+    { name: "a value nested too deep to send on", script: writes("'{\"result\":[{\"type\":\"tool_executing\",\"input\":{\"a\":' + '['.repeat(200000) + ']'.repeat(200000) + '}}]}'"), says: /could not be understood/ },
+    { name: "millions of values", script: writes("'{\"result\":[' + '{},'.repeat(5000000) + '{}]}'"), says: /answered with too much/ },
+    { name: "too many bytes", script: writes("Buffer.alloc(80 * 1024 * 1024, 32)"), says: /answered with too much/ },
+  ];
+  await everyRow(rows, async function (row) {
+    oddAnswer = row.script;
+    try {
+      assert.deepEqual(await listed("one"), [], "an empty list");
+      var made = await importAs("one", id("odd " + row.name));
+      assert.equal(made.answer.type, "error", "no session");
+      assert.match(made.answer.text, row.says);
+      assert.equal(made.session, undefined);
+    } finally {
+      oddAnswer = null;
+    }
+    assert.ok(Array.isArray(await listed("one")), "the console goes on");
+  });
+});
+
+test("what the person's process loads starts nothing of the console", function () {
+  var lib = path.join(__dirname, "..", "lib");
+  var script = ["account-conversations-process", "claude-transcripts", "cli-transcript-title"].map(function (name) {
+    return "require(" + JSON.stringify(path.join(lib, name)) + ");";
+  }).join("") + "process.stdout.write(JSON.stringify(Object.keys(require.cache)));";
+  var loaded = JSON.parse(childProcess.execFileSync(process.execPath, ["-e", script], { encoding: "utf8" }))
+    .map(function (file) { return path.relative(lib, file); }).sort();
+  assert.deepEqual(loaded, ["account-conversations-process.js", "claude-transcripts.js", "cli-transcript-title.js", "conversation-place.js",
+    "grant-keys.js", "request-body.js", "session-id.js", "utils.js"]);
+});
+
+test("an imported conversation is private until its owner shares it", async function () {
+  var cliId = id("own-private");
+  mine(cliId, "words kept to myself");
+  var other = await connect("two");
+  var made = await importAs("one", cliId);
+  assert.equal(made.answer.type, "session_switched", made.answer.error || made.answer.text);
+  var localId = made.session.localId;
+  function listsIt(message) {
+    return message.type === "session_list" && message.sessions.some(function (s) { return s.id === localId; });
+  }
+  function ownRow() {
+    var rows = [].concat.apply([], made.client.inbox.filter(listsIt).map(function (m) { return m.sessions; }));
+    return rows.filter(function (s) { return s.id === localId; }).pop();
+  }
+  await browsers.until(ownRow);
+  assert.equal(ownRow().sessionVisibility, "private", "the importer sees it as private");
+
+  other.send({ type: "switch_session", id: localId });
+  other.send({ type: "resume_session", cliSessionId: cliId });
+  await say(made.client, made.session, "go on");
+  manager().broadcastSessionList();
+  await harness.settle(300);
+  assert.deepEqual(other.inbox.filter(listsIt), [], "in no list of the other member, the first or a later one");
+  assert.doesNotMatch(JSON.stringify(other.inbox), /words kept to myself/);
+
+  made.client.send({ type: "set_session_visibility", sessionId: localId, visibility: "shared" });
+  await browsers.until(function () { return other.inbox.filter(listsIt).length; });
+  var opened = await answerTo(other, { type: "switch_session", id: localId }, ["session_switched"]);
+  assert.equal(opened.id, localId);
+  assert.match(JSON.stringify(other.inbox), /words kept to myself/);
+});
+
+test("a session with a record keeps the visibility it has when it is resumed", async function () {
+  var session = sessionOf("one", id("recorded-shared"));
+  mine(id("recorded-shared"), "recorded and shared");
+  var made = await importAs("one", id("recorded-shared"));
+  assert.equal(made.session.localId, session.localId);
+  assert.equal(made.session.sessionVisibility, "shared");
+});
+
+// --- An id that lies in the console's own home ---
+
+test("an import takes no id the console's own home holds, and nothing is copied", async function () {
+  var cliId = id("in-both-homes");
+  consoles(cliId, "words only the console may hand on");
+  var theirs = mine(cliId, "a file put under that name");
+  var copy = theirs.file;
+  var nowhere = await importAs("one", id("nowhere at all"));
+  var made = await importAs("one", cliId);
+  fs.rmSync(copy);
+  if (made.session) await say(made.client, made.session, "go on");
+  assert.equal(fs.existsSync(copy), false, "nothing is copied into their home");
+  assert.equal(made.answer.type, "error", "refused");
+  assert.equal(made.answer.text, nowhere.answer.text, "the words for an id that is nowhere");
+  assert.equal(made.session, undefined, "no session");
+  assert.equal(fs.existsSync(path.join(manager().sessionsDir, cliId + ".jsonl")), false, "no record");
+});
+
+// --- What the person's process says, and how many there are ---
+
+test("what the person's process says is one clean line, in the page and in the log", async function () {
+  var forged = JSON.stringify("first\nsecond\u001b[31m\r[forged] line");
+  var rows = [
+    { name: "a failure it answers", script: "process.stdout.write(JSON.stringify({ failed: " + forged + " }))" },
+    { name: "what it writes to its error output", script: "process.stderr.write(" + forged + ".replace(/\\n/g, ' ')); process.exitCode = 1;" },
+  ];
+  var control = /[\u0000-\u001f\u007f\u2028\u2029]/;
+  await everyRow(rows, async function (row) {
+    var from = logged.length;
+    oddAnswer = row.script;
+    try {
+      assert.deepEqual(await listed("one"), []);
+      var made = await importAs("one", id("said " + row.name));
+      assert.equal(made.answer.type, "error");
+      assert.match(made.answer.text, /forged/);
+      assert.doesNotMatch(made.answer.text, control, "the page");
+    } finally {
+      oddAnswer = null;
+    }
+    var said = logged.slice(from).filter(function (line) { return /forged/.test(line); });
+    assert.ok(said.length > 0, "logged");
+    said.forEach(function (line) { assert.doesNotMatch(line, control, "the log"); });
+  });
+});
+
+test("a few of one account's requests run at a time, and each is answered", async function () {
+  var client = await connect("one");
+  mostReading = {};
+  // Every one of them fails, slowly enough that they pile up.
+  oddAnswer = "setTimeout(function () { process.stdout.write('nothing'); }, 300)";
+  function lists() { return client.inbox.filter(function (m) { return m.type === "cli_session_list"; }); }
+  try {
+    for (var i = 0; i < 7; i++) client.send({ type: "list_cli_sessions" });
+    var other = listed("two");
+    await client.waitFor(function () { return lists().length === 7; }, 20000);
+    await other;
+  } finally {
+    oddAnswer = null;
+  }
+  assert.equal(mostReading[ONE.uid], 3, "of one account at once");
+  if (IS_ROOT) assert.ok(mostReading[TWO.uid] >= 1, "another account is not held up by them");
+});
+
+// --- The title, helper agents and the rename of a session with an owner ---
+
+function aiTitle(title, sessionId) { return { type: "ai-title", aiTitle: title, sessionId: sessionId }; }
+
+test("the agent's title and helper texts are read as the session's owner, whoever looks", async function () {
+  var sessionId = id("titled");
+  mine(sessionId, "titled words", { extra: [aiTitle("The owner's title", sessionId)] });
+  transcripts.helperAgent(ONE.home, sessionId, "ab12", { cwd: project, words: "what the owner's helper was asked", uid: ONE.uid });
+  consoles(sessionId, "other words", { extra: [aiTitle("The console account's title", sessionId)] });
+  transcripts.helperAgent(consoleHome, sessionId, "cd34", { cwd: project, words: "what another helper was asked" });
+  var session = sessionOf("one", sessionId);
+  var other = await open("two", session);
+
+  var before = startedAs.length;
+  var texts = await answerTo(other, { type: "get_subagent_messages", sessionId: session.localId, agentId: "ab12" }, ["subagent_transcript"]);
+  assert.match(JSON.stringify(texts), /what the owner's helper was asked/);
+  assert.ok(startedAs.slice(before).indexOf(ONE.uid) !== -1, "helper texts by a process of the owner");
+
+  var owner = await open("one", session);
+  var query = await say(owner, session, "title me");
+  before = startedAs.length;
+  query.report({ yokeType: "result", cost: null, duration: null, sessionId: sessionId });
+  await browsers.until(function () { return session.title === "The owner's title"; }, 8000);
+  assert.ok(startedAs.slice(before).indexOf(ONE.uid) !== -1, "the title by a process of the owner");
+});
+
+test("a rename of a shared session is written in the owner's home, whoever renames", async function () {
+  var sessionId = id("renamed");
+  var theirs = mine(sessionId, "to be renamed");
+  var session = sessionOf("one", sessionId);
+  var other = await open("two", session);
+  other.send({ type: "rename_session", id: session.localId, title: "Named by the other one" });
+  await browsers.until(function () { return fs.readFileSync(theirs.file, "utf8").indexOf("Named by the other one") !== -1; }, 8000);
+  assert.equal(fs.existsSync(path.join(transcripts.folderOf(consoleHome, project), sessionId + ".jsonl")), false);
+});
 
 // --- Where the copy into a person's account goes ---
 

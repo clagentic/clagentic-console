@@ -397,6 +397,8 @@ test("a session whose conversation is in the console's home keeps it, and it is 
     return Array.from(sm.sessions.values()).filter(function (s) { return s.cliSessionId === "before-account"; })[0];
   });
   var who = { client: client, session: session };
+  assert.ok(session.history.some(isText("stored text of before-account")), "with its history");
+  assert.equal(session.ownerId, server.people.two.id);
   await say(who, "carry on");
   await reply(who, "before-account", "carried on");
   assert.equal(session.cliSessionId, "before-account");
@@ -405,13 +407,17 @@ test("a session whose conversation is in the console's home keeps it, and it is 
   assert.equal(fs.existsSync(mirrored), true, "copied into the person's home");
 });
 
-test("a person resumes a conversation the console holds no record of", async function () {
-  writeFile(consoleConversation("no-record"), JSON.stringify({ type: "user", message: { role: "user", content: "older words" } }) + "\n");
+test("a person resumes a conversation the console holds no record of from their own home only", async function () {
+  var words = JSON.stringify({ type: "user", message: { role: "user", content: "older words" } }) + "\n";
+  var own = path.join(TWO.home, ".claude", "projects", project.replace(/[^a-zA-Z0-9]/g, "-"), "own-no-record.jsonl");
+  writeFile(consoleConversation("no-record"), words);
+  writeFile(own, words);
+  if (IS_ROOT) childProcess.execFileSync("chown", ["-R", TWO.uid + ":" + TWO.gid, path.join(TWO.home, ".claude")]);
   var client = await connect("two");
-  var switched = await answerTo(client, function () { client.send({ type: "resume_session", cliSessionId: "no-record" }); }, ["session_switched", "error"]);
-  await browsers.until(function () {
-    return Array.from(sm.sessions.values()).some(function (s) { return s.cliSessionId === "no-record"; });
-  });
+  var refused = await answerTo(client, function () { client.send({ type: "resume_session", cliSessionId: "no-record" }); }, ["session_switched", "error"]);
+  assert.equal(refused.type, "error");
+  assert.equal(Array.from(sm.sessions.values()).some(function (s) { return s.cliSessionId === "no-record"; }), false);
+  var switched = await answerTo(client, function () { client.send({ type: "resume_session", cliSessionId: "own-no-record" }); }, ["session_switched", "error"]);
   assert.notEqual(switched.type, "error", switched.text);
 });
 
