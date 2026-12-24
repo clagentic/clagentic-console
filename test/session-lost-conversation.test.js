@@ -324,6 +324,21 @@ test("the stopped text is never pushed alone", async function () {
   } finally { h.done(); }
 });
 
+test("two messages stopped one after the other each carry the note, in one push with the correction", async function () {
+  var h = null;
+  var row = { history: stopped(), second: function () { h.bridge.stopTurn(h.session, true); } };
+  h = await harness(row);
+  try {
+    h.send({ text: "second message" });
+    await settle();
+    delete row.second;
+    h.send({ text: "corrected message" });
+    await settle();
+    assert.equal(h.out.starts.length, 4);
+    assert.deepEqual(h.out.starts[3].pushed.map(function (p) { return p.text; }), [together("second message\n[Request interrupted by user]\n\ncorrected message")]);
+  } finally { h.done(); }
+});
+
 test("an earlier message that was not stopped carries no note of a stop", async function () {
   var history = [stopped()[0], { type: "error", text: "Failed to start query" }, { type: "done", code: 1 }];
   var h = await harness({ history: history });
