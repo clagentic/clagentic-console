@@ -132,6 +132,22 @@ module.exports = function (SANDBOX) {
       }
     }
 
+    // A connection that stays open and keeps everything it is sent, its own
+    // closing included.
+    async function listen(who, slug) {
+      var ws = new WebSocket("ws://127.0.0.1:" + port + "/p/" + slug + "/ws", { headers: { Cookie: await cookie(who) } });
+      var got = [];
+      ws.on("message", function (raw) { got.push(JSON.parse(raw)); });
+      ws.on("close", function () { got.push({ type: "closed" }); });
+      await new Promise(function (resolve, reject) { ws.on("open", resolve); ws.on("error", reject); });
+      return {
+        got: got,
+        of: function (type) { return got.filter(function (msg) { return msg.type === type; }); },
+        send: function (msg) { ws.send(JSON.stringify(msg)); },
+        close: function () { ws.terminate(); },
+      };
+    }
+
     // One request of the admin API, which has to succeed.
     async function api(who, method, urlPath, body) {
       var res = await daemonReady.boundedRequest(method + " " + urlPath, 10000, {
@@ -143,7 +159,7 @@ module.exports = function (SANDBOX) {
     }
 
     return {
-      home: home, made: made, bin: bin, ask: ask, api: api,
+      home: home, made: made, bin: bin, ask: ask, api: api, listen: listen,
       dir: function (slug) { return path.join(home, slug); },
       log: function () { return log.getLog(); },
       setVisibility: function (slug, visibility) {
