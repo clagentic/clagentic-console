@@ -678,6 +678,25 @@ function nobodys(sessionId, words) {
   return { session: session, uuid: made.replyUuid };
 }
 
+test("nothing of the agent's store is read for a session of nobody, and no error is shown", async function () {
+  var sessionId = id("nobody-read");
+  var made = nobodys(sessionId, "read from the console's record");
+  fs.appendFileSync(path.join(transcripts.folderOf(consoleHome, project), sessionId + ".jsonl"),
+    JSON.stringify({ type: "ai-title", aiTitle: "A title of the agent", sessionId: sessionId }) + "\n");
+  var title = made.session.title;
+  var client = await open("none", made.session);
+  var before = startedAs.length;
+  var said = client.inbox.length;
+  var listedTexts = await answerTo(client, { type: "list_subagents" }, ["subagent_list"]);
+  assert.deepEqual(listedTexts.subagents, []);
+  assert.equal(listedTexts.error, undefined);
+  browsers.contextOf(server, "p").sdk.processSDKMessage(made.session, { yokeType: "result", cost: null, duration: null, sessionId: sessionId });
+  await harness.settle(300);
+  assert.equal(made.session.title, title, "no title of the agent");
+  assert.equal(startedAs.length, before, "no process reads for nobody");
+  assert.deepEqual(client.inbox.slice(said).filter(function (m) { return m.type === "error"; }), []);
+});
+
 test("taking a session over tells each page on it whether it may fork it", async function () {
   var made = nobodys(id("taken-while-seen"), "taken while two look");
   var other = await open("none", made.session);
