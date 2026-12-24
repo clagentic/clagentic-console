@@ -79,6 +79,27 @@ test("worker permission mode: a query that ends first rejects the change still w
   await assert.rejects(change, /ended before the permission mode change/);
 });
 
+var REQUESTS = [
+  { what: "a model change", call: function (h) { return h.setModel("m"); }, otherwise: "Failed to set model" },
+  { what: "an effort change", call: function (h) { return h.setEffort("high"); }, otherwise: "Failed to set effort" },
+  { what: "a permission mode change", call: function (h) { return h.setPermissionMode("auto"); }, otherwise: "Failed to set permission mode" },
+];
+
+test("a worker error that is no text still settles the request it answers", async function (t) {
+  for (var i = 0; i < REQUESTS.length; i++) {
+    var row = REQUESTS[i];
+    await t.test(row.what, async function () {
+      var w = workerHandle();
+      var state = world.isSettled(row.call(w.handle).catch(function (e) { assert.equal(e.message, row.otherwise); }));
+
+      w.worker.handler({ type: "worker_error", error: { toString: 1 }, requestId: w.worker.sent[0].requestId });
+      await world.flush();
+
+      assert.equal(state.settled, true);
+    });
+  }
+});
+
 test("set_permission_mode through the real handler: a worker session's refused mode fills the refusal record", async function () {
   await world.withServer(async function (server) {
     var c = world.client();

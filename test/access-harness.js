@@ -185,7 +185,10 @@ async function start(spec) {
       var payload = body === undefined ? null : JSON.stringify(body);
       var headers = Object.assign({}, userKey ? { Cookie: cookies[userKey] } : {}, extraHeaders || {});
       if (payload) { headers["Content-Type"] = "application/json"; headers["Content-Length"] = Buffer.byteLength(payload); }
-      var req = http.request({ host: "127.0.0.1", port: port, method: method, path: urlPath, headers: headers }, function (res) {
+      // A connection of its own for each request: the server can close a reused
+      // idle one just as the next request is written to it, when the process
+      // stalls for some seconds.
+      var req = http.request({ host: "127.0.0.1", port: port, method: method, path: urlPath, headers: headers, agent: false }, function (res) {
         var chunks = [];
         res.on("data", function (c) { chunks.push(c); });
         res.on("end", function () { resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") }); });

@@ -105,6 +105,8 @@ var TYPES = {
 };
 var FORMS = ["schedule_create", "loop_registry_update", "ralph_wizard_complete"];
 var HUB_LISTS = ["hub_schedules_list", "hub_recent_sessions_list"];
+// How long a message that has to arrive is waited for.
+var ARRIVES_MS = 5000;
 // What a loop message can be answered with; a page is sent other things too.
 var ANSWERS = /^(error|loop_|ralph_|schedule_|hub_)/;
 function answers(person) {
@@ -134,6 +136,7 @@ async function refusedRow(type, row, person) {
   alice.inbox.length = 0;
   person.send(Object.assign({ type: type }, msg));
   await person.waitFor(function (m) { return m.type === "error" && m.text === NOT_PERMITTED; }, 1500);
+  if (FORMS.indexOf(type) !== -1) await person.waitFor(function (m) { return m.type === "loop_form_result"; }, ARRIVES_MS);
   await harness.settle(100);
   assert.equal(snapshot(id), before, "nothing changed");
   assert.deepEqual(answers(person), FORMS.indexOf(type) === -1 ? ["error"] : ["error", "loop_form_result"]);
@@ -331,6 +334,10 @@ test("the loop's person who may not delete its sessions still pauses and removes
   assert.ok(ctx.sm.sessions.has(own));
 });
 
+function queueArrives(person) {
+  return person.waitFor(function (m) { return m.type === "loop_pending_messages" && m.messages.length > 0; }, ARRIVES_MS);
+}
+
 function queueOf(person) {
   var sent = person.inbox.filter(function (m) { return m.type === "loop_pending_messages"; });
   return sent.length ? sent[sent.length - 1].messages : null;
@@ -342,6 +349,7 @@ test("queued texts go to who may read the loop's session, the number to everybod
   setState(Object.assign(running(id), { pendingUserMessages: [], currentSessionId: own }));
   [alice, bob, carol, erin].forEach(function (p) { p.inbox.length = 0; });
   alice.send({ type: "loop_message", text: "secret of alice" });
+  await Promise.all([alice, bob, carol, erin].map(queueArrives));
   await harness.settle(200);
   assert.deepEqual(queueOf(alice).map(function (m) { return m.text; }), ["secret of alice"]);
   for (var other of [bob, carol, erin]) assert.deepEqual(queueOf(other), [{ hidden: true }]);
@@ -365,7 +373,7 @@ test("who wrote a queued text reads and removes it", async function () {
   setState(Object.assign(running(id), { pendingUserMessages: [], currentSessionId: own }));
   bob.inbox.length = 0;
   bob.send({ type: "loop_message", text: "from bob" });
-  await harness.settle(150);
+  await queueArrives(bob);
   assert.deepEqual(queueOf(bob).map(function (m) { return [m.text, m.removable]; }), [["from bob", true]]);
   bob.send({ type: "loop_message_remove", id: engine.loopState.pendingUserMessages[0].id });
   await harness.settle(150);
@@ -399,12 +407,16 @@ test("a loop taken over keeps who made it, and who took it and when", async func
       if (row.before) row.before(id);
       alice.inbox.length = 0;
       bob.send(row.send(id));
+      // The list that names who took it over; an earlier one may come first.
+      function listedIn(m) { return m.records.filter(function (r) { return r.id === id; })[0]; }
+      var listed = await alice.waitFor(function (m) {
+        return m.type === "loop_registry_updated" && !!listedIn(m) && listedIn(m).takenBy === "bob";
+      }, ARRIVES_MS);
       await harness.settle(150);
       assertTaken(recordOf(id));
       engine.loopRegistry.load();
       assertTaken(recordOf(id));
-      var listed = alice.inbox.filter(function (m) { return m.type === "loop_registry_updated"; }).pop();
-      assertTaken(listed.records.filter(function (r) { return r.id === id; })[0]);
+      assertTaken(listedIn(listed));
     });
   }
 });
