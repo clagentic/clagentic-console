@@ -10,6 +10,7 @@ var { pathToFileURL } = require("url");
 var yoke = require("../lib/yoke");
 var { buildVendorRegistryMessage } = require("../lib/vendor-registry-message");
 var fakeDom = require("./fake-dom-prompt-cards");
+var { pressMessageAction } = require("./helpers/press-message-action");
 
 var PUBLIC = path.join(__dirname, "..", "lib", "public");
 
@@ -90,7 +91,10 @@ test("the fake agent's declared capabilities drive the control flags, with a rea
     var fork = VR.capabilityGate("fork");
     assert.equal(fork.enabled, false);
     assert.match(fork.reason, /cannot fork a conversation/);
-    assert.match(VR.gatedButtonAttrs("fork", "Fork"), /disabled aria-disabled="true"/);
+    assert.match(VR.gatedButtonAttrs("fork", "Fork"), /" aria-disabled="true"/);
+    var rewind = await import(pathToFileURL(path.join(PUBLIC, "modules", "rewind.js")).href);
+    var pressed = pressMessageAction(rewind, '<button class="msg-action-btn msg-action-fork" ' + VR.gatedButtonAttrs("fork", "Fork") + "></button>");
+    assert.deepEqual(pressed, { sent: [], notes: [fork.reason], reached: 0 });
     assert.match(VR.gatedButtonAttrs("fork", "Fork"), /title="Fork \(unavailable\): This agent cannot fork/);
     assert.equal(VR.gatedButtonAttrs("rewind", "Rewind"), 'title="Rewind"');
 
