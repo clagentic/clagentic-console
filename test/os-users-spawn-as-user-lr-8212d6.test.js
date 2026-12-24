@@ -1525,7 +1525,7 @@ function loopHarness(repo, osUsersOn, restarted) {
   var noop = function () {};
   var h = { sent: [], broadcast: [], direct: [], started: [], sessions: new Map(), next: 1, made: [] };
   var ctx = {
-    cwd: repo, slug: "loop-git", osUsers: osUsersOn,
+    cwd: repo, slug: "loop-git", osUsers: osUsersOn, rights: require("./helpers/every-right"),
     sm: {
       sessions: h.sessions, setResolveLoopInfo: noop, saveSessionFile: noop, appendToSessionFile: noop, broadcastSessionList: noop,
       createSession: function (opts) {

@@ -31,7 +31,7 @@ function setup(extraSessions) {
   var project = fakes.makeProject("/work/p", [onScreen].concat(extraSessions || []));
   var sessionInput = fakes.makeSessionInput(project);
   var service = createScheduledInputService({
-    dir: dir, getProject: function (slug) { return slug === SLUG ? project : null; }, sessionInput: sessionInput,
+    dir: dir, getProject: function (slug) { return slug === SLUG ? project : null; }, sessionInput: sessionInput, rights: require("./helpers/every-right"),
     now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer,
   });
   service.attachProject(SLUG);
@@ -164,7 +164,7 @@ test("a cancel or a CLI delete of an input being sent is refused as busy, with t
   var release = null;
   var sessionInput = fakes.makeSessionInput(project, function () { return new Promise(function (resolve) { release = resolve; }); });
   var service = createScheduledInputService({
-    dir: dir, getProject: function (slug) { return slug === SLUG ? project : null; }, sessionInput: sessionInput,
+    dir: dir, getProject: function (slug) { return slug === SLUG ? project : null; }, sessionInput: sessionInput, rights: require("./helpers/every-right"),
     now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer,
   });
   service.attachProject(SLUG);
@@ -531,6 +531,7 @@ function world() {
   var service = createScheduledInputService({
     dir: dir,
     getProject: function (slug) { return projects[slug] || null; },
+    rights: require("./helpers/every-right"),
     sessionInput: {
       fireScheduled: function (req) {
         sessionInputs[req.projectSlug] = (sessionInputs[req.projectSlug] || []).concat([req]);

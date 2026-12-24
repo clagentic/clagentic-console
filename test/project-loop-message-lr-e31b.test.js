@@ -115,6 +115,7 @@ function makeEngine(cwd, ctxOpts) {
   try {
     var { attachLoop } = require("../lib/project-loop");
     ctx = makeCtx(cwd || tmpHome, ctxOpts);
+    ctx.rights = require("./helpers/every-right");
     engine = attachLoop(ctx);
   } finally {
     if (origHome === undefined) delete process.env.CLAGENTIC_HOME;

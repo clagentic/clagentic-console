@@ -377,21 +377,23 @@ test("a loop made through the console says who made it", async function () {
 
 // The loop module alone, with the console's own rights: os-users mode needs a
 // second account for anything that reads a loop's files, and these read none.
-function bareEngine(osUsers) {
+function bareEngine(osUsers, noRights) {
   var noop = function () {};
+  var said = [];
   var repo = fs.mkdtempSync(path.join(server.home, "bare-"));
   var made = require("../lib/project-loop").attachLoop({
     cwd: repo, slug: "alpha", osUsers: osUsers,
-    rights: require("../lib/rights").createRights({
+    rights: noRights ? null : require("../lib/rights").createRights({
       users: require("../lib/users"), osUsers: osUsers, projects: new Map(),
       projectAccess: { resolve: function () { return { visibility: "public", ownerId: server.people.erin.id }; } },
     }),
     sm: { sessions: new Map(), setResolveLoopInfo: noop, saveSessionFile: noop, broadcastSessionList: noop },
-    sdk: {}, send: noop, sendTo: noop, sendToSession: noop, pushModule: null,
+    sdk: {}, send: function (m) { said.push(m); }, sendTo: function (ws, m) { said.push(m); }, sendToSession: noop, pushModule: null,
     getHubSchedules: function () { return []; }, getStatus: noop,
     getLinuxUserForSession: function () { return null; }, onProcessingChanged: noop, hydrateImageRefs: noop,
   });
   made.stopTimer();
+  made.said = said;
   return made;
 }
 
@@ -443,4 +445,31 @@ test("the page asks before a loop becomes the reader's, and names its people", a
     globalThis.window = had;
     store.set({ myUserId: null });
   }
+});
+
+test("a connection with a user record is refused where there are no rights to ask", function () {
+  var made = bareEngine(false, true);
+  var record = made.importSchedule({ name: "n", cron: "0 3 * * *", enabled: true, personId: server.people.alice.id });
+  Object.assign(made.loopState, { active: true, phase: "executing", loopId: record.id, personId: server.people.alice.id, pendingUserMessages: [{ id: "m1", text: "queued", from: server.people.alice.id }] });
+  var ws = { readyState: 1, _clagenticUser: { id: server.people.alice.id, username: "alice" } };
+  made.said.length = 0;
+  made.handleLoopMessage(ws, { type: "loop_registry_remove", id: record.id });
+  assert.deepEqual(made.said.map(function (m) { return m.text; }), [NOT_PERMITTED]);
+  assert.ok(made.loopRegistry.getById(record.id));
+  made.said.length = 0;
+  made.sendConnectionState(ws);
+  var got = made.said.filter(function (m) { return m.type === "loop_pending_messages"; });
+  assert.deepEqual(got[0].messages, [{ hidden: true }]);
+  made.loopState.active = false;
+
+  var session = { localId: 1 };
+  var service = require("../lib/scheduled-input/service").createScheduledInputService({
+    dir: fs.mkdtempSync(path.join(server.home, "no-rights-")),
+    getProject: function () { return { cwd: server.home, sm: { sessions: new Map([[1, session]]) } }; },
+    setTimer: function () { return 0; }, clearTimer: function () {},
+  });
+  service.attachProject("alpha");
+  var text = service.create("alpha", { target: { sessionId: "1", sessionIdKind: "console" }, session: session, kind: "once", at: Date.now() + 60000, text: "t", createdBy: "x" });
+  assert.equal(service.mayChange("alpha", server.people.alice.id, session, text.record.id), false);
+  service.stop();
 });
