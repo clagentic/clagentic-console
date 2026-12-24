@@ -495,6 +495,7 @@ test("the page asks before a loop becomes the reader's, and names its people", a
     assert.deepEqual(asked, [people.TAKEOVER_QUESTION]);
     assert.match(people.loopPeopleText({ madeBy: "a", takenBy: "b", takenAt: 1, pausedBy: "c", stoppedBy: "d" }), /^Made by a · Taken over by b on .+ · Paused by c · Stopped by d$/);
     assert.equal(people.loopPeopleText({}), "");
+    assert.equal(people.loopPeopleText({ pausedBy: "c", enabled: true }), "", "a schedule that is on names nobody as pausing it");
   } finally {
     globalThis.window = had;
     store.set({ myUserId: null });
