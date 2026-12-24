@@ -755,3 +755,71 @@ test("Send now: a tracked frame with sendNow (a reload, a switch back, a second 
   sendNowAnswer(reloaded, midFlight, "error", { message: "worker gone" });
   assert.deepEqual(sendNowItem(), { tag: "Queued", actionsShown: true }, "the error the interrupt's rejection sends to every page gives the controls back");
 });
+
+// A message into a session that belongs to nobody stays in the composer until
+// the person has taken the session over.
+function inPage(sel) { return global.document.body.querySelector(sel); }
+function click(sel) { inPage(sel).click(); }
+
+async function nobodysSession(processing) {
+  var env = await setup(CAN_CANCEL);
+  env.takeover = await import(dom.moduleUrl("session-takeover.js"));
+  env.takeover.handleTakeoverSessionShown({ needsOwner: true });
+  env.store.set({ processing: !!processing });
+  type(env, "carry on");
+  env.answer = function (type, extra) {
+    var handlers = { session_unowned: "handleSessionUnowned", session_has_owner: "handleSessionHasOwner", session_takeover_refused: "handleTakeoverRefused" };
+    env.takeover[handlers[type]](Object.assign({ type: type, localId: env.sid }, extra || {}));
+  };
+  env.answer("session_unowned", { processing: !!processing, account: false, scheduled: [{ id: "in-1", preview: "nightly report", kind: "once", nextAt: 1000 }] });
+  return env;
+}
+
+var ENDINGS = [
+  { name: "the question is cancelled", act: function () { click(".confirm-cancel"); } },
+  { name: "the question is closed", act: function () { click(".overlay-close"); } },
+  { name: "the connection is lost and the session is shown again", act: function (env) { env.takeover.handleTakeoverSessionShown({ needsOwner: true }); } },
+  { name: "another person was first", act: function (env) { env.answer("session_has_owner", { mine: false }); }, note: /has an owner now/ },
+  { name: "another person was first after the yes", act: function (env) { click(".confirm-ok"); env.answer("session_has_owner", { mine: false }); }, note: /has an owner now/, yes: true },
+  { name: "the server refuses", act: function (env) { click(".confirm-ok"); env.answer("session_takeover_refused", { text: "This session is not available." }); }, note: /not available/, yes: true },
+];
+
+ENDINGS.forEach(function (row) {
+  test("a message into a session of nobody stays in the composer when " + row.name, async function () {
+    var env = await nobodysSession(false);
+    assert.match(inPage(".confirm-text").textContent, /belongs to nobody[\s\S]*your browser and your tool servers[\s\S]*- nightly report/);
+    row.act(env);
+    assert.equal(env.ctx.inputEl.value, "carry on");
+    assert.deepEqual(env.shown, []);
+    assert.equal(chat(env).length, 1, "nothing more was sent");
+    assert.equal(frames(env, "take_over_session").length, row.yes ? 1 : 0);
+    assert.equal(inPage(".confirm-text"), null, "no question is left");
+    if (row.note) assert.match(env.notes.join("\n"), row.note);
+  });
+});
+
+test("after a yes the held message is sent as it was, once, and the composer is cleared", async function () {
+  var env = await nobodysSession(false);
+  click(".confirm-ok");
+  assert.deepEqual(frames(env, "take_over_session")[0].scheduled, ["in-1"]);
+  assert.equal(env.ctx.inputEl.value, "carry on", "kept until the session is theirs");
+  env.answer("session_has_owner", { mine: true });
+  assert.equal(chat(env).length, 2);
+  assert.deepEqual(chat(env)[1], chat(env)[0]);
+  assert.deepEqual(env.shown, ["carry on"]);
+  assert.equal(env.ctx.inputEl.value, "");
+  type(env, "and more");
+  assert.equal(env.shown.length, 2, "the next one goes as any other");
+});
+
+test("while a turn runs the page offers the stop, and asks once the turn has ended", async function () {
+  var env = await nobodysSession(true);
+  assert.match(inPage(".confirm-text").textContent, /a turn is running/);
+  click(".confirm-ok");
+  assert.equal(frames(env, "stop").length, 1);
+  assert.equal(frames(env, "take_over_session").length, 0);
+  assert.equal(inPage(".confirm-text"), null);
+  env.store.set({ processing: false });
+  assert.match(inPage(".confirm-text").textContent, /If you take it over/);
+  assert.equal(env.ctx.inputEl.value, "carry on");
+});

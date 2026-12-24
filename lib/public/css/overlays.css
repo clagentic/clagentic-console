@@ -512,6 +512,10 @@ button.top-bar-pill.pill-accent:hover { background: color-mix(in srgb, var(--acc
   line-height: 1.5;
   margin-bottom: var(--space-9);
   white-space: pre-line;
+  /* A long question scrolls and keeps its buttons on a phone's screen. */
+  max-height: 60vh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
 }
 
 .confirm-choice {
