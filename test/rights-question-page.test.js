@@ -106,7 +106,8 @@ function answer(url, opts) {
     world.sent.push(body ? [method, url, body] : [method, url]);
     if (world.fail) { status = 400; data = { error: "refused" }; }
     else data = { ok: true, permissions: body && body.permissions, fileAccess: world.fileAccess };
-  } else if (url === "/api/admin/users") data = { users: listSent() };
+  } else if (url === "/api/admin/users" && world.listFails) status = 500;
+  else if (url === "/api/admin/users") data = { users: listSent() };
   else if (url === "/api/me") data = { user: { id: "u-root", role: "admin" } };
   else if (/\/access$/.test(url)) data = world.access;
   return Promise.resolve({ ok: status === 200, status: status, json: function () { return Promise.resolve(JSON.parse(JSON.stringify(data))); } });
