@@ -18,6 +18,18 @@ REMOTE USER (browser on different machine):
 
 ---
 
+## Host Servers: Who Gets Them
+
+The host's servers are those of `mcp.json` in the console's data folder (`~/.clagentic/console/mcp.json`) and the files it includes. The console's own processes of them run under the console's account.
+
+- **Switching one on or off** for a project is a project setting: it needs the `projectSettings` permission (`lib/project-settings-gate.js`), and the MCP Servers panel disables the switches for a person without it.
+- **A session gets only switched-on servers**, Claude and Codex alike. Claude is given proxies of them; Codex runs them itself, from the config its process is started with (`readEnabledServers` in `lib/mcp-local.js`). A change of the switches reaches the sessions whose runtime starts after it: a Codex process whose set is out of date is replaced once the turns on it are over.
+- **The name is the host server's.** A server a browser reports under the name of a host server is left out, and the panel says so on the host server's row.
+- **In os-users mode no host server is offered**, to Claude or to Codex, and none is started: each person's agent works under their own Linux account. A person adds tool servers to their own agent's settings in that account (Claude Code: `claude mcp add --scope user`; Codex: `codex mcp add`), and they run as that person. Servers reported by a person's browser are offered as in every other mode.
+- **Projects that have used Codex.** Outside os-users mode, the first start that sees such a project notes the host servers that are not switched on for it (`lib/mcp-codex-notice.js`, kept in `mcp-codex-notice.json` in the data folder). The log names them once, the panel names them until they are switched on, and nothing is switched on by itself.
+
+---
+
 ## Repositories
 
 | Repo | Purpose | URL |
@@ -30,7 +42,7 @@ REMOTE USER (browser on different machine):
 
 ## Connection Path: Local
 
-When `ws._clagenticLocal` is true (client IP is 127.0.0.1 / ::1), Clagentic:Console server manages MCP processes directly via `lib/mcp-local.js`.
+When `ws._clagenticLocal` is true (client IP is 127.0.0.1 / ::1), Clagentic:Console server manages MCP processes directly via `lib/mcp-local.js`, except in os-users mode (see "Host Servers: Who Gets Them").
 
 ```
 lib/mcp-local.js    reads ~/.clagentic/mcp.json, spawns processes, relays JSON-RPC
@@ -177,6 +189,7 @@ When `ws._clagenticLocal` is false, MCP processes run on the user's machine via 
 |------|---------|
 | `lib/mcp-local.js` | Local MCP process manager (localhost clients) |
 | `lib/project-mcp.js` | MCP bridge module, proxy server builder, toggle handler |
+| `lib/mcp-codex-notice.js` | The one-time note of the servers a Codex project has without a switch |
 | `lib/project.js` | Creates _localMcp, wires to _mcp, detects local clients |
 | `lib/project-user-message.js` | Handles browser_tab_list (kept per connection in `lib/project-browser.js`) |
 | `lib/server.js` | Sets ws._clagenticLocal, passes MCP callbacks to project context |

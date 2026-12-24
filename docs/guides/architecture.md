@@ -966,7 +966,7 @@ Sessions live at `~/.clagentic/sessions/{encoded-cwd}/{cliSessionId}.jsonl`, one
 
 Append-only. At most the last line is lost on a crash. The daemon replays all session files on restart.
 
-Settings are JSON in `~/.clagentic/`. User-configured MCP servers live in `~/.clagentic/mcp.json`. Scheduled inputs live in `~/.clagentic/console/scheduled-input/{encoded-cwd}.json`, one file per project (see "Scheduled input"). The sender-side record of outbound `open-session`, `send-input` and `schedule-input create` calls, and of the console's own scheduled and loop turns, lives in `~/.clagentic/console/outbound/` (see "Opening sessions and sending input from outside the browser", "Outbound ledger").
+Settings are JSON in `~/.clagentic/`. The host's MCP servers live in `~/.clagentic/console/mcp.json`. Scheduled inputs live in `~/.clagentic/console/scheduled-input/{encoded-cwd}.json`, one file per project (see "Scheduled input"). The sender-side record of outbound `open-session`, `send-input` and `schedule-input create` calls, and of the console's own scheduled and loop turns, lives in `~/.clagentic/console/outbound/` (see "Opening sessions and sending input from outside the browser", "Outbound ledger").
 
 ## Multi-Project Routing
 
@@ -988,7 +988,7 @@ Slugs are auto-generated from the directory name. Duplicates get `-2`, `-3`, etc
 
 **Whose browser.** `lib/project-browser.js` holds what each connection reported (tabs, extension id, tool servers), with its person, until the connection closes, and answers which browser a session or a connection has, at the time of each use. A session's person is its owner; without one it has a browser only on a console with one user account. A person's browser is the one of their connections that reported last. The browser tools and the proxies of reported servers are made per session, when its query starts or the Codex bridge asks, and each call looks the browser up again. The tab list of a session's context sources records who added each tab; a message carries a tab only when its sender added it and has it open.
 
-User-defined MCP servers from `~/.clagentic/mcp.json` are loaded on top.
+User-defined MCP servers from `mcp.json` in the data folder (the host's servers) are offered on top, each only to the projects it is switched on for, which takes the `projectSettings` permission; a browser's server never takes a host server's name. In os-users mode no host server is offered or started, and a person's own agent settings are where their servers go. See [MCP-IMPLEMENTATION.md](./MCP-IMPLEMENTATION.md#host-servers-who-gets-them).
 
 For Codex sessions, built-in MCPs are exposed through a stdio bridge (`yoke/mcp-bridge-server.js`), which proxies tool list / call back to the daemon over HTTP at `/p/{slug}/api/mcp-bridge`. Each conversation is given its own bridge server, with a credential that stands for its session, so the list and the calls are those of that session.
 
