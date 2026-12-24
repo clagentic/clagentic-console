@@ -243,6 +243,7 @@ var KEPT = [
   { name: "a plan", history: answeredBy({ type: "plan_content", content: "plan" }) },
   { name: "the not-logged-in reply", history: answeredBy({ type: "auth_required", text: "Sign in" }) },
   { name: "an entry of an unknown kind", history: answeredBy({ type: "something_new" }) },
+  { name: "the line about an id that was not taken", history: answeredBy({ type: "system_info", text: "not taken" }) },
   { name: "output older than the part kept in memory", history: answeredBy({ type: "delta", text: "old" }), before: function (h) { h.session.history.splice(0); h.session._historyBaseIndex = 5; } },
   { name: "output not yet written to the file", history: stopped(), before: function (h) { h.sm.recordHistoryEntry(h.session, { type: "delta", text: "unwritten" }, false); } },
   { name: "a history file with a broken line", history: stopped(), before: function (h) {
