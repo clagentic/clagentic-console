@@ -272,6 +272,8 @@ function openTerminal(WebSocket, port, cookie) {
       headers: { Cookie: cookie, Origin: "http://127.0.0.1:" + port },
     });
     ws.on("error", reject);
+    // No effect once the terminal is there: the promise is settled by then.
+    ws.on("close", function (code) { reject(new Error("the console closed the socket (" + code + ") before the terminal opened")); });
     ws.on("message", function (raw) {
       var msg = JSON.parse(String(raw));
       if (msg.type === "term_error") reject(new Error(msg.error));
