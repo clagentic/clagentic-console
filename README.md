@@ -106,7 +106,7 @@ The in-app update and the startup update install the new build beside the curren
 
 - **Your data, your machine.** Sessions are JSONL, settings are JSON, knowledge is Markdown. No cloud relay, no proprietary database.
 
-- **Clagentic: Lite (optional).** If [Clagentic: Lite](https://clagentic.ai/tools) is installed, project settings surface per-project enrollment controls and system settings add a global auto-enroll toggle. Console detects it passively — nothing changes if it isn't present.
+- **Clagentic: Lite (optional).** If [Clagentic: Lite](https://clagentic.ai/tools) is installed, project settings surface per-project enrollment controls and system settings add a global auto-enroll toggle. In OS-level mode it runs as the account of the project's owner, and a shared project is enrolled only when its owner or an administrator asks. Console detects it passively — nothing changes if it isn't present.
 
 ## Getting Started
 

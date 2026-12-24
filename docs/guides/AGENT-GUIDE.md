@@ -663,7 +663,7 @@ Exit codes: `0` when the request was acted on (scheduled, listed, deleted), `1` 
 - `sessionListAvatars`: whether session lists show the avatar of the agent that runs a session (`true`, the default, or `false`), for a person who has not chosen in Appearance.
 - `memAvailableMinMB`: the free-memory floor in MB below which a new query is held (a whole number from 0, where 0 turns the gate off; default 1024).
 - `tokensPerMbHeadroom`: the context tokens counted per MB of cgroup headroom (a whole number from 10 to 500; default 240).
-- `liteAutoEnroll`: whether a project added to the server is enrolled in Clagentic: Lite when Lite is installed (`true` or `false`; default `false`).
+- `liteAutoEnroll`: whether a project added to the server is enrolled in Clagentic: Lite when Lite is installed (`true` or `false`; default `false`). In OS-level mode only a private project that names no other person is, as its owner's account.
 - `triggerTurnOrigin`: the origin the Claude runtime is told for turns from `open-session`, `send-input` and trigger files (`scheduled-trigger`, the default, or `peer`). It changes no permission. See [PERMISSION-SETTINGS.md](./PERMISSION-SETTINGS.md).
 - `promptReminders`: the reminder schedule for unanswered prompts, one object `{ "enabled": true, "scheduleMinutes": [5, 15, 30], "repeatMinutes": 60 }` (the default). Each interval is at least 1 minute and the schedule has at least one entry; a field left out takes its default. `clagentic-console settings set promptReminders '{"enabled":false}'`. The next sweep uses a change; no restart.
 - `outboundRetentionDays`: how many days the outbound ledger keeps what sessions sent (a whole number from 0, which turns the ledger off, to 3650; default 30).
