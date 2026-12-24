@@ -901,7 +901,7 @@ test("a message the agent could not be given goes back with its paste and image,
 });
 
 test("a fork control already drawn follows what the server says when the session gets an owner", async function () {
-  var env = await setup(CAN_CANCEL);
+  var env = await setup(Object.assign({ fork: true }, CAN_CANCEL));
   var registry = await import(dom.moduleUrl("vendor-registry.js"));
   var takeover = await import(dom.moduleUrl("session-takeover.js"));
   var button = new FakeElement("button");
