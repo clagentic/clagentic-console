@@ -271,3 +271,50 @@ test("an administrator still reads a session of nobody", async function () {
   var listed = ctx.sm.mapSessionForClient(session, null);
   assert.equal(listed.title, "seeded");
 });
+
+// --- opening ---
+
+function cli(args) {
+  var parsed = parseSessionArgs("open-session", args);
+  if (parsed.error) return { ok: false, result: "usage", reason: parsed.error };
+  return handleSessionCommand(sessionInput, Object.assign({ cmd: "open_session" }, parsed.request));
+}
+
+// Drops one file and answers the record the console kept of it.
+async function drop(fields) {
+  var dir = fs.mkdtempSync(path.join(SANDBOX, "triggers-"));
+  var file = Object.assign({ version: 1, id: "t" + (++seq), projectSlug: "p", initialPrompt: "go", createdAt: new Date().toISOString() }, fields);
+  fs.writeFileSync(path.join(dir, file.id + ".json"), JSON.stringify(file));
+  var watcher = attachExternalTrigger({ triggersDir: dir, getProject: getProject, sessionInput: sessionInput });
+  watcher.startWatcher();
+  var done = path.join(dir, "processed", file.id + ".json");
+  await until(function () { return fs.existsSync(done) && /"result"/.test(fs.readFileSync(done, "utf8")); }, "the trigger to be handled");
+  watcher.stopWatcher();
+  return JSON.parse(fs.readFileSync(done, "utf8")).result;
+}
+
+var OPENERS = {
+  "the CLI": function (slug, fields) {
+    var args = ["--project", slug, "--prompt", "go"];
+    if (fields.user !== undefined) args.push("--user", fields.user);
+    return cli(args);
+  },
+  "a version 1 trigger": function (slug, fields) { return drop(Object.assign({ version: 1, projectSlug: slug }, fields)); },
+  "a version 2 trigger": function (slug, fields) { return drop(Object.assign({ version: 2, projectSlug: slug }, fields)); },
+};
+
+function sessionsOf(project) {
+  return { count: project.sm.sessions.size, files: fs.readdirSync(project.sm.sessionsDir).length };
+}
+
+Object.keys(OPENERS).forEach(function (name) {
+  test("an open that names nobody is refused and leaves no session: " + name, async function () {
+    var before = sessionsOf(ctx);
+    var began = starts.length;
+    var out = await OPENERS[name]("p", {});
+    assert.equal(out.result, "refused", out.reason);
+    assert.match(out.reason, NOBODY);
+    assert.deepEqual(sessionsOf(ctx), before);
+    assert.equal(starts.length, began);
+  });
+});
