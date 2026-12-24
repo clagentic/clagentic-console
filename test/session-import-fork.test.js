@@ -91,6 +91,19 @@ function id(name) {
   return IDS[name];
 }
 
+// Runs every row and names each one that does not hold.
+async function everyRow(rows, holds) {
+  var failed = [];
+  for (var row of rows) {
+    try {
+      await holds(row);
+    } catch (e) {
+      failed.push(row.name + ": " + e.message.split("\n")[0]);
+    }
+  }
+  assert.deepEqual(failed, []);
+}
+
 function textsOf(session) {
   return session.history.map(function (entry) { return entry.text || ""; }).join("\n");
 }
@@ -152,6 +165,55 @@ test("without Linux accounts, listing, importing, renaming and helper texts are 
   var file = path.join(transcripts.folderOf(consoleHome, project), id("renamed words") + ".jsonl");
   await browsers.until(function () { return fs.readFileSync(file, "utf8").indexOf("A new name") !== -1; }, 8000);
   assert.deepEqual(processes.filter(function (line) { return /account-conversations/.test(line); }), [], "no process of an account");
+});
+
+test("the copy of a fork belongs to the person who forks, who can open it", async function () {
+  var rows = [
+    { name: "another's shared Claude session", vendor: "claude", owner: "alice", forker: "bob", visibility: "shared" },
+    { name: "another's shared Codex session", vendor: "codex", owner: "alice", forker: "bob", visibility: "shared" },
+    { name: "their own private Claude session", vendor: "claude", owner: "alice", forker: "alice", visibility: "private" },
+    { name: "their own private Codex session", vendor: "codex", owner: "bob", forker: "bob", visibility: "private" },
+  ];
+  await everyRow(rows, async function (row) {
+    var made = withTurn(row.owner, row.name, { vendor: row.vendor, sessionVisibility: row.visibility });
+    var before = JSON.stringify(made.session.history);
+    var forked = await fork(row.forker, made);
+    assert.equal(forked.answer.type, "fork_complete", row.name + ": " + forked.answer.text);
+    assert.deepEqual(forked.said.map(function (m) { return m.type; }), ["fork_complete"], row.name);
+    assert.equal(forked.copy.ownerId, server.people[row.forker].id, row.name + ": the owner");
+    assert.equal(forked.copy.sessionVisibility, row.visibility, row.name + ": the visibility");
+    assert.equal(forked.copy.vendor, row.vendor, row.name + ": the agent");
+    assert.match(textsOf(forked.copy), new RegExp(row.name), row.name + ": the history");
+    assert.equal(JSON.stringify(made.session.history), before, row.name + ": the original");
+    await answerTo(forked.client, { type: "switch_session", id: forked.copy.localId }, ["session_switched"]);
+  });
+});
+
+test("a copy takes the settings file and the forker's own approvals, or is not made", async function () {
+  var settings = transcripts.write(path.join(SANDBOX, "settings.json"), "{\"permissions\":{\"deny\":[\"Bash\"]}}");
+  var rows = [
+    { name: "with its file", vendor: "claude", gone: false },
+    { name: "with its file gone", vendor: "claude", gone: true },
+    { name: "Codex with its file gone", vendor: "codex", gone: true },
+  ];
+  await everyRow(rows, async function (row) {
+    var made = withTurn("alice", row.name, { vendor: row.vendor });
+    made.session.settingsFile = row.gone ? path.join(SANDBOX, "no-such-settings.json") : settings;
+    made.session.permissionMode = "bypassPermissions";
+    made.session.allowedTools.Bash = true;
+    // An administrator can open any copy, so each row is about the copy alone.
+    var forked = await fork("admin", made);
+    if (row.gone) {
+      assert.deepEqual(forked.said.map(function (m) { return m.type; }), ["error"], row.name + ": one message");
+      assert.match(forked.answer.text, /^Fork failed: .*settings file/, row.name);
+      assert.equal(forked.added, 0, row.name + ": no session");
+      return;
+    }
+    assert.equal(forked.answer.type, "fork_complete", row.name + ": " + forked.answer.text);
+    assert.equal(forked.copy.settingsFile, settings, row.name);
+    assert.notEqual(forked.copy.permissionMode, "bypassPermissions", row.name);
+    assert.deepEqual(Object.keys(forked.copy.allowedTools), [], row.name);
+  });
 });
 
 test("a fork in a project registered through a link holds the conversation", async function () {

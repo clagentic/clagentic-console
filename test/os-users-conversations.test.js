@@ -517,6 +517,146 @@ test("a rename of a shared session is written in the owner's home, whoever renam
   assert.equal(fs.existsSync(path.join(transcripts.folderOf(consoleHome, project), sessionId + ".jsonl")), false);
 });
 
+// --- Fork ---
+
+async function withTurn(userKey, sessionId, words, more) {
+  var made = mine(sessionId, words);
+  var session = sessionOf(userKey, sessionId, more);
+  session.history.push({ type: "user_message", text: words }, { type: "message_uuid", uuid: made.userUuid, messageType: "user" },
+    { type: "delta", text: "reply to " + words });
+  session.messageUUIDs.push({ uuid: made.userUuid, type: "user", historyIndex: 1 });
+  manager().saveSessionFile(session);
+  return { session: session, uuid: made.replyUuid };
+}
+
+test("a fork of their own session is made and read in their home, and is theirs", async function () {
+  var sessionId = id("fork-own");
+  var made = await withTurn("one", sessionId, "fork these words", { sessionVisibility: "private" });
+  var client = await open("one", made.session);
+  var inConsole = fs.existsSync(path.join(consoleHome, ".claude", "projects")) ? fs.readdirSync(transcripts.folderOf(consoleHome, project)).sort() : [];
+  var answer = await answerTo(client, { type: "fork_session", uuid: made.uuid }, ["fork_complete", "error"]);
+  assert.equal(answer.type, "fork_complete", answer.text);
+  var copy = manager().sessions.get(answer.sessionId);
+  assert.equal(copy.ownerId, server.people.one.id);
+  assert.equal(copy.sessionVisibility, "private");
+  assert.match(textsOf(copy), /fork these words[\s\S]*reply to fork these words/);
+  assert.equal(fs.existsSync(path.join(transcripts.folderOf(ONE.home, project), copy.cliSessionId + ".jsonl")), true);
+  assert.deepEqual(fs.readdirSync(transcripts.folderOf(consoleHome, project)).sort(), inConsole);
+  var query = await say(client, copy, "go on in the copy");
+  assert.equal(query.opts.resumeSessionId, copy.cliSessionId);
+});
+
+test("a fork of a conversation the console holds copies it first, or says once why not", async function () {
+  var rows = [
+    { name: "recorded in the console's home", user: "one", blocked: false },
+    { name: "a copy that cannot be made", user: "one", blocked: true },
+  ];
+  await everyRow(rows, async function (row) {
+    var sessionId = id("fork " + row.name);
+    var made = consoles(sessionId, row.name);
+    var session = sessionOf(row.user, sessionId);
+    session.history.push({ type: "user_message", text: row.name }, { type: "message_uuid", uuid: made.userUuid, messageType: "user" },
+      { type: "delta", text: "reply to " + row.name });
+    session.messageUUIDs.push({ uuid: made.userUuid, type: "user", historyIndex: 1 });
+    manager().saveSessionFile(session);
+    var client = await open(row.user, session);
+    var before = JSON.stringify(session.history);
+    var count = manager().sessions.size;
+    var copy = path.join(transcripts.folderOf(ONE.home, project), sessionId + ".jsonl");
+    // Something already in the way of the unfinished copy that cannot be removed.
+    if (row.blocked) {
+      fs.mkdirSync(path.join(copy + ".part", "kept"), { recursive: true });
+      fs.chmodSync(copy + ".part", 0o500);
+      if (IS_ROOT) fs.chownSync(copy + ".part", 0, 0);
+    }
+    var said = client.inbox.length;
+    var answer;
+    try {
+      answer = await answerTo(client, { type: "fork_session", uuid: made.replyUuid }, ["fork_complete", "error"]);
+      await harness.settle(200);
+    } finally {
+      // Left as it is, an account without root's rights could not clear it away.
+      if (row.blocked) fs.chmodSync(copy + ".part", 0o700);
+    }
+    if (!row.blocked) {
+      assert.equal(answer.type, "fork_complete", answer.text);
+      assert.equal(fs.existsSync(copy), true, "copied into their home");
+      return;
+    }
+    assert.equal(answer.type, "error");
+    assert.match(answer.text, /^Fork failed: .*could not be copied/);
+    assert.deepEqual(client.inbox.slice(said).filter(function (m) { return m.type === "error" || m.type === "fork_complete"; }).length, 1, "one message");
+    assert.equal(manager().sessions.size, count, "no session");
+    assert.equal(JSON.stringify(session.history), before, "the original");
+  });
+});
+
+test("a fork whose new id the console's own home holds is refused, and nothing is copied", async function () {
+  var cliId = id("named-for-fork");
+  consoles(cliId, "words only the console may hand on");
+  var made = await withTurn("one", id("fork-naming"), "ordinary words");
+  var client = await open("one", made.session);
+  var count = manager().sessions.size;
+  var said = client.inbox.length;
+  // The person's process names that id as the copy it made.
+  oddAnswer = "var q = JSON.parse(require('fs').readFileSync(0, 'utf8'));" +
+    "process.stdout.write(JSON.stringify({ result: q.op === 'fork' ? { sessionId: '" + cliId + "' } : null }))";
+  var answer;
+  try {
+    answer = await answerTo(client, { type: "fork_session", uuid: made.uuid }, ["fork_complete", "error"]);
+    await harness.settle(200);
+  } finally {
+    oddAnswer = null;
+  }
+  if (answer.type === "fork_complete") await say(client, manager().sessions.get(answer.sessionId), "go on");
+  assert.equal(fs.existsSync(path.join(transcripts.folderOf(ONE.home, project), cliId + ".jsonl")), false, "nothing is copied into their home");
+  assert.equal(answer.type, "error", "refused");
+  assert.match(answer.text, /^Fork failed: /);
+  assert.equal(client.inbox.slice(said).filter(function (m) { return m.type === "error" || m.type === "fork_complete"; }).length, 1, "one message");
+  assert.equal(manager().sessions.size, count, "no session");
+});
+
+test("a fork of an imported conversation is private, as the import is", async function () {
+  var cliId = id("import-then-fork");
+  var theirs = mine(cliId, "imported and forked");
+  var made = await importAs("one", cliId);
+  assert.equal(made.answer.type, "session_switched", made.answer.text);
+  var forked = await answerTo(made.client, { type: "fork_session", uuid: theirs.replyUuid }, ["fork_complete", "error"]);
+  assert.equal(forked.type, "fork_complete", forked.text);
+  var copy = manager().sessions.get(forked.sessionId);
+  assert.equal(copy.ownerId, server.people.one.id);
+  assert.equal(copy.sessionVisibility, "private");
+});
+
+test("another person's session is not offered for a fork, and is refused", async function () {
+  var rows = [
+    { name: "Claude", make: function () { return withTurn("one", id("fork-other"), "not to be copied"); } },
+    { name: "Codex", make: async function () {
+      var session = sessionOf("one", "thread-of-one", { vendor: "codex" });
+      session.history.push({ type: "user_message", text: "codex words" }, { type: "message_uuid", uuid: "cx-1", messageType: "user", turnId: "turn-1" });
+      session.messageUUIDs.push({ uuid: "cx-1", type: "user", historyIndex: 1, turnId: "turn-1" });
+      manager().saveSessionFile(session);
+      return { session: session, uuid: "cx-1" };
+    } },
+  ];
+  for (var row of rows) {
+    var made = await row.make();
+    var client = await connect("two");
+    var switched = await answerTo(client, { type: "switch_session", id: made.session.localId }, ["session_switched"]);
+    assert.match(String(switched.forkRefusal), /only by the person it belongs to/, row.name + ": the page is told");
+    var owner = await connect("one");
+    var ownSwitch = await answerTo(owner, { type: "switch_session", id: made.session.localId }, ["session_switched"]);
+    assert.equal(ownSwitch.forkRefusal, undefined, row.name + ": the owner");
+    var count = manager().sessions.size;
+    var forks = codexForks;
+    var answer = await answerTo(client, { type: "fork_session", uuid: made.uuid }, ["fork_complete", "error"]);
+    assert.equal(answer.type, "error", row.name);
+    assert.match(answer.text, /only by the person it belongs to/, row.name);
+    assert.equal(manager().sessions.size, count, row.name + ": no session");
+    assert.equal(codexForks, forks, row.name + ": no thread forked");
+  }
+});
+
 // --- Where the copy into a person's account goes ---
 
 test("a recorded conversation is copied to the folder the agent reads it from", async function () {

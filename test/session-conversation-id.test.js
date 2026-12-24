@@ -591,7 +591,10 @@ test("a fork or a rewind that lands on another session's id fails and changes no
 
 test("a fork and a rewind that land on a new id work", async function () {
   var bob = await askingBob("fork-bob");
-  writeFile(consoleConversation("fork-made"), JSON.stringify({ type: "user", message: { role: "user", content: "copied" } }) + "\n");
+  // Where the person's own fork writes it.
+  writeFile(path.join(TWO.home, ".claude", "projects", project.replace(/[^a-zA-Z0-9]/g, "-"), "fork-made.jsonl"),
+    JSON.stringify({ type: "user", message: { role: "user", content: "copied" } }) + "\n");
+  if (IS_ROOT) childProcess.execFileSync("chown", ["-R", TWO.uid + ":" + TWO.gid, path.join(TWO.home, ".claude")]);
   claudeForkIds.push("fork-made");
   var forked = await answerTo(bob.client, function () { bob.client.send({ type: "fork_session", uuid: "fork-bob-uuid" }); }, ["error", "fork_complete"]);
   assert.equal(forked.type, "fork_complete", forked.text);

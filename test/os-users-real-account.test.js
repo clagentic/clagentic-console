@@ -296,9 +296,9 @@ test("the skill, workflow and agent lists hold only what the account may read", 
   });
 });
 
-// The list and an import of the account's own conversation, beside one of the
-// console's account that must not show.
-test("a person's conversations are listed and imported by their own account", { skip: SKIP }, async function () {
+// The list, an import and a fork of the account's own conversation, beside one
+// of the console's account that must not show.
+test("a person's conversations are listed, imported and forked by their own account", { skip: SKIP }, async function () {
   var transcripts = require("./helpers/claude-transcript");
   var info = account();
   var config = require("../lib/config");
@@ -308,7 +308,7 @@ test("a person's conversations are listed and imported by their own account", { 
     fs.chmodSync(cwd, 0o755);
     var own = require("crypto").randomUUID();
     var other = require("crypto").randomUUID();
-    transcripts.conversation(home, own, { cwd: cwd, words: "the account's words", uid: info.uid });
+    var made = transcripts.conversation(home, own, { cwd: cwd, words: "the account's words", uid: info.uid });
     config.REAL_HOME = fs.mkdtempSync(path.join(SANDBOX, "console-user-"));
     transcripts.conversation(config.REAL_HOME, other, { cwd: cwd, words: "the console's words" });
     require("../lib/users").findUserById = function () { return USER; };
@@ -328,6 +328,13 @@ test("a person's conversations are listed and imported by their own account", { 
       assert.equal((await bridge.findVendorSessionInfo(own, { linuxUser: ACCOUNT })).sessionId, own);
       assert.match(JSON.stringify(await bridge.readConversation(own, { linuxUser: ACCOUNT })), /the account's words/);
       assert.equal(await bridge.readConversation(other, { linuxUser: ACCOUNT }), null);
+
+      var session = { localId: 1, vendor: "claude", history: [], cliSessionId: own, ownerId: USER.id };
+      var copy = await bridge.forkSession(session, made.replyUuid, null, {});
+      var file = path.join(transcripts.folderOf(home, cwd), copy.sessionId + ".jsonl");
+      assert.equal(fs.statSync(file).uid, info.uid, "the copy is the account's");
+      assert.equal(fs.existsSync(path.join(transcripts.folderOf(config.REAL_HOME, cwd), copy.sessionId + ".jsonl")), false);
+      assert.match(JSON.stringify(await bridge.readConversation(copy.sessionId, { session: session })), /the account's words/);
     } finally {
       config.REAL_HOME = realHome;
     }
