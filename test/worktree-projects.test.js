@@ -92,6 +92,16 @@ var ROWS = [
     skipped: ["elsewhere/wt"],
   },
   {
+    name: "without os-users mode a worktree outside the project is a project marked as not accessible",
+    osUsers: false,
+    build: function (dir) {
+      var repo = repository(path.join(dir, "repo"));
+      addWorktree(repo, "beside", path.join(dir, "beside"));
+      return { parent: repo };
+    },
+    projects: { "beside": false },
+  },
+  {
     name: "a submodule's own worktree is a project, and its git folder is not one",
     osUsers: true,
     build: function (dir) {
