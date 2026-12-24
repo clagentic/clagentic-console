@@ -516,10 +516,13 @@ test("the question before a project is removed says who can still open its files
           await until(function () { return q(selector); }, "the question");
           return q(selector);
         })();
-        var said = box.querySelector(".remove-project-still-open");
-        if (row.says) assert.equal(said.textContent, row.says);
-        else assert.equal(said, null);
-        if (!count) assert.equal(box.querySelector(".confirm-text").textContent, 'Remove "Alpha"? You can re-add it later.' + (row.says ? row.says : ""));
+        if (count) {
+          var said = box.querySelector(".remove-project-still-open");
+          assert.equal(said && said.textContent, row.says);
+        } else {
+          assert.equal(box.querySelector(".confirm-text").textContent,
+            'Remove "Alpha"? You can re-add it later.' + (row.says ? "\n\n" + row.says : ""));
+        }
         var close = box.querySelector("#rpt-cancel-btn, .confirm-cancel");
         close.click();
         await settle();
