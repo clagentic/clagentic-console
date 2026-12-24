@@ -11,6 +11,7 @@ var assert = require("node:assert/strict");
 var fs = require("fs");
 var path = require("path");
 var harness = require("./access-harness");
+var backgroundTasks = require("../lib/session-background-tasks");
 var {
   standIns, codexTurn, claudeTurn, contextOf, browser, bridgeNames, bridge,
 } = require("./helpers/session-browser");
@@ -239,6 +240,42 @@ test("a loop's session without an owner is asked about like any other", async fu
   assert.equal(session.ownerId, null);
 });
 
+// What the page sends to be asked about is never carried out, whoever owns the
+// session by the time it arrives.
+test("a message sent to be asked about is not carried out once another person owns the session", async function () {
+  var session = seed("two", "ada", { vendor: "claude" });
+  var abe = await open("two", "abe", session);
+  var answer = await ask(abe, { type: "message", text: "may I", askFirst: true }, "session_has_owner");
+  await idle();
+  assert.equal(answer.mine, false);
+  assert.equal(recorded(session).length, 1);
+  assert.equal(session.isProcessing, false);
+  assert.equal(session.queryInstance, null);
+});
+
+test("a turn the agent started itself counts as running", async function () {
+  var session = seed("turn", null, { vendor: "claude" });
+  session.streamTurnOpen = true;
+  var ada = await open("turn", "ada", session);
+  assert.equal((await ask(ada, takeOver(session), "session_unowned")).processing, true);
+  assert.equal(session.ownerId, null);
+});
+
+test("background work that taking over would end is named first, and ends with it", async function () {
+  var session = seed("turn", null, { vendor: "claude" });
+  await claudeTurn(H, "turn", session); // a query that waits between turns
+  var ada = await open("turn", "ada", session);
+  assert.equal((await ask(ada, { type: "message", text: "hi", askFirst: true }, "session_unowned")).background, false);
+  backgroundTasks.add(session, "bg-1", "local_bash", "a build");
+  var again = await ask(ada, takeOver(session), "session_unowned");
+  assert.equal(again.background, true);
+  assert.equal(session.ownerId, null);
+  var yes = Object.assign(takeOver(session), { background: true });
+  assert.equal((await ask(ada, yes, "session_has_owner")).mine, true);
+  assert.equal(session.queryInstance, null);
+  assert.equal(backgroundTasks.count(session), 0);
+});
+
 // The blank sessions the console makes itself raise no question.
 async function writesWithoutBeingAsked(c, slug) {
   var sm = contextOf(H, slug).sm;
@@ -277,7 +314,7 @@ test("the first message into a new project is sent without a question", async fu
   });
 });
 
-test("others open and write into a session that has an owner as they did", async function () {
+test("others open and write into a session that has an owner with no question", async function () {
   var session = seed("owned", "uma", { vendor: "claude" });
   var ada = await open("owned", "ada", session);
   ada.send({ type: "message", text: "joining" });
@@ -297,7 +334,7 @@ function setPeople(multiUser, keys) {
   fs.writeFileSync(file, JSON.stringify(data));
 }
 
-test("a session of nobody is opened and written into as before with one user", async function () {
+test("with one user, opening or writing into a session of nobody takes no question", async function () {
   setPeople(true, ["ada"]);
   var viewed = seed("one", null, { vendor: "claude" });
   var c = await open("one", "ada", viewed);
@@ -311,7 +348,7 @@ test("a session of nobody is opened and written into as before with one user", a
   assert.equal(written.ownerId, H.people.ada.id);
 });
 
-test("a session of nobody is opened and written into as before without users", async function () {
+test("without users, a session of nobody is written into and stays nobody's", async function () {
   setPeople(false, []);
   var session = seed("one", null, { vendor: "claude" });
   var project = contextOf(H, "one");

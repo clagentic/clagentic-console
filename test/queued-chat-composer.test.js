@@ -71,7 +71,7 @@ async function setup(caps) {
   });
   var input = await import(dom.moduleUrl("input.js"));
   var us = await import(dom.moduleUrl("user-shell.js"));
-  var env = { sid: sid, sent: [], shown: [], notes: [], store: storeMod.store, us: us, input: input };
+  var env = { sid: sid, sent: [], shown: [], notes: [], errors: [], store: storeMod.store, us: us, input: input };
   env.ctx = {
     ws: { readyState: 1, send: function (b) { env.sent.push(JSON.parse(b)); } },
     connected: true,
@@ -79,7 +79,7 @@ async function setup(caps) {
     sendBtn: new FakeElement("button"),
     slashMenu: new FakeElement("div"),
     imagePreviewBar: new FakeElement("div"),
-    addSystemMessage: function (text) { env.notes.push(text); },
+    addSystemMessage: function (text, isError) { env.notes.push(text); if (isError) env.errors.push(text); },
     addUserMessage: function (text) { env.shown.push(text); },
     messageUuidMap: function () { return []; },
   };
@@ -803,13 +803,34 @@ test("after a yes the held message is sent as it was, once, and the composer is 
   click(".confirm-ok");
   assert.deepEqual(frames(env, "take_over_session")[0].scheduled, ["in-1"]);
   assert.equal(env.ctx.inputEl.value, "carry on", "kept until the session is theirs");
+  assert.equal(chat(env)[0].askFirst, true, "sent to be asked about");
   env.answer("session_has_owner", { mine: true });
   assert.equal(chat(env).length, 2);
-  assert.deepEqual(chat(env)[1], chat(env)[0]);
+  assert.deepEqual(chat(env)[1], { type: "message", text: "carry on" }, "sent to be carried out");
   assert.deepEqual(env.shown, ["carry on"]);
   assert.equal(env.ctx.inputEl.value, "");
   type(env, "and more");
   assert.equal(env.shown.length, 2, "the next one goes as any other");
+});
+
+test("the question says that background work ends, when there is any", async function () {
+  var env = await nobodysSession(false);
+  assert.doesNotMatch(inPage(".confirm-text").textContent, /Background work/);
+  env.answer("session_unowned", { processing: false, background: true, account: false, scheduled: [] });
+  assert.match(inPage(".confirm-text").textContent, /Background work that is still running in this session ends when you take it over\./);
+  click(".confirm-ok");
+  assert.equal(frames(env, "take_over_session")[0].background, true);
+});
+
+test("a message held back unasked goes back to the composer beside what was typed since", async function () {
+  var env = await setup(CAN_CANCEL);
+  var takeover = await import(dom.moduleUrl("session-takeover.js"));
+  takeover.handleTakeoverSessionShown({ needsOwner: false });
+  env.store.set({ processing: false });
+  type(env, "first words");
+  env.ctx.inputEl.value = "a later draft";
+  takeover.handleSessionUnowned({ localId: env.sid, processing: false, scheduled: [] });
+  assert.equal(env.ctx.inputEl.value, "first words\n\na later draft");
 });
 
 test("while a turn runs the page offers the stop, and asks once the turn has ended", async function () {
@@ -819,6 +840,8 @@ test("while a turn runs the page offers the stop, and asks once the turn has end
   assert.equal(frames(env, "stop").length, 1);
   assert.equal(frames(env, "take_over_session").length, 0);
   assert.equal(inPage(".confirm-text"), null);
+  assert.match(env.notes.join("\n"), /Stopping the turn/);
+  assert.deepEqual(env.errors, [], "information, not an error");
   env.store.set({ processing: false });
   assert.match(inPage(".confirm-text").textContent, /If you take it over/);
   assert.equal(env.ctx.inputEl.value, "carry on");
