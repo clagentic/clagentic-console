@@ -14,6 +14,14 @@ authoritative reference for agents writing trigger files.
 The legacy path `~/.clagentic/external-triggers/` is kept as a symlink to the
 above. Use the canonical path.
 
+A real folder at the legacy path has its files brought over, and is replaced by
+the symlink once all of them are under the canonical path. In os-users mode
+(`osUsers`) a file is brought over only when it and its folder belong to the
+console's account or root and neither can be written by group or others, and it
+is not a symbolic link. Any other file is not carried out: it stays where it is,
+the folder stays a folder, and the console log names the file. Read it, and copy
+it into the canonical directory if you want it carried out.
+
 ## How it works
 
 1. Write a valid JSON file to the drop directory (name it anything, must end
@@ -37,9 +45,12 @@ above. Use the canonical path.
   "initialPrompt": "Pick up where we left off on task lr-1234.",
   "contextNote": "Resuming work",
   "cwd": "/workspace/my-project",
-  "createdAt": "2026-06-13T15:00:00Z"
+  "createdAt": "2026-06-13T15:00:00Z",
+  "user": "my-username"
 }
 ```
+
+`user` is required in os-users mode; see [Whose session](#whose-session).
 
 ### Inject into a live session (v2 with `sessionId`)
 
@@ -65,6 +76,7 @@ above. Use the canonical path.
 | `sessionId` | v2 only, optional | The `cliSessionId` of the target session. Find it in the session's JSONL file under `~/.clagentic/console/sessions/`. When present, injects into that session instead of spawning. |
 | `contextNote` | optional | Human-readable label shown in the session title for spawned sessions. Ignored on inject. |
 | `cwd` | optional | Working directory for spawned sessions. Ignored on inject. |
+| `user` | spawn only; required in os-users mode | The console username the new session belongs to. Not allowed together with `sessionId`. See [Whose session](#whose-session). |
 | `from` | optional | Name of the sender, shown in the chat and published in the per-message sender record. Self-reported. |
 | `fromSession` | optional | The sending session's id at its own vendor. Stored with the sender and published in the per-message sender record (see architecture.md, "Integrating other tools"). |
 | `createdAt` | optional | ISO timestamp. The file's age for expiry; without it the file's modification time is used. |
@@ -74,6 +86,26 @@ CLI or a trigger" (Accept edits unless an admin changed it). A trigger file
 cannot name a mode; a field `permissionMode` in it is ignored. The CLI's
 `open-session --permission-mode` can, see
 [PERMISSION-SETTINGS.md](./PERMISSION-SETTINGS.md).
+
+## Whose session
+
+A spawned session belongs to the user that `user` names, from its first turn. In
+os-users mode its agent runs as that user's Linux account, and a file that names
+no user opens nothing. A console without os-users mode takes a file with or
+without `user`. No project owner or administrator is assumed for a file that
+names nobody.
+
+The file is archived with a `refused` result, and no session is made, when:
+
+- it names nobody in os-users mode;
+- `user` is not a non-empty string, or names no console user (a console with one
+  user has nobody to name);
+- the user has no access to the project, or, in os-users mode, no Linux account;
+- it gives both `sessionId` and `user`: a session keeps its own owner.
+
+In os-users mode nothing starts for an existing session that belongs to no user,
+so an inject into one is `refused`. At start the console log names the pending
+files that name no user.
 
 ## Critical: `projectSlug` is NOT a path encoding
 

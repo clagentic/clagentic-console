@@ -100,7 +100,7 @@ Opens a new session in a project and starts its first turn with the prompt. The 
 
 ```
 clagentic-console open-session (--project <slug> | --to <address>) (--prompt <text|-> | --prompt-file <path>)
-    [--vendor <id>] [--agent <name>] [--name <session-name>] [--visibility shared|private]
+    [--vendor <id>] [--agent <name>] [--user <username>] [--name <session-name>] [--visibility shared|private]
     [--permission-mode <mode>] [--settings <path>] [--initiator <kind>] [--context-note <text>] [--from <name>] [--from-session <id>]
 ```
 
@@ -112,6 +112,7 @@ clagentic-console open-session (--project <slug> | --to <address>) (--prompt <te
 | `--prompt-file <path>` | one text flag | Reads the first prompt from a file (a single trailing newline is removed). Give exactly one of `--prompt` and `--prompt-file`. |
 | `--vendor <id>` | no | A registered vendor, for example `claude` or `codex`. Absent: the project's default vendor. An unknown vendor is `refused`. |
 | `--agent <name>` | no | A named agent from the picker's catalog (`.claude/agents/` in the project or `~/.claude/agents/`). Absent: a plain session. An unknown agent is `refused`. |
+| `--user <username>` | in os-users mode | The console user the session belongs to, from its first turn; in os-users mode its agent runs as that user's Linux account. Without it the session belongs to the owner of the calling console session when the console identifies one, else to nobody, and in os-users mode the open is then `refused`. An unknown user (a console with one user has nobody to name), a user without access to the project or, in os-users mode, without a Linux account, and somebody other than the calling session's owner are `refused`, and no session is created. `send-input` has no `--user`: a session keeps its own owner. |
 | `--name <session-name>` | no | The session name; see [Session names](#session-names-name). |
 | `--visibility shared\|private` | no | Absent: `shared`. Any other value is `refused`. |
 | `--permission-mode <mode>` | no | The mode the session starts in: `default`, `plan`, `acceptEdits`, `dontAsk` or `auto`. Absent: the server setting "Mode for sessions opened by the CLI or a trigger", which is `acceptEdits` unless an admin changed it. A mode the server or the session's agent does not allow (`bypassPermissions`, an unknown name, `auto` on an agent without it) is `refused` and no session is created. See [Session mode](#session-mode). |
