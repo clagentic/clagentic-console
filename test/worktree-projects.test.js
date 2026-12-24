@@ -67,6 +67,56 @@ var ROWS = [
     projects: { "repo/trees/wt": true },
   },
   {
+    name: "a worktree the repository places outside the project is not a project and gets no grant",
+    osUsers: true,
+    build: function (dir) {
+      var repo = repository(path.join(dir, "repo"));
+      addWorktree(repo, "kept");
+      addWorktree(repo, "moved");
+      pointAt(repo, "moved", path.join(dir, "elsewhere", "moved"));
+      return { parent: repo };
+    },
+    projects: { "repo/kept": true },
+    skipped: ["elsewhere/moved"],
+  },
+  {
+    name: "a worktree placed outside after its registration is removed, and said once",
+    osUsers: true,
+    build: function (dir) {
+      var repo = repository(path.join(dir, "repo"));
+      addWorktree(repo, "wt");
+      return { parent: repo, then: function () { pointAt(repo, "wt", path.join(dir, "elsewhere", "wt")); } };
+    },
+    projects: {},
+    skipped: ["elsewhere/wt"],
+  },
+  {
+    name: "a submodule's own worktree is a project, and its git folder is not one",
+    osUsers: true,
+    build: function (dir) {
+      repository(path.join(dir, "library"));
+      var above = repository(path.join(dir, "above"));
+      git(above, ["submodule", "add", "-q", path.join(dir, "library"), "module"]);
+      addWorktree(path.join(above, "module"), "wt");
+      return { parent: path.join(above, "module") };
+    },
+    projects: { "above/module/wt": true },
+    skipped: ["above/.git/modules/module"],
+  },
+  {
+    name: "a project in a subdirectory has the worktrees inside it, not the repository's root",
+    osUsers: true,
+    build: function (dir) {
+      var repo = repository(path.join(dir, "repo"));
+      var sub = path.join(repo, "sub");
+      fs.mkdirSync(sub);
+      addWorktree(repo, "wt", path.join(sub, "wt"));
+      return { parent: sub };
+    },
+    projects: { "repo/sub/wt": true },
+    skipped: ["repo"],
+  },
+  {
     name: "a project reached through a link has its worktrees inside it, and is not its own worktree",
     osUsers: false,
     build: function (dir) {
@@ -78,8 +128,8 @@ var ROWS = [
     projects: { "real/repo/wt": true },
   },
   {
-    name: "a worktree whose path leads out of the project through a link is marked as not accessible",
-    osUsers: false,
+    name: "a worktree whose path leads out of the project through a link is outside",
+    osUsers: true,
     build: function (dir) {
       var repo = repository(path.join(dir, "repo"));
       addWorktree(repo, "wt");
@@ -88,7 +138,21 @@ var ROWS = [
       pointAt(repo, "wt", path.join(repo, "out", "wt"));
       return { parent: repo };
     },
-    projects: { "repo/out/wt": false },
+    projects: {},
+    skipped: ["repo/out/wt"],
+  },
+  {
+    name: "a worktree path written with '..' is outside",
+    osUsers: true,
+    build: function (dir) {
+      var repo = repository(path.join(dir, "repo"));
+      addWorktree(repo, "wt");
+      fs.mkdirSync(path.join(dir, "elsewhere", "wt"), { recursive: true });
+      fs.writeFileSync(path.join(repo, ".git", "worktrees", "wt", "gitdir"), repo + "/../elsewhere/wt/.git\n");
+      return { parent: repo };
+    },
+    projects: {},
+    skipped: ["repo/../elsewhere/wt"],
   },
 ];
 
