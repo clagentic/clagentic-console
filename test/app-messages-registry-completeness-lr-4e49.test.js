@@ -146,6 +146,8 @@ var ORIGINAL_CASE_LABELS = [
   "context_live",
   // The question before a loop's files are taken on, and the answer to a loop form.
   "loop_text_confirm", "loop_form_result",
+  // The question before a session without an owner is taken over, and its answers.
+  "session_unowned", "session_has_owner", "session_takeover_refused",
 ];
 
 var REGISTRY_FILES = [
