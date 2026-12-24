@@ -27,8 +27,9 @@ function openSession(server, slug, ownerKey, visibility) {
   return session;
 }
 
-function report(server, slug, session, event) {
-  sessions.contextOf(server, slug).sdk.processSDKMessage(session, event);
+// `project` is for a report that comes after the project has left the server.
+function report(server, slug, session, event, project) {
+  (project || sessions.contextOf(server, slug)).sdk.processSDKMessage(session, event);
 }
 
 function teamCreate(server, slug, session, teamId, toolId) {

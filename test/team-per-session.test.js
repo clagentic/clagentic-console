@@ -10,7 +10,7 @@ var path = require("path");
 var harness = require("./access-harness");
 var team = require("./helpers/team-reports");
 
-var SLUGS = ["private-team", "shared-team", "two-teams", "newest", "turned-private", "deleted", "odd", "tool-id", "errors"];
+var SLUGS = ["private-team", "shared-team", "two-teams", "newest", "turned-private", "deleted", "removed", "odd", "tool-id", "errors"];
 
 var H = null;
 var made = [];
@@ -164,6 +164,36 @@ test("the team of a deleted session ends at the next liveness check", async func
   assert.equal(timers.count(), 0, "no timer is left");
   assert.equal(team.fileWatchers(), watchers, "no watcher is left");
   assert.equal(team.typesOf(bob).pop(), "team_gone");
+});
+
+test("removing a project releases its teams' watchers and timers", async function (ctx) {
+  var t = makeTeam("removed", "alice", "shared", "team-removed");
+  var project = team.contextOf(H, t.slug);
+  var timers = team.livenessTimers();
+  ctx.after(timers.restore);
+  var realWatch = fs.watch;
+  var open = new Set();
+  ctx.mock.method(fs, "watch", function (file) {
+    var watcher = realWatch.apply(fs, arguments);
+    if (String(file).indexOf("team-removed") !== -1 || String(file).endsWith(".jsonl")) {
+      var close = watcher.close;
+      open.add(watcher);
+      watcher.close = function () { open.delete(watcher); return close.apply(watcher, arguments); };
+    }
+    return watcher;
+  });
+  team.teamCreate(H, t.slug, t.session, "team-removed");
+  // Whatever the removal leaves is ended here, so it cannot keep the process up.
+  ctx.after(function () { team.report(H, t.slug, t.session, { yokeType: "tool_executing", toolId: "done", toolName: "TeamDelete", input: {} }, project); });
+  await harness.settle(200);
+  assert.equal(timers.count(), 1);
+  assert.equal(open.size, 3, "its config, task folder and transcript are watched");
+
+  H.relay.removeProject(t.slug);
+  await harness.settle(200);
+
+  assert.equal(timers.count(), 0, "no timer is left");
+  assert.equal(open.size, 0, "no watcher is left");
 });
 
 var ODD_MEMBERS = [
