@@ -392,6 +392,22 @@ var ROWS = [
     assert.equal(text("ps-lite-error"), "");
     assert.ok(doc.body.textContent.indexOf("Lite unenroll failed for Beta: busy") !== -1);
   } },
+  { name: "what the server says before an enrollment is asked first, and no sends nothing", run: function () {
+    on("alpha", "beta", "lite");
+    route({ type: "lite_enroll_result", slug: "beta", ok: false, confirm: "Other people can change this folder." });
+    assert.equal(q("#confirm-modal .confirm-text").textContent, "Other people can change this folder. Enroll Beta?");
+    q("#confirm-modal .confirm-cancel").click();
+    assert.deepEqual(of("lite_enroll_project"), []);
+    assert.equal(text("ps-lite-error"), "");
+  } },
+  { name: "after a yes the enrollment is sent again, confirmed, for the project that asked", run: function () {
+    on("alpha", "beta", "lite");
+    route({ type: "lite_enroll_result", slug: "beta", ok: false, confirm: "Other people can change this folder." });
+    open("gamma", "lite");
+    q("#confirm-modal .confirm-delete").click();
+    assert.equal(last("lite_enroll_project").confirmed, true);
+    assert.equal(last("lite_enroll_project").targetSlug, "beta");
+  } },
   { name: "Model of a project the page is not on offers no control", run: function () {
     on("alpha", "beta", "defaults");
     var section = q('.ps-section[data-section="defaults"]');
