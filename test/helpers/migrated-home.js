@@ -14,6 +14,17 @@ var { writeMarker } = require("../../lib/console-home-migrate");
 
 var CHECKOUT = path.resolve(__dirname, "..", "..");
 
+// The home the account has, whatever HOME says: in a test process HOME is a
+// temporary one. Null for a user id without an account entry.
+function accountHome() {
+  try {
+    return os.userInfo().homedir;
+  } catch (e) {
+    if (e.code !== "ERR_SYSTEM_ERROR") throw e;
+    return null;
+  }
+}
+
 function makeMigratedHome(prefix) {
   var home = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   var consoleDir = path.join(home, "console");
@@ -33,11 +44,14 @@ function makeMigratedHome(prefix) {
     consoleDir: consoleDir,
     configFile: configFile,
     env: env,
-    // The test's own home and this checkout may themselves lie under the real home.
+    // The test's own home, the temp root and this checkout may themselves lie
+    // under the real home.
     assertNoRealHomePath: function (log) {
-      var rest = log.split(home).join("").split(CHECKOUT).join("");
-      assert.ok(rest.indexOf(os.homedir() + path.sep) === -1,
-        "the daemon's log names a path in the real home directory:\n" + log);
+      var rest = log.split(home).join("").split(os.tmpdir()).join("").split(CHECKOUT).join("");
+      [accountHome(), os.homedir()].filter(Boolean).forEach(function (real) {
+        assert.ok(rest.indexOf(real + path.sep) === -1,
+          "the daemon's log names a path in the real home directory:\n" + log);
+      });
     },
   };
 }
