@@ -213,7 +213,17 @@ ROWS.forEach(function (row, index) {
     assert.deepEqual(skipped, row.skipped || []);
 
     if (row.osUsers) {
-      live.forEach(function (project) { assert.equal(osUsers.grantProjectAccess(project.cwd, "someone").ok, true); });
+      // The folders read as a person's, who keeps the identity of this process,
+      // so no row needs an account on the host.
+      var person = { uid: 61001, gid: 61001, user: "someone", groups: [] };
+      var fstat = fs.fstatSync;
+      t.mock.method(fs, "fstatSync", function () { return Object.assign(fstat.apply(fs, arguments), { uid: person.uid }); });
+      t.mock.method(osUsers, "resolveOsUserInfo", function () { return person; });
+      t.mock.method(osUsers, "resolveOsUserInfoByUid", function () { return person; });
+      t.mock.method(osUsers, "asUser", function (info, command, args, options) {
+        return { command: command, args: args, options: Object.assign({}, options, { env: process.env }) };
+      });
+      live.forEach(function (project) { assert.equal(require("../lib/project-shares").grantSessionAccess(project.cwd, "someone", function () { return []; }).ok, true); });
       var granted = Array.from(new Set(fs.readFileSync(CALLS, "utf8").split("\n").filter(Boolean)));
       assert.deepEqual(granted.map(function (folder) { return path.relative(dir, folder); }).sort(), Object.keys(row.projects).sort());
     }

@@ -103,6 +103,16 @@ jobs:
           sudo env "PATH=$PATH" "HOME=$(sudo mktemp -d)" CLAGENTIC_CONSOLE_TEST_ACCOUNT=console-test-account \
             "$(command -v node)" --require ./test/helpers/per-process-tmpdir.js --test test/os-users-real-account.test.js test/os-users-lite.test.js
 
+      # Access to a project's folder, with the real setfacl and getfacl and
+      # accounts of their own. The variable makes these rows required.
+      - name: Run the rows for access to a project's folder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y acl
+          for name in console-share-p console-share-q console-share-r; do sudo useradd --create-home "$name"; done
+          sudo env "PATH=$PATH" "HOME=$(sudo mktemp -d)" CLAGENTIC_CONSOLE_TEST_ACCOUNTS=console-share-p,console-share-q,console-share-r \
+            "$(command -v node)" --require ./test/helpers/per-process-tmpdir.js --test test/project-shares.test.js test/os-users-project-shares-daemon.test.js
+
   test-gate:
     # Fail-closed aggregation: `needs: test` + `if: always()` means this job
     # still runs (and fails) when `test` fails or is cancelled, turning that

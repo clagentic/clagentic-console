@@ -270,6 +270,10 @@ test("only the worktrees inside a shared project are projects and get a grant", 
   var bin = fs.mkdtempSync(path.join(SANDBOX, "setfacl-"));
   var calls = path.join(bin, "calls");
   fs.writeFileSync(path.join(bin, "setfacl"), "#!/bin/sh\npwd -P >> '" + calls + "'\n", { mode: 0o755 });
+  // The worktree's owner runs it.
+  fs.chmodSync(bin, 0o755);
+  fs.writeFileSync(calls, "");
+  fs.chmodSync(calls, 0o666);
   var savedPath = process.env.PATH;
   process.env.PATH = bin + path.delimiter + savedPath;
   var projects = [];
@@ -279,7 +283,7 @@ test("only the worktrees inside a shared project are projects and get a grant", 
   };
   try {
     daemonProjects.scanAndRegisterWorktrees(relay, repo, "shared", null, null, { osUsers: true });
-    projects.forEach(function (cwd) { assert.equal(require("../lib/os-users").grantProjectAccess(cwd, ACCOUNT).ok, true); });
+    projects.forEach(function (cwd) { assert.equal(require("../lib/project-shares").grantSessionAccess(cwd, ACCOUNT, function () { return []; }).ok, true); });
     assert.deepEqual(projects, [inside]);
     assert.deepEqual(Array.from(new Set(fs.readFileSync(calls, "utf8").trim().split("\n"))), [inside]);
   } finally {

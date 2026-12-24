@@ -1,0 +1,168 @@
+"use strict";
+// What a real daemon in os-users mode runs for each act on a project: which
+// accounts setfacl sets entries for, as which account, and whose are taken
+// away. The accounts are made up and answered by stand-ins for getent and id;
+// a stand-in for setfacl writes down its options, folder and uid. Needs root,
+// to run programs under those uids; nothing on the host changes.
+
+var test = require("node:test");
+var assert = require("node:assert/strict");
+var childProcess = require("child_process");
+var fs = require("fs");
+var os = require("os");
+var path = require("path");
+
+var SKIP = process.getuid && process.getuid() === 0 ? false : "needs root, to run programs as other accounts";
+
+var SANDBOX = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "shares-daemon-")));
+fs.chmodSync(SANDBOX, 0o755);
+
+var consoles = require("./helpers/os-users-console")(SANDBOX);
+var folder = consoles.folder;
+var script = consoles.script;
+var person = consoles.person;
+var until = consoles.until;
+
+// "clay-newbie" is the account the console asks for when "newbie" is added.
+var UIDS = { "share-own": 52301, "share-mem": 52302, "share-adm": 52303, "clay-newbie": 52304 };
+var OWN = UIDS["share-own"];
+var MEM = UIDS["share-mem"];
+var ADM = UIDS["share-adm"];
+var NEWBIE = UIDS["clay-newbie"];
+
+function standIns(record, home) {
+  var bin = folder(["daemon", "bin"]);
+  var real = function (n) { return childProcess.execFileSync("sh", ["-c", "command -v " + n], { encoding: "utf8" }).trim(); };
+  var getent = ["if [ \"$1\" = passwd ]; then case \"$2\" in"];
+  var id = ["case \"$*\" in"];
+  Object.keys(UIDS).forEach(function (name) {
+    var uid = UIDS[name];
+    var itsHome = name === "share-own" ? home : folder(["daemon", "homes", name]);
+    fs.chownSync(itsHome, uid, uid);
+    getent.push("  " + name + "|" + uid + ") echo '" + [name, "x", uid, uid, "", itsHome, "/bin/sh"].join(":") + "'; exit 0;;");
+    id.push("  '" + name + "'|'-u " + name + "'|'-G " + name + "') echo " + uid + "; exit 0;;");
+  });
+  script(path.join(bin, "getent"), getent.concat("esac; fi", "exec " + real("getent") + " \"$@\"", "").join("\n"));
+  script(path.join(bin, "id"), id.concat("esac", "exec " + real("id") + " \"$@\"", "").join("\n"));
+  script(path.join(bin, "setfacl"), "echo \"$(" + real("id") + " -u) $(pwd -P) $*\" >> '" + record + "'\n");
+  script(path.join(bin, "getfacl"), "printf 'user::rwx\\ngroup::r-x\\nother::r-x\\n'\n");
+  ["su", "loginctl"].forEach(function (n) { script(path.join(bin, n), "exit 0\n"); });
+  script(path.join(bin, "useradd"), "exit 1\n");
+  script(path.join(bin, "git"), "if [ \"$1\" = clone ]; then exit 0; fi\nexec " + real("git") + " \"$@\"\n");
+  return bin;
+}
+
+var PEOPLE = [
+  person("own", "user", "share-own"),
+  person("adm", "admin", "share-adm"),
+  person("mem", "user", "share-mem"),
+];
+
+var PROJECTS = [
+  { slug: "base" },
+  { slug: "team" },
+  { slug: "handed" },
+  { slug: "open", visibility: "public" },
+];
+
+// The runs that give access, one per account, and the removals, which are the
+// console's: an access and a default entry for each name.
+function gives(uids, names) {
+  var entries = names.slice().sort().join(",");
+  return uids.map(function (uid) { return uid + " gives " + entries; });
+}
+function takes(name) {
+  return ["0 takes " + name, "0 takes default " + name];
+}
+function ran(record, dir) {
+  return fs.readFileSync(record, "utf8").split("\n").filter(Boolean).map(function (line) {
+    var parts = line.split(" ");
+    if (parts[1] !== dir) return null;
+    var options = parts.slice(2);
+    var removal = options.indexOf("-x");
+    if (removal !== -1) return parts[0] + " takes " + (options.indexOf("-d") !== -1 ? "default " : "") + options[removal + 1].slice(2);
+    var names = options[options.indexOf("-m") + 1].split(",").filter(function (entry) { return entry.indexOf("d:") !== 0; })
+      .map(function (entry) { return entry.split(":")[1]; });
+    return parts[0] + " gives " + names.sort().join(",");
+  }).filter(Boolean).sort();
+}
+
+async function addedOk(c, msg) {
+  var res = await c.ask("own", "base", msg, "add_project_result");
+  assert.equal(res.ok, true, res.error);
+  return res;
+}
+
+// `act(c)` does it and returns the folder; `runs` is what setfacl was then run
+// for. The rows follow each other on one console.
+var ROWS = [
+  { name: "a project added", runs: gives([OWN], ["share-own"]), act: async function (c) {
+    var added = folder(["daemon", "owner-home", "added"]);
+    childProcess.execFileSync("git", ["init", "-q", added]);
+    childProcess.execFileSync("chown", ["-R", OWN + ":" + OWN, added]);
+    await addedOk(c, { type: "add_project", path: added });
+    return added;
+  } },
+  { name: "a project created", runs: gives([OWN], ["share-own"]), act: async function (c) {
+    return path.join(c.made, (await addedOk(c, { type: "create_project", name: "made" })).slug);
+  } },
+  { name: "a project cloned", runs: gives([OWN], ["share-own"]), act: async function (c) {
+    return path.join(c.made, (await addedOk(c, { type: "clone_project", url: "https://example.invalid/cloned.git" })).slug);
+  } },
+  { name: "a person named", runs: gives([OWN, MEM], ["share-own", "share-mem"]), act: async function (c) {
+    await c.api("adm", "PUT", "/api/admin/projects/team/users", { allowedUsers: ["mem"] });
+    return c.dir("team");
+  } },
+  { name: "a person removed", runs: takes("share-mem"), act: async function (c) {
+    await c.api("adm", "PUT", "/api/admin/projects/team/users", { allowedUsers: [] });
+    return c.dir("team");
+  } },
+  { name: "a project made public", runs: gives([OWN, MEM, ADM], ["share-own", "share-mem", "share-adm"]), act: async function (c) {
+    await c.setVisibility("team", "public");
+    return c.dir("team");
+  } },
+  { name: "a project made private", runs: takes("share-mem"), act: async function (c) {
+    await c.setVisibility("team", "private");
+    return c.dir("team");
+  } },
+  { name: "a project handed over", runs: takes("share-own").concat(gives([OWN, MEM], ["share-mem"])), act: async function (c) {
+    await c.api("adm", "PUT", "/api/admin/projects/handed/owner", { userId: "mem" });
+    return c.dir("handed");
+  } },
+  { name: "a new account, in a public project",
+    runs: gives([OWN, MEM, ADM, NEWBIE], ["share-own", "share-mem", "share-adm", "clay-newbie"]),
+    act: async function (c) {
+      await c.api("adm", "POST", "/api/admin/users", { username: "newbie" });
+      return c.dir("open");
+    } },
+];
+
+test("os-users mode: what each act on a project runs", { skip: SKIP, timeout: 120000 }, async function (t) {
+  var record = path.join(SANDBOX, "runs");
+  fs.writeFileSync(record, "");
+  fs.chmodSync(record, 0o666);
+  var c = await consoles.startConsole("daemon", {
+    people: PEOPLE,
+    projects: PROJECTS,
+    owner: { uid: OWN, gid: OWN },
+    settings: { osUsers: true },
+    standIns: function (home) { return standIns(record, home); },
+  });
+  t.after(function () { return c.stop(); });
+
+  for (var row of ROWS) {
+    await t.test(row.name, async function () {
+      fs.writeFileSync(record, "");
+      var dir = await row.act(c);
+      var expected = row.runs.slice().sort();
+      try {
+        await until(row.name, function () { return ran(record, dir).length >= expected.length; });
+      } catch (e) {
+        throw new Error(e.message + ": got " + JSON.stringify(ran(record, dir)) + "\n" + c.log());
+      }
+      // A run too many would follow the last one at once.
+      await new Promise(function (resolve) { setTimeout(resolve, 300); });
+      assert.deepEqual(ran(record, dir), expected);
+    });
+  }
+});

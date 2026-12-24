@@ -9,13 +9,9 @@
 var test = require("node:test");
 var assert = require("node:assert/strict");
 var childProcess = require("child_process");
-var crypto = require("crypto");
 var fs = require("fs");
 var os = require("os");
 var path = require("path");
-var WebSocket = require("ws");
-var daemonReady = require("./helpers/daemon-readiness");
-var { writeMarker } = require("../lib/console-home-migrate");
 
 var ACCOUNT = process.env.CLAGENTIC_CONSOLE_TEST_ACCOUNT;
 var SKIP = ACCOUNT ? false : "needs root and a second account, named by CLAGENTIC_CONSOLE_TEST_ACCOUNT";
@@ -23,17 +19,15 @@ var SKIP = ACCOUNT ? false : "needs root and a second account, named by CLAGENTI
 // that a run as the asker differs from a run as the owner.
 var OTHER = "daemon";
 var REAL_LITE = process.env.CLAGENTIC_CONSOLE_TEST_LITE;
-var PIN = "135790";
 
 var SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), "os-users-lite-"));
 fs.chmodSync(SANDBOX, 0o755);
 
-function folder(parts, mode) {
-  var dir = path.join.apply(path, [SANDBOX].concat(parts));
-  fs.mkdirSync(dir, { recursive: true });
-  fs.chmodSync(dir, mode === undefined ? 0o755 : mode);
-  return dir;
-}
+var consoles = require("./helpers/os-users-console")(SANDBOX);
+var folder = consoles.folder;
+var script = consoles.script;
+var person = consoles.person;
+var until = consoles.until;
 
 function idOf(account, flag) {
   return Number(childProcess.execFileSync("id", [flag || "-u", account], { encoding: "utf8" }).trim());
@@ -41,11 +35,6 @@ function idOf(account, flag) {
 
 function give(target, account) {
   childProcess.execFileSync("chown", ["-R", idOf(account) + ":" + idOf(account, "-g"), target]);
-}
-
-function script(file, body) {
-  fs.writeFileSync(file, "#!/bin/sh\n" + body, { mode: 0o755 });
-  fs.chmodSync(file, 0o755);
 }
 
 // Appends "<verb> <folder> <uid> <program>" to the record. A folder that holds
@@ -78,15 +67,6 @@ function standIns(name, home, record, go) {
   return bin;
 }
 
-function pinHash(pin) {
-  var salt = crypto.randomBytes(16).toString("hex");
-  return "scrypt:" + salt + ":" + crypto.scryptSync(pin, salt, 64, { N: 16384, r: 8, p: 1 }).toString("hex");
-}
-
-function person(id, role, linuxUser) {
-  return { id: id, username: id, displayName: id, role: role, linuxUser: linuxUser, pinHash: pinHash(PIN), createdAt: 1, permissions: { projectSettings: true, createProject: true } };
-}
-
 var PEOPLE = [
   person("own", "user", null),
   person("adm", "admin", OTHER),
@@ -95,125 +75,33 @@ var PEOPLE = [
   person("gone", "user", "no-such-account-x"),
 ];
 
-function until(what, predicate) {
-  return new Promise(function (resolve, reject) {
-    var end = Date.now() + 15000;
-    (function poll() {
-      var got = predicate();
-      if (got) return resolve(got);
-      if (Date.now() > end) return reject(new Error("never happened: " + what));
-      setTimeout(poll, 50);
-    })();
-  });
-}
-
-// A console of its own: its folders, its projects and its daemon.
+// A console of its own, with the stand-in for Lite on its PATH and projects
+// that belong to the account.
 async function startConsole(name, osUsersMode, projects) {
-  var root = folder([name]);
-  var home = folder([name, "owner-home"]);
-  var made = folder([name, "projects"], 0o755);
-  var record = path.join(root, "runs");
-  var go = path.join(root, "go");
-  fs.writeFileSync(record, "");
-  fs.chmodSync(record, 0o666);
-  give(home, ACCOUNT);
-  var bin = standIns(name, home, record, go);
-  var consoleHome = folder([name, "console-home"]);
-  var data = folder([name, "console-home", "console"], 0o700);
-  folder([name, "console-home", "lite"]);
-  writeMarker(data);
+  var record, go;
   PEOPLE[0].linuxUser = ACCOUNT;
-  fs.writeFileSync(path.join(data, "users.json"), JSON.stringify({ multiUser: true, users: PEOPLE, invites: [], smtp: null }), { mode: 0o600 });
-
-  var entries = projects.map(function (p) {
-    var dir = folder([name, "owner-home", p.slug]);
-    childProcess.execFileSync("git", ["init", "-q", dir]);
-    if (p.wait) fs.writeFileSync(path.join(dir, ".wait"), "");
-    give(dir, ACCOUNT);
-    if (p.before) p.before(dir);
-    var entry = { path: dir, slug: p.slug, addedAt: 1, visibility: p.visibility || "private" };
-    if (p.ownerId !== null) entry.ownerId = p.ownerId || "own";
-    if (p.allowedUsers) entry.allowedUsers = p.allowedUsers;
-    return entry;
+  var c = await consoles.startConsole(name, {
+    people: PEOPLE,
+    projects: projects,
+    owner: { uid: idOf(ACCOUNT), gid: idOf(ACCOUNT, "-g") },
+    settings: { osUsers: osUsersMode, liteAutoEnroll: true },
+    standIns: function (home) {
+      record = path.join(folder([name]), "runs");
+      go = path.join(folder([name]), "go");
+      fs.writeFileSync(record, "");
+      fs.chmodSync(record, 0o666);
+      return standIns(name, home, record, go);
+    },
   });
-
-  var env = Object.assign({}, process.env, {
-    CLAGENTIC_CONSOLE_HOME: consoleHome,
-    CLAGENTIC_CONSOLE_CONFIG: path.join(data, "daemon.json"),
-    CLAGENTIC_CONSOLE_TEST_PROJECTS: made,
-    HOME: consoleHome,
-    USERPROFILE: consoleHome,
-    PATH: bin + path.delimiter + process.env.PATH,
-  });
-  delete env.SUDO_USER;
-  delete env.CLAGENTIC_LITE_HOME;
-
-  var daemon = null;
-  var log = null;
-  var port = await daemonReady.startOnFreePort(function (p) {
-    fs.writeFileSync(path.join(data, "daemon.json"), JSON.stringify({
-      port: p, host: "127.0.0.1", tls: false, osUsers: osUsersMode, liteAutoEnroll: true, projects: entries,
-    }), { mode: 0o600 });
-    daemon = childProcess.spawn(process.execPath,
-      ["--require", path.join(__dirname, "helpers", "sandboxed-system-folders.js"), path.join(__dirname, "..", "lib", "daemon.js")],
-      { env: env, stdio: ["ignore", "pipe", "pipe"] });
-    log = daemonReady.captureLog(daemon, { tagStderr: true });
-    return daemonReady.waitForDaemonListening(daemon, log.getLog, 20000).then(function () { return p; });
-  }, function () { return daemon; }, 3);
-
-  var cookies = {};
-  async function cookie(who) {
-    if (cookies[who]) return cookies[who];
-    var res = await daemonReady.boundedRequest("sign in " + who, 10000, {
-      hostname: "127.0.0.1", port: port, path: "/auth/login", method: "POST",
-      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: who, pin: PIN }),
-    });
-    assert.equal(res.status, 200, res.body);
-    cookies[who] = String(res.headers["set-cookie"][0]).split(";")[0];
-    return cookies[who];
-  }
-
-  // One message on a connection of its own, and the first answer of type `want`.
-  async function ask(who, slug, msg, want) {
-    var ws = new WebSocket("ws://127.0.0.1:" + port + "/p/" + slug + "/ws", { headers: { Cookie: await cookie(who) } });
-    try {
-      return await new Promise(function (resolve, reject) {
-        var timer = setTimeout(function () { reject(new Error("no " + want + " for " + who + " on " + slug)); }, 10000);
-        ws.on("error", reject);
-        ws.on("open", function () { ws.send(JSON.stringify(msg)); });
-        ws.on("message", function (raw) {
-          var got = JSON.parse(raw);
-          if (got.type !== want) return;
-          clearTimeout(timer);
-          resolve(got);
-        });
-      });
-    } finally {
-      ws.terminate();
-    }
-  }
-
-  function runs(dir) {
+  c.record = record;
+  c.release = function () { fs.writeFileSync(go, ""); };
+  c.runs = function (dir) {
     return fs.readFileSync(record, "utf8").split("\n").filter(Boolean).map(function (l) {
       var f = l.split(" ");
       return { verb: f[0], dir: f[1], uid: Number(f[2]), program: f[3] };
     }).filter(function (r) { return !dir || r.dir === dir; });
-  }
-
-  return {
-    home: home, made: made, bin: bin, record: record, ask: ask, runs: runs,
-    dir: function (slug) { return path.join(home, slug); },
-    log: function () { return log.getLog(); },
-    release: function () { fs.writeFileSync(go, ""); },
-    setVisibility: async function (slug, visibility) {
-      var res = await daemonReady.boundedRequest("set visibility", 10000, {
-        hostname: "127.0.0.1", port: port, path: "/api/admin/projects/" + slug + "/visibility", method: "PUT",
-        headers: { "Content-Type": "application/json", Cookie: await cookie("adm") }, body: JSON.stringify({ visibility: visibility }),
-      });
-      assert.equal(res.status, 200, res.body);
-    },
-    stop: function () { return daemonReady.killAndWait(daemon); },
   };
+  return c;
 }
 
 // The checkout in the owner's own Lite folder, with its program on their path.
