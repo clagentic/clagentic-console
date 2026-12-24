@@ -23,6 +23,23 @@
   white-space: nowrap;
 }
 
+/* The acting agent of a session started with an identity (session-actor.js). */
+#header-actor {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: var(--space-2);
+  margin-left: var(--space-3);
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+}
+#header-actor.hidden { display: none; }
+.header-actor-avatar { width: 16px; height: 16px; border-radius: 50%; object-fit: cover; }
+.header-actor-name { max-width: 16ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 768px) {
+  .header-actor-name { display: none; }
+}
+
 #header-rename-btn {
   display: flex;
   align-items: center;
