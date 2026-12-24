@@ -167,6 +167,18 @@ test("without Linux accounts, listing, importing, renaming and helper texts are 
   assert.deepEqual(processes.filter(function (line) { return /account-conversations/.test(line); }), [], "no process of an account");
 });
 
+test("without Linux accounts, an administrator's import has no owner and writing into it asks", async function () {
+  transcripts.conversation(consoleHome, id("imported by an administrator"), { cwd: project, words: "made in a terminal too" });
+  var admin = await connect("admin");
+  var opened = await answerTo(admin, { type: "resume_session", cliSessionId: id("imported by an administrator") }, ["session_switched", "error"]);
+  assert.equal(opened.type, "session_switched", opened.text);
+  var session = manager().sessions.get(opened.id);
+  assert.equal(session.ownerId || null, null);
+  var asked = await answerTo(admin, { type: "message", text: "hello" }, ["session_unowned"]);
+  assert.equal(asked.localId, session.localId);
+  assert.equal(session.ownerId || null, null);
+});
+
 test("the copy of a fork belongs to the person who forks, who can open it", async function () {
   var rows = [
     { name: "another's shared Claude session", vendor: "claude", owner: "alice", forker: "bob", visibility: "shared" },
