@@ -277,14 +277,14 @@ function projectContext() {
   return { cwd: PROJECT, slug: "listed", sm: { sessions: new Map() }, getOsUserInfoForReq: function () { return null; } };
 }
 
-function route(method, url, body, context) {
+function route(method, url, body, context, onStatus) {
   var routes = attachHTTP(context || projectContext());
   var req = new EventEmitter();
   req.method = method;
   req._clagenticAdmit = function () { return { user: null }; };
   return new Promise(function (resolve) {
     routes.handleHTTP(req, {
-      writeHead: function () {},
+      writeHead: onStatus || function () {},
       end: function (text) { resolve(JSON.parse(text)); },
     }, url);
     if (body) {
@@ -322,6 +322,25 @@ var LISTS = [
       assert.deepEqual(got.first.results, expected);
       assert.deepEqual(got.again.results, expected);
       assert.deepEqual(got.kept.sort(), FOLDERS.map(function (name) { return name + ":1.0.0"; }).sort());
+    },
+  },
+  {
+    name: "a skill update check without Linux accounts takes a folder name only",
+    run: async function () {
+      var got = [];
+      var names = ["../skills/plain", "..", ""];
+      for (var i = 0; i < names.length; i++) {
+        var seen = {};
+        seen.answer = await route("POST", "/api/check-skill-updates", { skills: [{ name: names[i], url: "none" }] }, null,
+          function (status) { seen.status = status; });
+        got.push(seen);
+      }
+      return got;
+    },
+    check: function (got) {
+      got.forEach(function (seen) {
+        assert.deepEqual(seen, { status: 400, answer: { error: "invalid skill name" } });
+      });
     },
   },
   {
