@@ -423,3 +423,56 @@ Object.keys(WITHOUT).forEach(function (name) {
     assert.equal(starts[before].account, null);
   });
 });
+
+// --- what the log says at start ---
+
+function logged(fn) {
+  var lines = [];
+  var saved = { log: console.log, warn: console.warn };
+  console.log = console.warn = function () { lines.push(Array.prototype.join.call(arguments, " ")); };
+  try { fn(); } finally { console.log = saved.log; console.warn = saved.warn; }
+  return lines.join("\n");
+}
+
+var AT_START = [
+  { name: "with such a trigger and schedule", pending: true, isolated: true },
+  { name: "with none", pending: false, isolated: true },
+  { name: "without os-users mode", pending: true, isolated: false },
+];
+
+AT_START.forEach(function (row) {
+  test("the start names what will no longer run, " + row.name, function () {
+    var dir = fs.mkdtempSync(path.join(SANDBOX, "start-"));
+    var write = function (name, fields) {
+      fs.writeFileSync(path.join(dir, name), JSON.stringify(Object.assign({ version: 2, id: name.slice(0, -5), projectSlug: "not-there", initialPrompt: "go", createdAt: new Date().toISOString() }, fields)));
+    };
+    write("named-" + seq + ".json", { user: "owner" });
+    if (row.pending) write("nameless.json", {});
+    var session = seed(ctx, row.pending ? null : "owner");
+    var listDir = path.join(SANDBOX, "start-schedules-" + (++seq));
+    var deps = { dir: listDir, getProject: getProject, sessionInput: sessionInput, setTimer: function () { return null; }, clearTimer: function () {} };
+    var first = createScheduledInputService(deps);
+    first.attachProject("p");
+    var made = first.create("p", { target: { sessionId: session.cliSessionId, sessionIdKind: "vendor" }, session: session, kind: "once", text: "go", createdBy: "test", at: Date.now() + 3600000 });
+    first.stop();
+    var before = starts.length;
+    var watcher = attachExternalTrigger({ triggersDir: dir, getProject: getProject, sessionInput: sessionInput, osUsers: row.isolated });
+    var again = createScheduledInputService(Object.assign({ osUsers: row.isolated }, deps));
+    var said = logged(function () {
+      watcher.startWatcher();
+      again.attachProject("p");
+    });
+    watcher.stopWatcher();
+    again.stop();
+    assert.equal(starts.length, before);
+    var lines = said.split("\n").filter(function (l) { return /no user|nobody/.test(l) && !/Unknown projectSlug/.test(l); });
+    if (!row.pending || !row.isolated) {
+      assert.deepEqual(lines, []);
+      return;
+    }
+    assert.equal(lines.length, 2, said);
+    assert.match(lines[0], /nameless\.json.*"user"/);
+    assert.doesNotMatch(lines[0], /named-/);
+    assert.match(lines[1], new RegExp(made.record.id + ".*--user"));
+  });
+});
