@@ -372,6 +372,32 @@ test("a session that waits for room says so once", async function (t) {
   }
 });
 
+// A notice goes to the pages that show the session, so one session's wait does
+// not silence another's. Each step tries a session of its own.
+var NEW_SESSIONS = [
+  { name: "a trigger file's first try", by: "trigger" },
+  { name: "the next one, moments later", by: "trigger" },
+  { name: "a person writes", by: "human" },
+];
+
+test("each session that finds no room has a notice of its own", async function (t) {
+  var clock = 1e12;
+  t.mock.method(Date, "now", function () { return clock; });
+  var w = world({ arrange: function (w) { w.config = { memAvailableMinMB: 1e12 }; } });
+  await w.ready();
+  for (var step of NEW_SESSIONS) {
+    clock += 1000;
+    var s = session(w);
+    var seen = watched(w, s);
+    var before = seen().notices;
+    s.isProcessing = true;
+    var outcome = await w.bridge.startQuery(s, "go", undefined, undefined, step.by, "m1");
+    assert.equal(outcome.refused.retryable, true, step.name);
+    assert.deepEqual(seen().lines, ["error", "done"], step.name);
+    assert.equal(seen().notices - before, 1, step.name + ": notice");
+  }
+});
+
 PLACES.filter(function (row) { return !row.stays; }).forEach(function (row) {
   var silent = row.want.retryable && row.want.result === "refused";
   test("a second try " + (silent ? "adds nothing" : "is told again") + ": " + row.name, async function () {
