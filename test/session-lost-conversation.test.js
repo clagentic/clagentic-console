@@ -1,6 +1,7 @@
 "use strict";
-// A resume the agent answers with "No conversation found": the session is left
-// as it is, says so in plain words, and a person's message goes back to them.
+// A resume the agent answers with "No conversation found": a session the agent
+// never answered in is started once more under the same id with the messages the
+// console holds; any other one is left as it is and says so in plain words.
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
@@ -23,15 +24,34 @@ async function settle() { for (var i = 0; i < 30; i++) await tick(); }
 // The frame the Claude adapter hands on for one SDK message.
 function frame(raw) { return claudeAdapter._test_flattenEvent(raw); }
 
-// A stand-in for the agent: every resume ends as Claude ends one for an id it
-// does not have, in a result or in a thrown error.
-function standIn(row, starts) {
+// A stand-in for the agent: a resume of a lost id ends as Claude ends one, in a
+// result or in a thrown error, and a start under that id is taken. `row.second`
+// is how such a start fails instead.
+function standIn(row, out) {
   return function createQuery(queryOpts) {
     var waiting = null;
     var queued = [];
-    starts.push(queryOpts.resumeSessionId);
+    var answered = false;
+    var start = { resume: queryOpts.resumeSessionId, newId: queryOpts.newSessionId, permissionMode: queryOpts.adapterOptions.CLAUDE.permissionMode, pushed: [] };
+    out.starts.push(start);
     function deliver(item) {
       if (waiting) { var w = waiting; waiting = null; w(item); } else queued.push(item);
+    }
+    function send(raw) { deliver({ value: frame(raw) }); }
+    function failed(id, words) { send({ type: "result", subtype: "error_during_execution", session_id: "unused-id", errors: [words || missingText(id)] }); }
+    function answer() {
+      if (answered) return;
+      answered = true;
+      if (start.resume) {
+        if (row.fails) return deliver({ error: row.fails() });
+        failed(start.resume, row.error);
+      } else if (row.second) {
+        row.second(start.newId, { deliver: deliver, failed: failed });
+      } else {
+        send({ type: "system", subtype: "init", session_id: start.newId });
+        send({ type: "result", subtype: "success", session_id: start.newId, total_cost_usd: 1 });
+      }
+      deliver({ done: true });
     }
     return Promise.resolve({
       [Symbol.asyncIterator]: function () {
@@ -47,15 +67,13 @@ function standIn(row, starts) {
           },
         };
       },
-      pushMessage: function () {
-        setImmediate(function () {
-          if (row.fails) return deliver({ error: row.fails() });
-          deliver({ value: frame({ type: "result", subtype: "error_during_execution", session_id: "unused-id", errors: [row.error || missingText(queryOpts.resumeSessionId)] }) });
-          deliver({ done: true });
-        });
+      pushMessage: function (text, images, initiator, messageId) {
+        start.pushed.push({ text: text, images: (images || []).map(function (i) { return i.data; }), initiator: initiator, messageId: messageId });
+        setImmediate(answer);
       },
       endInput: function () {},
-      close: function () { deliver({ done: true }); },
+      close: function () { if (start.resume && row.onClose) row.onClose(out); deliver({ done: true }); },
+      rewindFiles: function () { return new Promise(function (resolve, reject) { setImmediate(answer); setTimeout(function () { reject(new Error("Claude Code process exited with code 1")); }, 20); }); },
     });
   };
 }
@@ -67,7 +85,7 @@ async function harness(row) {
   var reload = ["../lib/config", "../lib/sessions", "../lib/utils", "../lib/sdk-bridge"];
   reload.forEach(function (m) { delete require.cache[require.resolve(m)]; });
   var noop = function () {};
-  var out = { starts: [], toSession: [] };
+  var out = { starts: [], toSession: [], completed: 0 };
   var viewer = { readyState: 1, send: function (data) { out.toSession.push(JSON.parse(data)); } };
   var sm = require("../lib/sessions").createSessionManager({
     cwd: tmpHome, send: noop,
@@ -78,20 +96,35 @@ async function harness(row) {
   session.cliSessionId = OLD_ID;
   session.vendor = "claude";
   session.title = "t";
+  out.session = session;
   viewer._clagenticActiveSession = session.localId;
   sm.saveSessionFile(session);
   (row.history || []).forEach(function (entry) {
     sm.recordHistoryEntry(session, entry, true);
     sm.appendToSessionFile(session, entry);
   });
+  if (row.afterRestart) {
+    sm.findNewestHistoryEntry(session, function () { return false; });
+    reload.forEach(function (m) { delete require.cache[require.resolve(m)]; });
+    sm = require("../lib/sessions").createSessionManager({
+      cwd: tmpHome, send: noop, sendTo: noop,
+      sendEach: function (fn) { fn(viewer); },
+    });
+    session = Array.from(sm.sessions.values()).find(function (s) { return s.cliSessionId === OLD_ID; });
+    sm.loadSessionHistory(session);
+    viewer._clagenticActiveSession = session.localId;
+    out.session = session;
+  }
   var adapter = {
     vendor: "claude",
-    createQuery: standIn(row, out.starts),
+    createQuery: standIn(row, out),
+    forkSession: function () { return Promise.reject(missingConversation.mark(new Error("Session " + OLD_ID + " not found"))); },
     init: function () { return Promise.resolve({ models: [], skills: [] }); },
     supportedModels: function () { return Promise.resolve([]); },
   };
   var imagesDir = path.join(tmpHome, "images");
   fs.mkdirSync(imagesDir);
+  fs.writeFileSync(path.join(imagesDir, "kept.png"), "one");
   function hydrate(entry) {
     if (!entry.imageRefs) return entry;
     return Object.assign({}, entry, { images: entry.imageRefs.map(function (r) { return { mediaType: r.mediaType, url: "/p/p/images/" + r.file }; }) });
@@ -121,6 +154,16 @@ async function harness(row) {
   });
   return {
     out: out, session: session, sm: sm, imagesDir: imagesDir,
+    bridge: bridge,
+    sessionFile: path.join(sm.sessionsDir, OLD_ID + ".jsonl"),
+    restarted: function () {
+      reload.forEach(function (m) { delete require.cache[require.resolve(m)]; });
+      var again = require("../lib/sessions").createSessionManager({ cwd: tmpHome, send: noop, sendTo: noop, sendEach: noop });
+      return Array.from(again.sessions.values()).map(function (s) {
+        again.loadSessionHistory(s);
+        return { id: s.cliSessionId, messages: s.history.filter(function (h) { return h.type === "user_message"; }).length };
+      });
+    },
     send: function (msg) { handler.handleUserMessage({}, Object.assign({ type: "message" }, msg)); },
     entries: function (type) { return session.history.filter(function (h) { return h.type === type; }); },
     returned: function () { return out.toSession.filter(function (m) { return m.type === "queued_message_cancelled"; }); },
@@ -144,37 +187,212 @@ function stopped() {
 
 function answeredBy(entry) { return stopped().concat([entry]); }
 
-var KEPT = [
+function withImages() {
+  var history = stopped();
+  history[0].imageCount = 2;
+  history[0].imageRefs = [{ mediaType: "image/png", file: "kept.png" }, { mediaType: "image/png", file: "gone.png" }];
+  return history;
+}
+
+// How a turn reaches the bridge when no person typed it.
+function inject(initiator, more) {
+  return function (h) {
+    var entry = { type: "user_message", text: "injected message", messageId: "55555555-5555-4555-8555-555555555555", initiator: initiator };
+    h.sm.recordHistoryEntry(h.session, entry, true);
+    h.sm.appendToSessionFile(h.session, entry);
+    if (more) more(h);
+    h.session.isProcessing = true;
+    return h.bridge.startQuery(h.session, entry.text, undefined, null, initiator, entry.messageId);
+  };
+}
+
+var WAYS = [
+  { name: "a person's message", run: function (h) { h.send({ text: "corrected message" }); }, last: "corrected message" },
+  { name: "send-input or a trigger", run: inject("trigger"), last: "injected message" },
+  { name: "a schedule", run: inject("schedule"), last: "injected message" },
+  { name: "a loop", run: inject("loop", function (h) {
+    h.session.singleTurn = true;
+    h.session.acceptEditsAfterStart = true;
+    h.session.onQueryComplete = function () { h.out.completed++; };
+  }), last: "injected message", loop: true },
+  { name: "after a restart of the console", afterRestart: true, run: function (h) { h.send({ text: "corrected message" }); }, last: "corrected message" },
+  { name: "after a lost worker", run: function (h) {
+    h.session._workerExitPromise = Promise.resolve();
+    h.send({ text: "corrected message" });
+  }, last: "corrected message" },
+];
+
+var ANEW = [
   { name: "a first turn that was stopped", history: stopped() },
   { name: "a thrown error in place of the result", history: stopped(), fails: function () { return missingConversation.mark(new Error("Claude Code returned an error result: " + missingText(OLD_ID))); } },
+];
+
+var KEPT = [
   { name: "a text of the agent", history: answeredBy({ type: "delta", text: "hello" }) },
   { name: "a thinking", history: answeredBy({ type: "thinking_start" }) },
   { name: "a tool call", history: answeredBy({ type: "tool_start", id: "t1", name: "Bash" }) },
   { name: "a permission request", history: answeredBy({ type: "permission_request", requestId: "r1" }) },
   { name: "a question", history: answeredBy({ type: "tool_executing", id: "t2", name: "AskUserQuestion" }) },
+  { name: "a form", history: answeredBy({ type: "elicitation_request", requestId: "r2" }) },
   { name: "a plan", history: answeredBy({ type: "plan_content", content: "plan" }) },
   { name: "the not-logged-in reply", history: answeredBy({ type: "auth_required", text: "Sign in" }) },
-  { name: "output older than the part kept in memory", history: answeredBy({ type: "delta", text: "old" }), trimmed: true },
-  { name: "a history file with a broken line", history: stopped(), broken: true },
+  { name: "an entry of an unknown kind", history: answeredBy({ type: "something_new" }) },
+  { name: "output older than the part kept in memory", history: answeredBy({ type: "delta", text: "old" }), before: function (h) { h.session.history.splice(0); h.session._historyBaseIndex = 5; } },
+  { name: "output not yet written to the file", history: stopped(), before: function (h) { h.sm.recordHistoryEntry(h.session, { type: "delta", text: "unwritten" }, false); } },
+  { name: "a history file with a broken line", history: stopped(), before: function (h) {
+    h.sm.findNewestHistoryEntry(h.session, function () { return false; });
+    fs.appendFileSync(h.sessionFile, "{\"type\":\"del\n");
+  } },
+  { name: "a history file that cannot be read", history: stopped(), before: function (h) {
+    h.sm.findNewestHistoryEntry(h.session, function () { return false; });
+    fs.rmSync(h.sessionFile);
+    fs.mkdirSync(h.sessionFile);
+  } },
 ];
+
+var SECOND = [
+  { name: "the id is already in use", second: function (id, q) { q.deliver({ error: new Error("Session ID " + id + " is already in use.") }); } },
+  { name: "the id is refused in a result", second: function (id, q) { q.failed(id, "Session ID " + id + " is already in use."); } },
+  { name: "no conversation is found again", second: function (id, q) { q.failed(id); } },
+  { name: "the worker is lost", second: function (id, q) { q.deliver({ error: new Error("Worker exited with code 1") }); } },
+  { name: "the stream ends without a word", second: function () {} },
+];
+
+var GIVEN_UP = [
+  { name: "a stop", onClose: function (out) { out.session.stopCount = (out.session.stopCount || 0) + 1; } },
+  { name: "a deletion", onClose: function (out) { out.session.removed = true; } },
+];
+
+test("a new start that is refused gives the message back", async function () {
+  var h = await harness({ history: stopped(), onClose: function (out) { out.session.settingsFile = "/nonexistent/settings.json"; } });
+  try {
+    h.send({ text: "corrected message" });
+    await settle();
+    assert.equal(h.out.starts.length, 1);
+    assert.equal(h.entries("error").length, 1);
+    assert.deepEqual(h.returned().map(function (m) { return m.text; }), ["corrected message"]);
+  } finally { h.done(); }
+});
+
+WAYS.forEach(function (way) {
+  test("started once more under the same id, each message once and in order: " + way.name, async function () {
+    var h = await harness({ history: stopped(), afterRestart: way.afterRestart });
+    try {
+      way.run(h);
+      await settle();
+      assert.deepEqual(h.out.starts.map(function (s) { return [s.resume, s.newId]; }), [[OLD_ID, undefined], [undefined, OLD_ID]]);
+      assert.deepEqual(h.out.starts[1].pushed.map(function (p) { return p.text; }), ["first message\n\n" + PASTE, way.last]);
+      assert.deepEqual(h.entries("error"), [], "no error for the start that failed");
+      assert.equal(h.entries("user_message").length, 2);
+      assert.equal(h.session.cliSessionId, OLD_ID);
+      if (way.loop) {
+        assert.equal(h.out.completed, 1, "the iteration ends once");
+        assert.equal(h.out.starts[1].permissionMode, "acceptEdits");
+      }
+      assert.deepEqual(h.restarted(), [{ id: OLD_ID, messages: 2 }], "one session after a restart");
+    } finally { h.done(); }
+  });
+});
+
+WAYS.forEach(function (way) {
+  test("a failed turn with the reason where the agent has answered: " + way.name, async function () {
+    var h = await harness({ history: answeredBy({ type: "delta", text: "hello" }), afterRestart: way.afterRestart });
+    try {
+      way.run(h);
+      await settle();
+      assert.equal(h.out.starts.length, 1);
+      assert.match(h.entries("error").slice(-1)[0].text, PLAIN);
+      assert.equal(h.entries("done").slice(-1)[0].code, 1);
+      if (way.loop) assert.equal(h.out.completed, 1);
+    } finally { h.done(); }
+  });
+});
+
+test("a message that waited for the start goes along, after the one that started it", async function () {
+  var h = await harness({ history: stopped() });
+  try {
+    h.send({ text: "corrected message" });
+    h.send({ text: "waiting message" });
+    await settle();
+    assert.deepEqual(h.out.starts[1].pushed.map(function (p) { return p.text; }), ["first message\n\n" + PASTE, "corrected message", "waiting message"]);
+  } finally { h.done(); }
+});
+
+ANEW.forEach(function (row) {
+  test("started once more: " + row.name, async function () {
+    var h = await harness(row);
+    try {
+      h.send({ text: "corrected message" });
+      await settle();
+      assert.deepEqual(h.out.starts.map(function (s) { return [s.resume, s.newId]; }), [[OLD_ID, undefined], [undefined, OLD_ID]]);
+      assert.deepEqual(h.entries("error"), []);
+    } finally { h.done(); }
+  });
+});
+
+test("the pastes and images of both messages go along, and an image that is gone is named", async function () {
+  var h = await harness({ history: withImages() });
+  try {
+    h.send({ text: "corrected message", pastes: ["second paste"], images: [{ mediaType: "image/png", data: "aGk=" }] });
+    await settle();
+    var pushed = h.out.starts[1].pushed;
+    assert.deepEqual(pushed.map(function (p) { return p.images; }), [[Buffer.from("one").toString("base64")], ["aGk="]]);
+    assert.equal(pushed[0].text, "[Uploaded image: " + path.join(h.imagesDir, "kept.png") + "]\nfirst message\n\n" + PASTE);
+    assert.match(pushed[1].text, /corrected message\n\nsecond paste$/);
+    assert.match(h.entries("info").slice(-1)[0].text, /image gone\.png .* was not sent/);
+  } finally { h.done(); }
+});
 
 KEPT.forEach(function (row) {
   test("nothing is started over and the page says so: " + row.name, async function () {
     var h = await harness(row);
     try {
-      if (row.broken) {
-        h.sm.sendAndRecord(h.session, { type: "info", text: "flush" });
-        h.sm.findNewestHistoryEntry(h.session, function () { return false; });
-        fs.appendFileSync(path.join(h.sm.sessionsDir, OLD_ID + ".jsonl"), "{\"type\":\"del\n");
-      }
-      if (row.trimmed) { h.session.history.splice(0); h.session._historyBaseIndex = row.history.length; }
+      if (row.before) row.before(h);
       h.send({ text: "next message", pastes: [PASTE], images: [{ mediaType: "image/png", data: "aGk=" }], messageId: "44444444-4444-4444-8444-444444444444" });
       await settle();
-      assert.deepEqual(h.out.starts, [OLD_ID]);
+      assert.equal(h.out.starts.length, 1);
       assert.equal(h.session.cliSessionId, OLD_ID);
       assert.match(h.entries("error").slice(-1)[0].text, PLAIN);
-      var back = h.returned();
-      assert.deepEqual(back.map(function (m) { return [m.cause, m.text, m.pastes, m.images.length]; }), [["conversation_gone", "next message", [PASTE], 1]]);
+      assert.deepEqual(h.returned().map(function (m) { return [m.cause, m.text, m.pastes, m.images.length]; }), [["conversation_gone", "next message", [PASTE], 1]]);
+    } finally { h.done(); }
+  });
+});
+
+SECOND.forEach(function (row) {
+  test("no third start, plain words and the message back once: " + row.name, async function () {
+    var h = await harness({ history: stopped(), second: row.second });
+    try {
+      h.send({ text: "corrected message" });
+      await settle();
+      assert.equal(h.out.starts.length, 2);
+      assert.deepEqual(h.entries("error").map(function (e) { return PLAIN.test(e.text); }), [true]);
+      assert.equal(h.entries("done").slice(-1)[0].code, 1);
+      assert.deepEqual(h.returned().map(function (m) { return m.text; }), ["corrected message"]);
+    } finally { h.done(); }
+  });
+});
+
+GIVEN_UP.forEach(function (row) {
+  test("nothing starts after " + row.name + " that came before the new start", async function () {
+    var h = await harness({ history: stopped(), onClose: row.onClose });
+    try {
+      h.send({ text: "corrected message" });
+      await settle();
+      assert.equal(h.out.starts.length, 1);
+      assert.equal(h.entries("user_message").length, 2);
+    } finally { h.done(); }
+  });
+});
+
+[
+  { name: "a fork", run: function (h) { return h.bridge.forkSession(h.session, "u1"); } },
+  { name: "a rewind of the files", run: function (h) { return h.bridge.rewindExecuteFiles(h.session, "u1"); } },
+].forEach(function (row) {
+  test(row.name + " of a conversation the agent does not have is refused in plain words", async function () {
+    var h = await harness({ history: answeredBy({ type: "delta", text: "hello" }) });
+    try {
+      await assert.rejects(row.run(h), { message: PLAIN });
+      assert.equal(h.out.starts.filter(function (s) { return s.newId; }).length, 0);
     } finally { h.done(); }
   });
 });
