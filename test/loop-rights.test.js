@@ -155,3 +155,82 @@ test("the hub lists need no permission", async function () {
     await carol.waitFor(function (m) { return m.type === pair[1]; });
   }
 });
+
+var NOT_THEIRS = "Only the loop's own person, the project's owner or an administrator can do this.";
+
+function recordOf(id) { return engine.loopRegistry.getById(id); }
+
+// What only the loop's person, the project's owner and an administrator may do.
+var THEIRS = [
+  { name: "loop_registry_remove", send: function (id) { return { type: "loop_registry_remove", id: id }; }, done: function (id) { return !recordOf(id); } },
+  { name: "loop_registry_rename", send: function (id) { return { type: "loop_registry_rename", id: id, name: "renamed" }; }, done: function (id) { return recordOf(id).name === "renamed"; } },
+  { name: "loop_registry_update of the name", send: function (id) { return { type: "loop_registry_update", id: id, data: { name: "renamed" } }; }, done: function (id) { return recordOf(id).name === "renamed"; } },
+  { name: "loop_registry_update of the colour while pausing", send: function (id) { return { type: "loop_registry_update", id: id, data: { enabled: false, color: "#ff0000" } }; }, done: function (id) { return recordOf(id).enabled === false; } },
+  { name: "ralph_wizard_cancel", state: draft, send: function () { return { type: "ralph_wizard_cancel" }; }, done: function () { return engine.loopState.phase === "idle"; } },
+  { name: "ralph_cancel_crafting", state: draft, send: function () { return { type: "ralph_cancel_crafting" }; }, done: function () { return engine.loopState.phase === "idle"; } },
+];
+
+test("another member with the permission is refused what is the loop's person's", async function (t) {
+  for (var row of THEIRS) {
+    await t.test(row.name, async function () {
+      var id = seed();
+      setState(row.state ? row.state(id) : {});
+      var before = snapshot(id);
+      bob.inbox.length = 0;
+      bob.send(row.send(id));
+      await bob.waitFor(function (m) { return m.type === "loop_registry_error" && m.text === NOT_THEIRS; }, 1500);
+      await harness.settle(100);
+      assert.equal(snapshot(id), before, "nothing changed");
+    });
+  }
+});
+
+test("the loop's person, the project's owner and an administrator do it", async function (t) {
+  for (var row of THEIRS) {
+    for (var who of [["its person", alice], ["the owner", erin], ["an administrator", rootUser]]) {
+      await t.test(row.name + " by " + who[0], async function () {
+        var id = seed();
+        setState(row.state ? row.state(id) : {});
+        who[1].send(row.send(id));
+        await harness.settle(150);
+        assert.ok(row.done(id));
+      });
+    }
+  }
+});
+
+var PAUSES = [
+  { name: "loop_registry_toggle", send: function (id) { return { type: "loop_registry_toggle", id: id }; } },
+  { name: "loop_registry_update", send: function (id) { return { type: "loop_registry_update", id: id, data: { enabled: false } }; } },
+];
+
+test("another member pauses a schedule, which stays its person's", async function (t) {
+  for (var row of PAUSES) {
+    await t.test(row.name, async function () {
+      var id = seed();
+      setState({});
+      bob.send(row.send(id));
+      await harness.settle(150);
+      assert.equal(recordOf(id).enabled, false);
+      assert.equal(recordOf(id).personId, server.people.alice.id);
+      assert.equal(recordOf(id).pausedBy, "bob");
+      alice.send({ type: "loop_registry_toggle", id: id });
+      await harness.settle(150);
+      assert.equal(recordOf(id).enabled, true);
+      assert.equal(recordOf(id).personId, server.people.alice.id);
+      assert.equal(recordOf(id).pausedBy, null);
+    });
+  }
+});
+
+test("another member stops a running loop, and it says who did", async function () {
+  var id = seed();
+  setState(running(id));
+  alice.inbox.length = 0;
+  bob.send({ type: "loop_stop" });
+  await alice.waitFor(function (m) { return m.type === "toast" && m.message === "bob stopped the loop."; }, 1500);
+  assert.equal(engine.loopState.stopping, true);
+  assert.equal(recordOf(id).stoppedBy, "bob");
+  assert.equal(recordOf(id).personId, server.people.alice.id);
+  setState({});
+});
