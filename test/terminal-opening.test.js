@@ -108,8 +108,10 @@ async function openingTerminal(page) {
   page.send({ type: "term_create", cols: 40, rows: 10, requestId: "t" });
   var answer = await page.waitFor(function (m) { return (m.type === "term_created" || m.type === "term_error") && page.inbox.indexOf(m) >= seen; });
   assert.equal(answer.type, "term_created", answer.error);
-  var host = hosts().filter(function (pid) { return before.indexOf(pid) === -1; })[0];
-  assert.ok(host, "the terminal has a process of its own");
+  // A process just started can take a moment to read as one in /proc.
+  var started = function () { return hosts().filter(function (pid) { return before.indexOf(pid) === -1; }); };
+  await until(function () { return started().length > 0; }, "the terminal to have a process of its own");
+  var host = started()[0];
   process.kill(host, "SIGSTOP");
   held.push(host);
   return { id: answer.id, host: host };
