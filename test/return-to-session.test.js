@@ -272,6 +272,16 @@ var ROWS = [
     w = await restart(w);
     assert.equal(w.shown(w.connect()), moved);
   }],
+  ["AC5 a page closed after another one switched does not change where the person comes back", undefined, async function (w) {
+    var first = w.connect();
+    w.switchTo(first, "b");
+    var second = w.connect();
+    assert.equal(w.shown(second), "b");
+    w.switchTo(first, "c");
+    w.disconnect(second);
+    w = await restart(w);
+    assert.equal(w.shown(w.connect()), "c");
+  }],
   ["AC7 a session made private to somebody else is not opened and nothing of it is sent", undefined, async function (w) {
     var ws = w.connect(OTHER);
     w.switchTo(ws, "b");
