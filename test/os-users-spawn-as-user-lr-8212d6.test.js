@@ -993,7 +993,7 @@ var REWIND_CASES = [
   { id: "a preview starts Claude as the session's person", osUsers: true, owned: true, ask: "rewindPreview", account: true },
   { id: "an execute starts Claude as the session's person", osUsers: true, owned: true, ask: "rewindExecuteFiles", account: true },
   { id: "the session's own agent is asked, whatever the project's default", osUsers: true, owned: true, ask: "rewindPreview", account: true, defaultVendor: "codex" },
-  { id: "a session with no owner keeps the console's account", osUsers: true, owned: false, ask: "rewindPreview", account: false },
+  { id: "a session with no owner starts nothing", osUsers: true, owned: false, ask: "rewindPreview", refused: true },
   { id: "without os-users mode no account is named", osUsers: false, owned: true, ask: "rewindPreview", account: false },
 ];
 
@@ -1005,6 +1005,11 @@ REWIND_CASES.forEach(function (row) {
     try {
       var b = rewindBridge({ osUsers: row.osUsers, defaultVendor: row.defaultVendor });
       var session = { localId: 21, vendor: "claude", history: [], cliSessionId: "cli-21", ownerId: row.owned ? user.id : null };
+      if (row.refused) {
+        await assert.rejects(b.bridge[row.ask](session, "uuid-1"), { code: "OS_USER_SESSION_UNOWNED" });
+        assert.equal(b.created.length, 0);
+        return;
+      }
       await b.bridge[row.ask](session, "uuid-1");
       assert.equal(b.created.length, 1);
       assert.equal(b.created[0].vendor, "claude");
@@ -1198,7 +1203,7 @@ var CHANGE_SHOWN = /^-before\n\+after$/m;
 // expects no diff is refused, so no git is started for it.
 var DIFF_CASES = [
   { id: "for a session with an owner", owned: true, diff: CHANGE_SHOWN },
-  { id: "for a session with no owner", owned: false, diff: /nothing was started/, refused: true },
+  { id: "for a session with no owner", owned: false, refused: true },
 ];
 
 async function previewOf(repo, osUsers, ownerId) {
@@ -1214,10 +1219,13 @@ DIFF_CASES.forEach(function (row) {
     var made = repositoryWithDiffProgram();
     W = newWorld({ accounts: [acct], users: { [user.id]: user }, realGit: true });
     try {
-      var diff = await previewOf(made.repo, true, row.owned ? user.id : null);
+      if (row.refused) {
+        await assert.rejects(previewOf(made.repo, true, null), { code: "OS_USER_SESSION_UNOWNED" });
+        assert.deepEqual(allGitCalls(), [], "no git was started");
+      } else {
+        assert.match(await previewOf(made.repo, true, user.id), row.diff);
+      }
       assert.equal(fs.existsSync(made.marker), false, "the program the repository names did not run");
-      assert.match(diff, row.diff);
-      if (row.refused) assert.deepEqual(allGitCalls(), [], "no git was started");
     } finally {
       W = null;
     }
@@ -1289,15 +1297,15 @@ test("AC5 the identity lookup's own errors keep their meaning for the session id
   }
 });
 
-// --- Sessions with no owner keep today's behaviour (P6), and os-users off -------
+// --- Sessions with no owner, and os-users off ------------------------------------
 
-test("P6 a session with no ownerId is not refused by the owner check", async function () {
+test("a session with no ownerId is refused by the owner check", async function () {
   W = newWorld({});
   try {
     var b = makeBridge(true);
-    try { await b.bridge.startQuery({ localId: 12, vendor: "claude", history: [] }, "hello", undefined, null); } catch (e) { /* it goes on to start; the stand-in runtime stops it */ }
-    var owned = b.recorded.filter(function (m) { return m.type === "error" && /^OS_/.test(String(m.code)); });
-    assert.deepEqual(owned, []);
+    await b.bridge.startQuery({ localId: 12, vendor: "claude", history: [] }, "hello", undefined, null);
+    var codes = b.recorded.filter(function (m) { return m.type === "error"; }).map(function (m) { return m.code; });
+    assert.deepEqual(codes, ["OS_USER_SESSION_UNOWNED"]);
   } finally {
     W = null;
   }
