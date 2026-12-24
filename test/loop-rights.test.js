@@ -473,3 +473,20 @@ test("a connection with a user record is refused where there are no rights to as
   assert.equal(service.mayChange("alpha", server.people.alice.id, session, text.record.id), false);
   service.stop();
 });
+
+test("the choice to approve tools goes back when it is not taken", async function () {
+  var { bindApproveToolsToggle } = await import("../lib/public/modules/approve-tools-toggle.js");
+  var box = { checked: false };
+  var had = globalThis.document;
+  globalThis.document = { getElementById: function () { return box; } };
+  try {
+    [[false, true], [true, false]].forEach(function (row) {
+      bindApproveToolsToggle("x", true, function () { return row[0] ? undefined : false; });
+      box.checked = false;
+      box.onchange();
+      assert.equal(box.checked, row[1]);
+    });
+  } finally {
+    globalThis.document = had;
+  }
+});
