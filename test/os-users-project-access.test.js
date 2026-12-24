@@ -30,6 +30,8 @@ fs.writeFileSync(path.join(BIN, "setfacl"), [
   "echo \"$*|$(stat -L -c %i \"$last\")\" >> \"$SETFACL_CALLS\"",
   "",
 ].join("\n"), { mode: 0o755 });
+// A folder without entries beyond its mode.
+fs.writeFileSync(path.join(BIN, "getfacl"), "#!/bin/sh\nprintf 'user::rwx\\ngroup::r-x\\nother::r-x\\n'\n", { mode: 0o755 });
 process.env.PATH = BIN + path.delimiter + process.env.PATH;
 process.env.SETFACL_CALLS = CALLS;
 
