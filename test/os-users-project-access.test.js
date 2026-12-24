@@ -200,7 +200,7 @@ var ROWS = [
   { name: "setfacl fails", make: plain, run: "gr", failure: "setfacl: .: Read-only file system", calls: [],
     lines: function (s) {
       return ["grant", "revoke"].map(function (what) {
-        return "[os-users] Failed to " + what + " ACL access for alice on " + s.project + ": setfacl: .: Read-only file system\n";
+        return "[os-users] Failed to " + what + " ACL access for alice on " + s.project + ": setfacl: .: Read-only file system";
       });
     },
     results: function () { return new Array(2).fill({ ok: false, reason: "setfacl: .: Read-only file system" }); } },
