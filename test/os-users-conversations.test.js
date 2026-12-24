@@ -146,6 +146,7 @@ test.before(async function () {
       { key: "one", username: "one", linuxUser: ONE.name },
       { key: "two", username: "two", linuxUser: TWO.name },
       { key: "none", username: "none", role: "admin" },
+      { key: "head", username: "head", role: "admin", linuxUser: TWO.name },
     ],
     projects: [
       { slug: "p", visibility: "public", ownerKey: "one" },
@@ -661,6 +662,30 @@ test("another person's session is not offered for a fork, and is refused", async
     assert.equal(manager().sessions.size, count, row.name + ": no session");
     assert.equal(codexForks, forks, row.name + ": no thread forked");
   }
+});
+
+// --- A session of nobody ---
+
+// A stored session that belongs to nobody, with one turn the console holds.
+function nobodys(sessionId, words) {
+  var made = consoles(sessionId, words);
+  var session = manager().createSession({ vendor: "claude", activate: false });
+  session.cliSessionId = sessionId;
+  session.history.push({ type: "user_message", text: words }, { type: "message_uuid", uuid: made.userUuid, messageType: "user" },
+    { type: "delta", text: "reply to " + words });
+  session.messageUUIDs.push({ uuid: made.userUuid, type: "user", historyIndex: 1 });
+  manager().saveSessionFile(session);
+  return { session: session, uuid: made.replyUuid };
+}
+
+test("taking a session over tells each page on it whether it may fork it", async function () {
+  var made = nobodys(id("taken-while-seen"), "taken while two look");
+  var other = await open("none", made.session);
+  var taker = await open("head", made.session);
+  taker.send({ type: "take_over_session", localId: made.session.localId, scheduled: [] });
+  function owned(m) { return m.type === "session_has_owner" && m.localId === made.session.localId; }
+  assert.equal((await taker.waitFor(owned)).forkRefusal, "", "the new owner");
+  assert.match(String((await other.waitFor(owned)).forkRefusal), /only by the person it belongs to/, "somebody else who has it open");
 });
 
 // --- Where the copy into a person's account goes ---

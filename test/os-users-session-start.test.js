@@ -240,6 +240,24 @@ Object.keys(STARTS).forEach(function (name) {
   });
 });
 
+test("with one person, writing into a session of nobody says it may be forked now", async function () {
+  var session = seed(ctx, null);
+  var all = records;
+  records = [PEOPLE.admin];
+  writeUsers(true);
+  try {
+    var ws = page("admin", session);
+    ctx.handleMessage(ws, { type: "message", text: "hello" });
+    await pause(50);
+    assert.equal(session.ownerId, PEOPLE.admin.id);
+    assert.deepEqual(ws.inbox.filter(function (m) { return m.type === "session_has_owner"; }),
+      [{ type: "session_has_owner", localId: session.localId, mine: true, forkRefusal: "" }]);
+  } finally {
+    records = all;
+    writeUsers(true);
+  }
+});
+
 test("a message that waited for a query to end starts nothing once its session is nobody's", async function () {
   var session = seed(ctx, "owner");
   var before = starts.length;

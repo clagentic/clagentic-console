@@ -899,3 +899,22 @@ test("a message the agent could not be given goes back with its paste and image,
     global.FileReader = originalReader;
   }
 });
+
+test("a fork control already drawn follows what the server says when the session gets an owner", async function () {
+  var env = await setup(CAN_CANCEL);
+  var registry = await import(dom.moduleUrl("vendor-registry.js"));
+  var takeover = await import(dom.moduleUrl("session-takeover.js"));
+  var button = new FakeElement("button");
+  button.className = "msg-action-btn msg-action-fork";
+  els.messages.appendChild(button);
+  global.document.querySelectorAll = function (selector) { return els.messages.querySelectorAll(selector); };
+  [
+    { name: "somebody else's now", says: "Only its owner can fork it", off: true },
+    { name: "the person's own", says: "", off: false },
+  ].forEach(function (row) {
+    takeover.handleSessionHasOwner({ localId: env.sid, mine: !row.off, forkRefusal: row.says });
+    assert.equal(!!button.disabled, row.off, row.name);
+    assert.equal(registry.capabilityGate("fork").enabled, !row.off, row.name);
+    assert.equal(String(button.title).indexOf(row.says || "Fork") !== -1, true, row.name);
+  });
+});
