@@ -874,3 +874,28 @@ test("a turn that cannot be stopped is said to end by itself, with no stop offer
   assert.equal(chat(env).length, 1);
   assert.equal(frames(env, "stop").length, 0);
 });
+
+test("a message the agent could not be given goes back with its paste and image, beside what was typed since", async function () {
+  var env = await setup(CAN_CANCEL);
+  var originalFetch = global.fetch;
+  var originalReader = global.FileReader;
+  global.fetch = function () { return Promise.resolve({ ok: true, blob: function () { return Promise.resolve("blob"); } }); };
+  global.FileReader = function () {
+    var reader = this;
+    reader.readAsDataURL = function () { reader.result = "data:image/png;base64,aGk="; setImmediate(reader.onload); };
+  };
+  try {
+    env.ctx.inputEl.value = "typed since";
+    env.us.handleQueuedMessageCancelled({ type: "queued_message_cancelled", messageId: freshId(), result: "dropped", cause: "conversation_gone", sessionId: env.sid, text: "sent text", pastes: ["a paste"], imageCount: 1, images: [{ mediaType: "image/png", url: "/p/p/images/a.png" }] });
+    for (var i = 0; i < 6; i++) await new Promise(function (resolve) { setImmediate(resolve); });
+    assert.equal(env.ctx.inputEl.value, "sent text\n\ntyped since");
+    env.store.set({ processing: false });
+    env.input.sendMessage();
+    var frame = env.sent.filter(function (m) { return m.type === "message"; }).pop();
+    assert.deepEqual([frame.pastes, frame.images], [["a paste"], [{ mediaType: "image/png", data: "aGk=" }]]);
+    assert.ok(sysText().some(function (t) { return /not sent. It is back in your composer/.test(t); }));
+  } finally {
+    global.fetch = originalFetch;
+    global.FileReader = originalReader;
+  }
+});
