@@ -4,11 +4,12 @@ Clagentic Console is built on [Clay](https://github.com/chadbyte/clay) by Chad, 
 
 ### Browser libraries served by the console
 
-The page loads these from the console's own origin (`/vendor/`, `lib/vendor-assets.js`), each as an exact-pinned npm dependency. They keep their own licenses.
+The page loads these, at start or when first needed, from the console's own origin (`/vendor/`, `lib/vendor-assets.js`), each as an exact-pinned npm dependency. They keep their own licenses.
 
 | Library | Version | License |
 |---|---|---|
 | [DOMPurify](https://github.com/cure53/DOMPurify) (`dompurify`) | 3.5.2 | MPL-2.0 OR Apache-2.0 |
+| [material-file-icons](https://github.com/simonnilsson/material-file-icons) (`material-file-icons`) | 2.4.0 | MIT |
 | [highlight.js](https://highlightjs.org/) (`@highlightjs/cdn-assets`) | 11.13.0 | BSD-3-Clause |
 | [Lucide](https://lucide.dev) (`lucide`) | 0.468.0 | ISC |
 | [Twemoji](https://github.com/twitter/twemoji) (`twemoji`, script only) | 14.0.2 | MIT (code) |

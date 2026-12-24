@@ -33,6 +33,7 @@ var ASSETS = [
   { name: "addon-fit.js", ct: /^application\/javascript/, pkg: "@xterm/addon-fit", file: "lib/addon-fit.js" },
   { name: "addon-web-links.js", ct: /^application\/javascript/, pkg: "@xterm/addon-web-links", file: "lib/addon-web-links.js" },
   { name: "addon-webgl.js", ct: /^application\/javascript/, pkg: "@xterm/addon-webgl", file: "lib/addon-webgl.js" },
+  { name: "material-file-icons.js", ct: /^application\/javascript/, pkg: "material-file-icons", file: "dist/index.es.js", whenNeeded: true },
 ];
 
 // Paths that must be a 404: unknown names, a directory, traversal in plain and
@@ -172,7 +173,8 @@ test("index.html: the page-start scripts and stylesheet name this origin, in the
   var named = (INDEX_HTML.match(/(?:src|href)="\/vendor\/[^"]+"/g) || []).map(function (m) {
     return m.replace(/^(?:src|href)="\/vendor\//, "").replace(/"$/, "");
   });
-  assert.deepEqual(named, ASSETS.map(function (a) { return a.name; }));
+  // An asset loaded when first needed is imported by its module, not tagged.
+  assert.deepEqual(named, ASSETS.filter(function (a) { return !a.whenNeeded; }).map(function (a) { return a.name; }));
   // xterm's addons extend its global, and the addons and the modules read the
   // others, so the load order is part of the contract.
   var order = ["xterm.js", "addon-fit.js", "addon-web-links.js", "addon-webgl.js"].map(function (n) { return named.indexOf(n); });
