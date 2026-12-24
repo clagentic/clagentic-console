@@ -197,7 +197,11 @@ var SAFE_BY_HAND = [
   "old-socket-migration",
   "os-users-real-account",
   "project-access-units",
+  "release-list-betas-lr-01c6",
+  "security",
+  "session-list-avatars",
   "settings-verb-lr-b007d5",
+  "usage-verb-lr-acb147",
   "worktree-projects",
 ].map(function (name) { return path.join(__dirname, name + ".test.js"); });
 

@@ -1,4 +1,7 @@
 // Account usage store, the --usage verb wiring, and the codex missing-usedPercent fix.
+// First: a home of its own, also when this file is started by hand.
+require("./helpers/per-process-tmpdir");
+
 var test = require("node:test");
 var assert = require("node:assert/strict");
 var fs = require("fs");
