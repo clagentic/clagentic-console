@@ -28,7 +28,7 @@ test.before(async function () {
     users: [
       { key: "ada", username: "ada", role: "admin" },
       { key: "abe", username: "abe", role: "admin" },
-      { key: "uma", username: "uma" },
+      { key: "uma", username: "uma", permissions: { sessionDelete: true } },
     ],
     projects: projects.map(function (slug) { return { slug: slug, visibility: "public", ownerKey: "uma" }; }),
     beforeServer: standIns,
@@ -317,6 +317,42 @@ test("the first message into a new project is sent without a question", async fu
     assert.notEqual(made.localId, last);
     assert.equal(made.ownerId, H.people.ada.id, "theirs from the start");
     await writesWithoutBeingAsked(ada, "gone");
+  });
+});
+
+// Where a person is put after deleting the session on screen. Each row lists
+// what else the project holds, then the deleted one is the person's own.
+var AFTER_DELETION = [
+  { name: "a blank session of nobody is left alone", key: "ada", other: "blank", chosen: false },
+  { name: "a session of nobody with a history is chosen", key: "ada", other: "history", chosen: true },
+  { name: "one the person may not read is left alone", key: "uma", other: "history", chosen: false },
+];
+
+["delete_session", "bulk_delete_sessions"].forEach(function (type) {
+  AFTER_DELETION.forEach(function (row) {
+    test("after " + type + ", " + row.name, async function () {
+      var sm = contextOf(H, "gone").sm;
+      var c = await open("gone", row.key);
+      var own = seed("gone", row.key);
+      Array.from(sm.sessions.keys()).forEach(function (id) { if (id !== own.localId) sm.deleteSessionQuiet(id); });
+      var other = row.other === "blank" ? sm.createSession({ activate: false }) : seed("gone", null);
+      c.send({ type: "switch_session", id: own.localId });
+      await idle();
+      c.inbox.length = 0;
+      c.send(type === "delete_session" ? { type: type, id: own.localId } : { type: type, sessionIds: [own.localId] });
+      await idle();
+      var shown = of(c, "session_switched").pop();
+      assert.ok(shown, "put into a session");
+      if (row.chosen) {
+        assert.equal(shown.id, other.localId);
+      } else {
+        assert.notEqual(shown.id, other.localId);
+        assert.equal(sm.sessions.get(shown.id).ownerId, H.people[row.key].id);
+      }
+      assert.equal(other.ownerId, null);
+      c.ws.close();
+      await idle();
+    });
   });
 });
 
