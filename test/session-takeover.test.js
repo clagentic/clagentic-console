@@ -173,7 +173,7 @@ test("nothing is taken over or steered while a turn runs, and it can be once sto
   session.isProcessing = true;
   var ada = await open("turn", "ada", session);
   var question = await ask(ada, { type: "message", text: "into the turn", sendNow: true }, "session_unowned");
-  assert.equal(question.processing, true);
+  assert.deepEqual([question.processing, question.stoppable], [true, true]);
   var again = await ask(ada, takeOver(session), "session_unowned");
   assert.equal(again.processing, true);
   assert.equal(session.ownerId, null);
@@ -253,12 +253,18 @@ test("a message sent to be asked about is not carried out once another person ow
   assert.equal(session.queryInstance, null);
 });
 
-test("a turn the agent started itself counts as running", async function () {
+test("a turn the agent started itself counts as running, and no stop reaches it", async function () {
   var session = seed("turn", null, { vendor: "claude" });
   session.streamTurnOpen = true;
   var ada = await open("turn", "ada", session);
-  assert.equal((await ask(ada, takeOver(session), "session_unowned")).processing, true);
+  var question = await ask(ada, takeOver(session), "session_unowned");
+  assert.deepEqual([question.processing, question.stoppable], [true, false]);
   assert.equal(session.ownerId, null);
+  var stops = session.stopCount;
+  ada.send({ type: "stop" });
+  await idle();
+  assert.equal(session.stopCount, stops);
+  assert.equal(session.streamTurnOpen, true);
 });
 
 test("background work that taking over would end is named first, and ends with it", async function () {

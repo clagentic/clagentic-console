@@ -768,10 +768,11 @@ async function nobodysSession(processing) {
   env.store.set({ processing: !!processing });
   type(env, "carry on");
   env.answer = function (type, extra) {
+    if (type === "done") return env.takeover.handleTakeoverTurnEnded();
     var handlers = { session_unowned: "handleSessionUnowned", session_has_owner: "handleSessionHasOwner", session_takeover_refused: "handleTakeoverRefused" };
     env.takeover[handlers[type]](Object.assign({ type: type, localId: env.sid }, extra || {}));
   };
-  env.answer("session_unowned", { processing: !!processing, account: false, scheduled: [{ id: "in-1", preview: "nightly report", kind: "once", nextAt: 1000 }] });
+  env.answer("session_unowned", { processing: !!processing, stoppable: !!processing, account: false, scheduled: [{ id: "in-1", preview: "nightly report", kind: "once", nextAt: 1000 }] });
   return env;
 }
 
@@ -833,16 +834,43 @@ test("a message held back unasked goes back to the composer beside what was type
   assert.equal(env.ctx.inputEl.value, "first words\n\na later draft");
 });
 
-test("while a turn runs the page offers the stop, and asks once the turn has ended", async function () {
-  var env = await nobodysSession(true);
-  assert.match(inPage(".confirm-text").textContent, /a turn is running/);
-  click(".confirm-ok");
-  assert.equal(frames(env, "stop").length, 1);
-  assert.equal(frames(env, "take_over_session").length, 0);
+// The stop goes out whatever the page's own state says, and what is asked after
+// it is the server's fresh answer.
+var STOPS = [
+  { name: "the page shows the turn", own: true, end: function (env) { env.store.set({ processing: false }); } },
+  { name: "the page does not show the turn", own: false, end: function (env) { env.answer("done"); } },
+  { name: "the turn ended while the question was open", own: true, before: function (env) { env.answer("done"); }, end: function () {} },
+];
+
+STOPS.forEach(function (row) {
+  test("while a turn runs the page stops it and then asks again: " + row.name, async function () {
+    var env = await nobodysSession(true);
+    env.store.set({ processing: row.own });
+    assert.match(inPage(".confirm-text").textContent, /a turn is running/);
+    if (row.before) row.before(env);
+    click(".confirm-ok");
+    assert.equal(frames(env, "stop").length, 1);
+    assert.equal(frames(env, "take_over_session").length, 0);
+    assert.equal(inPage(".confirm-text"), null, "nothing is asked from the old answer");
+    row.end(env);
+    env.answer("done");
+    assert.equal(chat(env).length, 2, "asked again, once");
+    assert.equal(chat(env)[1].askFirst, true);
+    assert.equal(inPage(".confirm-text"), null);
+    env.answer("session_unowned", { processing: false, scheduled: [] });
+    assert.match(inPage(".confirm-text").textContent, /If you take it over/);
+    assert.equal(env.ctx.inputEl.value, "carry on");
+    assert.deepEqual(env.errors, [], "information, not an error");
+  });
+});
+
+test("a turn that cannot be stopped is said to end by itself, with no stop offered", async function () {
+  var env = await nobodysSession(false);
+  env.answer("session_unowned", { processing: true, stoppable: false, scheduled: [] });
   assert.equal(inPage(".confirm-text"), null);
-  assert.match(env.notes.join("\n"), /Stopping the turn/);
-  assert.deepEqual(env.errors, [], "information, not an error");
-  env.store.set({ processing: false });
-  assert.match(inPage(".confirm-text").textContent, /If you take it over/);
+  assert.match(env.errors.join("\n"), /ends by itself\. Send your message again/);
   assert.equal(env.ctx.inputEl.value, "carry on");
+  env.answer("done");
+  assert.equal(chat(env).length, 1);
+  assert.equal(frames(env, "stop").length, 0);
 });
