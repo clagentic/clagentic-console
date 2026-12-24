@@ -379,6 +379,9 @@ var TAKEOVERS = [
   { name: "loop_registry_save_files", send: function (id) { return { type: "loop_registry_save_files", id: id, prompt: "from bob" }; } },
   { name: "loop_registry_convert", send: function (id) { return { type: "loop_registry_convert", id: id }; } },
   { name: "loop_registry_toggle on", before: function (id) { engine.loopRegistry.toggleEnabled(id); }, send: function (id) { return { type: "loop_registry_toggle", id: id }; } },
+  // The project folder is no git repository, so neither run gets as far as a session.
+  { name: "loop_start", state: draft, send: function () { return { type: "loop_start" }; } },
+  { name: "loop_registry_rerun", send: function (id) { return { type: "loop_registry_rerun", id: id }; } },
 ];
 
 function assertTaken(record) {
@@ -392,7 +395,7 @@ test("a loop taken over keeps who made it, and who took it and when", async func
   for (var row of TAKEOVERS) {
     await t.test(row.name, async function () {
       var id = seed();
-      setState({});
+      setState(row.state ? row.state(id) : {});
       if (row.before) row.before(id);
       alice.inbox.length = 0;
       bob.send(row.send(id));

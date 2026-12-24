@@ -12,6 +12,8 @@ var harness = require("./access-harness");
 var { removeTempHome } = require("./helpers/remove-temp-home");
 
 var server, ctx, session, people, access;
+// What the server's own service handed on for delivery; no turn is started.
+var delivered = [];
 
 function inAnHour() { return Date.now() + 3600000; }
 
@@ -20,6 +22,15 @@ test.before(async function () {
     users: ["alice", "bob", "carol"].map(function (n) { return { key: n, username: n }; })
       .concat({ key: "root", username: "root", role: "admin" }),
     projects: [{ slug: "alpha", ownerKey: "alice", visibility: "public" }],
+    beforeServer: function () {
+      var mod = require("../lib/session-input");
+      var create = mod.createSessionInput;
+      mod.createSessionInput = function (deps) {
+        var made = create(deps);
+        made.fireScheduled = function (req) { delivered.push(req.prompt); return { ok: true, result: "delivered" }; };
+        return made;
+      };
+    },
   });
   server.relay.forEachProject(function (c) { ctx = c; });
   people = {};
@@ -77,15 +88,24 @@ test("another reader of the session is refused and told", async function (t) {
   }
 });
 
-test("the author, the session's owner and an administrator cancel it", async function (t) {
-  for (var who of ["bob", "alice", "root"]) {
-    await t.test(who, async function () {
-      clear();
-      var made = await scheduleAs("bob", "cancel me");
-      people[who].send({ type: "cancel_scheduled_message", id: made.id });
-      await harness.settle(150);
-      assert.equal(armed().length, 0);
-    });
+var ALLOWED = [
+  { name: "cancel", type: "cancel_scheduled_message", sent: [] },
+  { name: "send at once", type: "send_scheduled_now", sent: ["mine to act on"] },
+];
+
+test("the author, the session's owner and an administrator cancel it or send it at once", async function (t) {
+  for (var row of ALLOWED) {
+    for (var who of ["bob", "alice", "root"]) {
+      await t.test(row.name + " by " + who, async function () {
+        clear();
+        var made = await scheduleAs("bob", "mine to act on");
+        delivered.length = 0;
+        people[who].send({ type: row.type, id: made.id });
+        await harness.settle(150);
+        assert.equal(armed().length, 0);
+        assert.deepEqual(delivered, row.sent);
+      });
+    }
   }
 });
 
