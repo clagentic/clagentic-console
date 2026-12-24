@@ -34,4 +34,12 @@ function writeConfig(names) {
   return started;
 }
 
-module.exports = { writeConfig: writeConfig };
+// A codex the lookup finds, so the console offers Codex. Nothing runs it: the
+// app-server is stood in for.
+function standInCodex() {
+  var binary = path.join(process.env.CLAGENTIC_CONSOLE_HOME, "codex");
+  fs.writeFileSync(binary, "#!/bin/sh\necho 'codex-cli 0.162.1'\n", { mode: 0o755 });
+  process.env.CLAGENTIC_CONSOLE_CODEX_PATH = binary;
+}
+
+module.exports = { writeConfig: writeConfig, standInCodex: standInCodex };

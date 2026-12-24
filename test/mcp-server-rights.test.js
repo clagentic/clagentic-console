@@ -10,6 +10,26 @@ var harness = require("./access-harness");
 var standIn = require("./helpers/mcp-stand-in");
 
 var BROWSER_TOOL = { name: "browser_only", description: "d", inputSchema: { type: "object", properties: {} } };
+// Codex's app-server, seen at its seam: what each one was started with. Patched
+// before anything loads the adapter, which binds the class on require.
+var codexServers = [];
+function FakeAppServer(executablePath, opts) {
+  this.opts = opts || {};
+  this.resolution = { path: executablePath, version: "0.162.1", source: "path" };
+  codexServers.push(this);
+}
+["stop", "notify", "respond", "removeEventHandler", "updateHandlerThreadId"].forEach(function (name) { FakeAppServer.prototype[name] = function () {}; });
+FakeAppServer.prototype.addEventHandler = function () { return {}; };
+FakeAppServer.prototype.start = function () { this.started = true; return Promise.resolve(); };
+FakeAppServer.prototype.send = function (method) {
+  if (method === "initialize") return Promise.resolve({ userAgent: "clagentic-console/0.162.1 (test)" });
+  if (method === "model/list") return Promise.resolve({ data: [{ model: "m", displayName: "M", isDefault: true }] });
+  if (method === "skills/list") return Promise.resolve({ data: [] });
+  return Promise.resolve({});
+};
+function codexHostServers() {
+  return Object.keys((codexServers[codexServers.length - 1].opts.config || {}).mcp_servers || {});
+}
 var H = null;
 var enabled = Object.create(null); // slug -> the project's switched-on servers
 var writes = [];
@@ -26,7 +46,11 @@ test.before(async function () {
       onGetProjectMcpServers: function (slug) { return (enabled[slug] || []).slice(); },
       onSetProjectMcpServers: function (slug, list) { writes.push(slug); enabled[slug] = list.slice(); },
     },
-    beforeServer: function () { standIn.writeConfig(["stand"]); },
+    beforeServer: function () {
+      standIn.writeConfig(["stand", "other"]);
+      standIn.standInCodex();
+      require("../lib/yoke/codex-app-server").CodexAppServer = FakeAppServer;
+    },
   });
 });
 
@@ -97,6 +121,46 @@ test("a host server keeps its name against a browser's server", async function (
   var state = await next(c, from, function (m) {
     return m.type === "mcp_servers_state" && m.servers.some(function (s) { return s.browserServerLeftOut; });
   });
-  assert.deepEqual(state.servers.map(function (s) { return [s.name, s.source]; }), [["stand", "local"]]);
+  var named = state.servers.filter(function (s) { return s.name === "stand"; });
+  assert.deepEqual(named.map(function (s) { return s.source; }), ["local"]);
   c.ws.close();
+});
+
+test("Codex is handed, and can call, only the servers switched on for the project", async function () {
+  enabled.alpha = ["stand"];
+  var c = await open("admin");
+  var from = c.inbox.length;
+  c.send({ type: "get_vendor_models", vendor: "codex" });
+  await next(c, from, function (m) { return m.type === "model_info" && m.vendor === "codex"; });
+  assert.deepEqual(codexHostServers(), ["stand"]);
+  c.ws.close();
+
+  // Calls go over the console's bridge, which serves none of the host's.
+  var cred = require("../lib/mcp-bridge-credential");
+  var ctx = null;
+  H.relay.forEachProject(function (p, slug) { if (slug === "alpha") ctx = p; });
+  var header = {};
+  header[cred.HEADER_NAME] = cred.credentialFor("alpha", ctx.sm.createSession({ ownerId: H.people.admin.id, activate: false }));
+  var listed = await H.request("POST", "/p/alpha/api/mcp-bridge", null, { action: "list_tools" }, header);
+  assert.ok(!/"server":"(stand|other)"/.test(listed.body), listed.body);
+  var called = await H.request("POST", "/p/alpha/api/mcp-bridge", null, { action: "call_tool", server: "other", tool: "ping", args: {} }, header);
+  assert.match(called.body, /Tool not found: other\/ping/);
+});
+
+test("a switch reaches the next Codex process of the project", async function (t) {
+  var on = ["stand"];
+  var adapter = require("../lib/yoke/adapters/codex").createCodexAdapter({
+    cwd: H.dirs.alpha, slug: "alpha", getEnabledMcpServers: function () { return on; },
+  });
+  t.after(function () { return adapter.shutdown(); });
+  var rows = [
+    { name: "as switched on", on: ["stand"] },
+    { name: "one more", on: ["stand", "other"] },
+    { name: "none", on: [] },
+  ];
+  for (var row of rows) {
+    on = row.on;
+    await adapter.supportedModels({ runtimeEnv: null });
+    assert.deepEqual(codexHostServers(), row.on.slice().sort(), row.name);
+  }
 });
