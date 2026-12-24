@@ -142,6 +142,7 @@ async function startConsole(name, osUsersMode, projects) {
     CLAGENTIC_CONSOLE_CONFIG: path.join(data, "daemon.json"),
     CLAGENTIC_CONSOLE_TEST_PROJECTS: made,
     HOME: consoleHome,
+    USERPROFILE: consoleHome,
     PATH: bin + path.delimiter + process.env.PATH,
   });
   delete env.SUDO_USER;
