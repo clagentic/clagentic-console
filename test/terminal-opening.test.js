@@ -1,8 +1,9 @@
 "use strict";
-// What happens to a terminal while it is still opening, through a real
-// Clagentic: Console server with real sign-ins and sockets. The process of a
-// terminal is held still (SIGSTOP) while a row acts, so that the terminal is
-// opening for certain. Linux only.
+// What happens to a terminal while it is still opening, and with a terminal
+// message that lacks a field or carries the wrong kind of one, through a real
+// Clagentic: Console server with real sign-ins and sockets. Where a row needs a
+// terminal that is opening for certain, its process is held still (SIGSTOP)
+// while the row acts. Linux only.
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
@@ -71,7 +72,7 @@ async function admin(method, urlPath, body) {
 test.before(async function () {
   if (LINUX) return;
   process.env.SHELL = "/bin/bash";
-  var people = ["admin", "typist", "many"].concat(ROWS);
+  var people = ["admin", "typist", "many", "fields"].concat(ROWS);
   server = await harness.start({
     users: people.map(function (key) { return { key: key, username: key, role: key === "admin" ? "admin" : "user", permissions: PERMS }; }),
     projects: people.map(function (key) { return { slug: "p-" + key, visibility: "private", ownerKey: "admin", allowedKeys: [key] }; }),
@@ -205,4 +206,111 @@ test("terminals that are still opening count towards the limit", { skip: LINUX }
     page.send({ type: "term_close", id: t.id });
   });
   await until(function () { return hosts().length === 0; }, "the terminals' processes to end");
+});
+
+// --- Messages with a missing or wrong field ------------------------------------
+
+// Neither a number nor text can be made of it.
+var NO_VALUE = { toString: 1, valueOf: 1 };
+
+// Each row is one message about an open terminal; `n` is that terminal's number.
+var BAD = [
+  ["term_input without data", function (n) { return { type: "term_input", id: n }; }],
+  ["term_input with null data", function (n) { return { type: "term_input", id: n, data: null }; }],
+  ["term_input with a number as data", function (n) { return { type: "term_input", id: n, data: 5 }; }],
+  ["term_input with an object as data", function (n) { return { type: "term_input", id: n, data: {} }; }],
+  ["term_input with a list as data", function (n) { return { type: "term_input", id: n, data: [120, 13] }; }],
+  ["term_input without an id", function () { return { type: "term_input", data: "x" }; }],
+  ["term_input with an object as id", function () { return { type: "term_input", id: NO_VALUE, data: "x" }; }],
+  ["term_resize without a size", function (n) { return { type: "term_resize", id: n }; }],
+  ["term_resize with text as size", function (n) { return { type: "term_resize", id: n, cols: "90", rows: "20" }; }],
+  ["term_resize with a fraction as size", function (n) { return { type: "term_resize", id: n, cols: 0.5, rows: 20 }; }],
+  ["term_resize with a size no terminal has", function (n) { return { type: "term_resize", id: n, cols: 1e9, rows: 20 }; }],
+  ["term_resize with an object as columns", function (n) { return { type: "term_resize", id: n, cols: NO_VALUE, rows: 20 }; }],
+  ["term_resize with an object as rows", function (n) { return { type: "term_resize", id: n, cols: 90, rows: NO_VALUE }; }],
+  ["term_resize without an id", function () { return { type: "term_resize", cols: 90, rows: 20 }; }],
+  ["term_rename without a title", function (n) { return { type: "term_rename", id: n }; }],
+  ["term_rename with a number as title", function (n) { return { type: "term_rename", id: n, title: 7 }; }],
+  ["term_rename with an object as title", function (n) { return { type: "term_rename", id: n, title: NO_VALUE }; }],
+  ["term_rename without an id", function () { return { type: "term_rename", title: "x" }; }],
+  ["term_attach without an id", function () { return { type: "term_attach" }; }],
+  ["term_attach with an object as id", function () { return { type: "term_attach", id: NO_VALUE }; }],
+  ["term_detach without an id", function () { return { type: "term_detach" }; }],
+  ["term_detach with an object as id", function () { return { type: "term_detach", id: NO_VALUE }; }],
+  ["term_close without an id", function () { return { type: "term_close" }; }],
+  ["term_close with an object as id", function () { return { type: "term_close", id: NO_VALUE }; }],
+  ["term_close with a list as id", function (n) { return { type: "term_close", id: [n] }; }],
+];
+
+var fields = null;
+
+// Asks the shell its size, and answers once it has.
+var asked = 0;
+async function sizeOf(page, n) {
+  var mark = "size" + (++asked);
+  page.send({ type: "term_input", id: n, data: "echo " + mark.slice(0, 2) + "''" + mark.slice(2) + " $(stty size)\r" });
+  var found;
+  await until(function () {
+    found = new RegExp(mark + " (\\d+ \\d+)").exec(outputOf(page));
+    return found;
+  }, "the shell's size");
+  return found[1];
+}
+
+async function newTerminal(page, message) {
+  var seen = page.inbox.length;
+  page.send(message);
+  var answer = await page.waitFor(function (m) { return (m.type === "term_created" || m.type === "term_error") && page.inbox.indexOf(m) >= seen; });
+  assert.equal(answer.type, "term_created", answer.error);
+  return answer.id;
+}
+
+BAD.forEach(function (row, k) {
+  test("nothing changes and the terminal goes on after " + row[0], { skip: LINUX }, async function () {
+    if (!fields) {
+      var first = await open("p-fields", "fields");
+      fields = { page: first, id: await newTerminal(first, { type: "term_create", cols: 80, rows: 24 }), size: "24 80", title: "Terminal 1" };
+    }
+    var page = fields.page;
+    var n = fields.id;
+    // The server closes a page that sends more than 60 messages in a second.
+    await sleep(200);
+    page.send({ type: "context_sources_save", active: ["term:" + n] });
+    await sizeOf(page, n);
+    var seen = page.inbox.length;
+    page.send(row[1](n));
+    assert.equal(await sizeOf(page, n), fields.size, "the size");
+    var said = page.inbox.slice(seen).map(function (m) { return m.type; });
+    assert.equal(said.indexOf("error"), -1, "the message did not fail");
+    assert.equal(said.indexOf("context_sources_state"), -1, "the context sources are as they were");
+    assert.deepEqual((await terminalsOf("p-fields")).map(function (t) { return t.title; }), [fields.title]);
+    // What a message with its fields does is as before.
+    fields.size = (20 + k) + " " + (90 + k);
+    fields.title = "row " + k;
+    page.send({ type: "term_resize", id: n, cols: 90 + k, rows: 20 + k });
+    page.send({ type: "term_rename", id: n, title: fields.title });
+    assert.equal(await sizeOf(page, n), fields.size);
+    assert.deepEqual((await terminalsOf("p-fields")).map(function (t) { return t.title; }), [fields.title]);
+  });
+});
+
+var SIZES = [
+  ["no size", {}],
+  ["text as size", { cols: "wide", rows: "tall" }],
+  ["objects as size", { cols: NO_VALUE, rows: NO_VALUE }],
+  ["sizes no terminal has", { cols: -5, rows: 0.5 }],
+];
+
+SIZES.forEach(function (row) {
+  test("a terminal of the usual size opens for a term_create with " + row[0], { skip: LINUX }, async function () {
+    var page = fields.page;
+    var seen = page.inbox.length;
+    var n = await newTerminal(page, Object.assign({ type: "term_create" }, row[1]));
+    assert.equal(await sizeOf(page, n), "24 80");
+    assert.equal(page.inbox.slice(seen).some(function (m) { return m.type === "error"; }), false);
+    page.send({ type: "term_close", id: n });
+    await until(function () {
+      return page.inbox.some(function (m, i) { return i >= seen && m.type === "term_closed" && m.id === n; });
+    }, "the terminal to close");
+  });
 });
