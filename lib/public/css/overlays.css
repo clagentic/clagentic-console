@@ -667,6 +667,9 @@ button.top-bar-pill.pill-accent:hover { background: color-mix(in srgb, var(--acc
 
 .rewind-modal-body p { margin: 0 0 var(--space-5); }
 
+#rewind-refusal { margin: 0 0 var(--space-5); color: var(--error); }
+#rewind-confirm:disabled { opacity: 0.35; cursor: not-allowed; }
+
 #rewind-mode-options {
   display: flex;
   flex-direction: column;

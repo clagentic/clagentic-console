@@ -223,7 +223,7 @@ test("/rewind, the rewind mode and an open confirmation are off too", function (
   buttons()[0].click();
   assert.deepEqual(sent, []);
 
-  assert.deepEqual(notes, [REASON]);
+  assert.deepEqual(notes, [REASON, REASON], "one for the command, one for the press");
 
   show(2);
   enter("/rewind");
