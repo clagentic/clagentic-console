@@ -101,7 +101,7 @@ jobs:
         run: |
           sudo useradd --create-home console-test-account
           sudo env "PATH=$PATH" "HOME=$(sudo mktemp -d)" CLAGENTIC_CONSOLE_TEST_ACCOUNT=console-test-account \
-            "$(command -v node)" --require ./test/helpers/per-process-tmpdir.js --test test/os-users-real-account.test.js
+            "$(command -v node)" --require ./test/helpers/per-process-tmpdir.js --test test/os-users-real-account.test.js test/os-users-lite.test.js
 
   test-gate:
     # Fail-closed aggregation: `needs: test` + `if: always()` means this job
