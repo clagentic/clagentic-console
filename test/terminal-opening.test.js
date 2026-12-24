@@ -219,7 +219,7 @@ var BAD = [
   ["term_input with null data", function (n) { return { type: "term_input", id: n, data: null }; }],
   ["term_input with a number as data", function (n) { return { type: "term_input", id: n, data: 5 }; }],
   ["term_input with an object as data", function (n) { return { type: "term_input", id: n, data: {} }; }],
-  ["term_input with a list as data", function (n) { return { type: "term_input", id: n, data: [120, 13] }; }],
+  ["term_input with a list as data", function (n) { return { type: "term_input", id: n, data: [122, 113] }; }],
   ["term_input without an id", function () { return { type: "term_input", data: "x" }; }],
   ["term_input with an object as id", function () { return { type: "term_input", id: NO_VALUE, data: "x" }; }],
   ["term_resize without a size", function (n) { return { type: "term_resize", id: n }; }],
@@ -265,32 +265,37 @@ async function newTerminal(page, message) {
   return answer.id;
 }
 
+// Resizes and renames as a page does, and checks that both took.
+async function setAndCheck(page, n, cols, rows, title) {
+  page.send({ type: "term_resize", id: n, cols: cols, rows: rows });
+  page.send({ type: "term_rename", id: n, title: title });
+  await unchanged(page, n, rows + " " + cols, title);
+}
+
+async function unchanged(page, n, size, title) {
+  assert.equal(await sizeOf(page, n), size, "the size");
+  assert.deepEqual((await terminalsOf("p-fields")).map(function (t) { return t.title; }), [title]);
+}
+
 BAD.forEach(function (row, k) {
   test("nothing changes and the terminal goes on after " + row[0], { skip: LINUX }, async function () {
     if (!fields) {
       var first = await open("p-fields", "fields");
-      fields = { page: first, id: await newTerminal(first, { type: "term_create", cols: 80, rows: 24 }), size: "24 80", title: "Terminal 1" };
+      fields = { page: first, id: await newTerminal(first, { type: "term_create", cols: 80, rows: 24 }) };
     }
     var page = fields.page;
     var n = fields.id;
     // The server closes a page that sends more than 60 messages in a second.
     await sleep(200);
+    await setAndCheck(page, n, 90 + k, 20 + k, "before " + k);
     page.send({ type: "context_sources_save", active: ["term:" + n] });
-    await sizeOf(page, n);
     var seen = page.inbox.length;
     page.send(row[1](n));
-    assert.equal(await sizeOf(page, n), fields.size, "the size");
+    await unchanged(page, n, (20 + k) + " " + (90 + k), "before " + k);
     var said = page.inbox.slice(seen).map(function (m) { return m.type; });
     assert.equal(said.indexOf("error"), -1, "the message did not fail");
     assert.equal(said.indexOf("context_sources_state"), -1, "the context sources are as they were");
-    assert.deepEqual((await terminalsOf("p-fields")).map(function (t) { return t.title; }), [fields.title]);
-    // What a message with its fields does is as before.
-    fields.size = (20 + k) + " " + (90 + k);
-    fields.title = "row " + k;
-    page.send({ type: "term_resize", id: n, cols: 90 + k, rows: 20 + k });
-    page.send({ type: "term_rename", id: n, title: fields.title });
-    assert.equal(await sizeOf(page, n), fields.size);
-    assert.deepEqual((await terminalsOf("p-fields")).map(function (t) { return t.title; }), [fields.title]);
+    await setAndCheck(page, n, 90, 20, "after " + k);
   });
 });
 
