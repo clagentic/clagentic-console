@@ -245,6 +245,48 @@ test("an ordinary shell file gets the PATH line", { skip: SKIP }, async function
   });
 });
 
+test("only the worktrees inside a shared project are projects and get a grant", { skip: SKIP }, function () {
+  var info = account();
+  var daemonProjects = require("../lib/daemon-projects");
+  var top = fs.mkdtempSync(path.join(fs.realpathSync(SANDBOX), "worktrees-"));
+  fs.chmodSync(top, 0o755);
+  var repo = path.join(top, "repo");
+  var inside = path.join(repo, "inside");
+  var moved = path.join(repo, "moved");
+  var outside = path.join(rootFolder().folder, "moved");
+  fs.mkdirSync(outside);
+  var git = function () {
+    childProcess.execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid"].concat(Array.prototype.slice.call(arguments)), { stdio: "pipe", env: { PATH: process.env.PATH, HOME: SANDBOX, GIT_CONFIG_NOSYSTEM: "1" } });
+  };
+  git("init", "-q", repo);
+  git("-C", repo, "commit", "-q", "--allow-empty", "-m", "first");
+  git("-C", repo, "worktree", "add", "-q", inside, "-b", "inside");
+  git("-C", repo, "worktree", "add", "-q", moved, "-b", "moved");
+  give(repo, info);
+  // The account rewrites where the repository says its worktree is.
+  childProcess.execFileSync("sh", ["-c", "echo \"$1\" > \"$2\"", "sh", path.join(outside, ".git"), path.join(repo, ".git", "worktrees", "moved", "gitdir")], { uid: info.uid, gid: info.gid });
+
+  var bin = fs.mkdtempSync(path.join(SANDBOX, "setfacl-"));
+  var calls = path.join(bin, "calls");
+  fs.writeFileSync(path.join(bin, "setfacl"), "#!/bin/sh\npwd -P >> '" + calls + "'\n", { mode: 0o755 });
+  var savedPath = process.env.PATH;
+  process.env.PATH = bin + path.delimiter + savedPath;
+  var projects = [];
+  var relay = {
+    addProject: function (cwd) { projects.push(cwd); }, removeProject: function () {},
+    broadcastAll: function () {}, getProjects: function () { return []; },
+  };
+  try {
+    daemonProjects.scanAndRegisterWorktrees(relay, repo, "shared", null, null, { osUsers: true });
+    projects.forEach(function (cwd) { assert.equal(require("../lib/os-users").grantProjectAccess(cwd, ACCOUNT).ok, true); });
+    assert.deepEqual(projects, [inside]);
+    assert.deepEqual(Array.from(new Set(fs.readFileSync(calls, "utf8").trim().split("\n"))), [inside]);
+  } finally {
+    daemonProjects.cleanupWorktreesForParent(relay, "shared");
+    process.env.PATH = savedPath;
+  }
+});
+
 // The rows below run a console from its program folder inside its data folder,
 // with the modes of an installed console (helpers/installed-console.js). A
 // checkout everybody can read says nothing about what an account can reach.
