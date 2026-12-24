@@ -75,7 +75,7 @@ test("the rewind preview's diff runs no program the repository names, and shows 
   assert.match(out.diffs["file.txt"], /^-before\n\+after$/m);
 });
 
-test("lite enroll and unenroll run as the person who asks", { skip: SKIP }, async function () {
+test("lite enroll and unenroll run as the project's owner", { skip: SKIP }, async function () {
   var info = account();
   var bin = fs.mkdtempSync(path.join(SANDBOX, "bin-"));
   fs.chmodSync(bin, 0o755);
@@ -85,13 +85,14 @@ test("lite enroll and unenroll run as the person who asks", { skip: SKIP }, asyn
   process.env.PATH = bin + path.delimiter + savedPath;
   try {
     var lite = require("../lib/project-sessions-lite").attachLiteIntegration({
-      cwd: SANDBOX, slug: "real",
+      cwd: SANDBOX, slug: "real", osUsers: true,
       sendTo: function (ws, msg) { if (ws.answer && msg.type !== "lite_project_status") ws.answer(msg); },
       settingsGate: { refuse: function () { return false; } },
-      getOsUserInfoForWs: function () { return require("../lib/os-users").resolveOsUserInfo(ACCOUNT); },
+      projectAccess: { resolve: function () { return { visibility: "private", ownerId: USER.id, allowedUsers: [] }; } },
+      usersModule: { findUserById: function () { return USER; } },
     });
     for (var verb of ["enroll", "unenroll"]) {
-      var res = await new Promise(function (resolve) { lite.handleLiteMessage({ answer: resolve }, { type: "lite_" + verb + "_project" }); });
+      var res = await new Promise(function (resolve) { lite.handleLiteMessage({ answer: resolve, _clagenticUser: USER }, { type: "lite_" + verb + "_project" }); });
       assert.equal(res.ok, true, res.error);
     }
   } finally {
