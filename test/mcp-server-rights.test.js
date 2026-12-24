@@ -9,6 +9,7 @@ var path = require("path");
 var harness = require("./access-harness");
 var standIn = require("./helpers/mcp-stand-in");
 
+var BROWSER_TOOL = { name: "browser_only", description: "d", inputSchema: { type: "object", properties: {} } };
 var H = null;
 var enabled = Object.create(null); // slug -> the project's switched-on servers
 var writes = [];
@@ -66,4 +67,36 @@ test("switching a tool server is a project setting", async function () {
     assert.deepEqual(said.map(function (m) { return m.text; }), row.refused ? ["Project settings access is not permitted"] : [], row.name);
     c.ws.close();
   }
+});
+
+test("a host server keeps its name against a browser's server", async function (t) {
+  // The proxy set a session is given, over the host's own process manager.
+  var localMcp = require("../lib/mcp-local").createLocalMcp();
+  t.after(function () { localMcp.shutdown(); });
+  await new Promise(function (resolve) { localMcp.initialize(resolve); });
+  var mcp = require("../lib/project-mcp").attachMcp({
+    send: function () {},
+    sendTo: function () {},
+    slug: "alpha",
+    browser: { forSession: function () { return { servers: { stand: { name: "stand", enabled: true, tools: [BROWSER_TOOL] } } }; } },
+    getEnabledMcpServers: function () { return ["stand"]; },
+    setEnabledMcpServers: function () {},
+    localMcp: localMcp,
+  });
+  var server = mcp.getMcpServers({ localId: 1 }).stand;
+  var find = require("../lib/mcp-tool-schema").findRegisteredTool;
+  assert.ok(find(server, "ping"), "the host's tools");
+  assert.ok(!find(server, "browser_only"), "not the browser's");
+
+  // And what the page is shown.
+  enabled.alpha = ["stand"];
+  var c = await open("admin");
+  var from = c.inbox.length;
+  c.send({ type: "mcp_servers_available", hostConnected: true, servers: [{ name: "stand", tools: [BROWSER_TOOL] }] });
+  c.send({ type: "mcp_toggle_server", name: "stand", enabled: true });
+  var state = await next(c, from, function (m) {
+    return m.type === "mcp_servers_state" && m.servers.some(function (s) { return s.browserServerLeftOut; });
+  });
+  assert.deepEqual(state.servers.map(function (s) { return [s.name, s.source]; }), [["stand", "local"]]);
+  c.ws.close();
 });
