@@ -630,7 +630,8 @@ test("nothing is lost when the process of a terminal is stopped as its shell end
     m.write(session.id, "stty -echo; echo rea''dy; until [ -e go ]; do sleep 0.01; done; cat text; exit\r");
     await until(function () { return /ready\r\n/.test(viewer.text.join("")); }, "the shell");
     host = hostsOf(process.pid)[0];
-    var shell = workingIn(dir).filter(function (pid) { return statOf(pid).ppid === host; })[0];
+    // A process gone since it was listed is not the shell.
+    var shell = workingIn(dir).filter(function (pid) { var stat = statOf(pid); return !!stat && stat.ppid === host; })[0];
     assert.ok(host && shell, "the terminal and its shell are running");
     process.kill(host, "SIGSTOP");
     fs.writeFileSync(path.join(dir, "go"), "");
