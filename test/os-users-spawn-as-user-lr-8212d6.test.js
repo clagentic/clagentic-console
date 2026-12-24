@@ -444,11 +444,35 @@ async function liteRound(ctx, verb, user) {
   return ws.inbox.filter(function (m) { return m.type === type; })[0];
 }
 
+// In os-users mode Lite runs as the project's owner, so these rows open a
+// project owned by the account under test. What the account is asked for
+// Lite's path gets LITE_PROGRAM as its answer.
+var LITE_PROGRAM = "/opt/lite/bin/clagentic-lite";
+var liteOwner = null;
+
+function liteCtx(user) {
+  liteOwner = user.id;
+  if (!contexts.lite) {
+    contexts.lite = require("../lib/project").createProjectContext({
+      cwd: PROJ, slug: "spawn-lite", title: "spawn-lite", debug: false, currentVersion: "0.0.0", osUsers: true,
+      notificationsModule: { handleNotificationMessage: function () { return false; }, sendConnectionState: function () {} },
+      projectAccess: require("../lib/project-access").createProjectAccess({
+        users: usersModule,
+        onGetProjectAccess: function () { return { visibility: "private", ownerId: liteOwner, allowedUsers: [] }; },
+        isMultiUser: function () { return false; },
+      }),
+    });
+  }
+  return contexts.lite;
+}
+
 function liteSite(verb) {
   return {
-    id: "lite " + verb, want: "clagentic-lite",
+    id: "lite " + verb, want: LITE_PROGRAM, output: LITE_PROGRAM,
     drive: async function (acct) {
-      var res = await liteRound(ctxFor(true), verb, userOf(acct));
+      var user = userOf(acct);
+      W.users[user.id] = user;
+      var res = await liteRound(liteCtx(user), verb, user);
       return { refused: res.ok ? null : res.error };
     },
   };
@@ -733,14 +757,14 @@ var ACQUIRE_SITES = [
   {
     id: "lite enroll", needsUser: true,
     run: async function (shape) {
-      assertNamed(shape, (await liteRound(ctxFor(true), "enroll", shape.user)).error);
+      assertNamed(shape, (await liteRound(liteCtx(shape.user), "enroll", shape.user)).error);
       return 0;
     },
   },
   {
     id: "lite unenroll", needsUser: true,
     run: async function (shape) {
-      assertNamed(shape, (await liteRound(ctxFor(true), "unenroll", shape.user)).error);
+      assertNamed(shape, (await liteRound(liteCtx(shape.user), "unenroll", shape.user)).error);
       return 0;
     },
   },
