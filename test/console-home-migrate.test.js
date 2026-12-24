@@ -499,6 +499,16 @@ var ROWS = [
     },
   },
   {
+    name: "a folder a retry has to make directly in console/ is owner-only",
+    run: function (h) {
+      h.write("sessions/s.jsonl", "a");
+      h.write("console/.migrated", JSON.stringify({ version: 2, failed: [path.join("sessions", "s.jsonl")] }));
+      h.run();
+      assert.equal(h.read("console/sessions/s.jsonl"), "a");
+      if (POSIX) assert.equal(fs.statSync(h.at("console/sessions")).mode & 0o777, 0o700);
+    },
+  },
+  {
     name: "a retry and the trigger step leave the links still to be looked for",
     posix: true,
     run: function (h) {
