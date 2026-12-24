@@ -1,6 +1,7 @@
 "use strict";
 // Importing and forking a session on a console with several users and no Linux
-// account per person: through a real server, real sign-ins and sockets, and
+// account per person, where only administrators list and import conversations
+// made in a terminal: through a real server, real sign-ins and sockets, and
 // Claude's own library, with the running agents stood in.
 
 var test = require("node:test");
@@ -14,6 +15,9 @@ var SANDBOX = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "import-fork
 test.after(function () { fs.rmSync(SANDBOX, { recursive: true, force: true }); });
 delete process.env.SUDO_USER;
 delete process.env.CLAUDE_CONFIG_DIR;
+
+var REASON = "Only an administrator can import a conversation made in a terminal on this console.";
+var THREAD = "codex-thread-from-a-terminal";
 
 var processes = [];
 var realExecFile = childProcess.execFile;
@@ -50,6 +54,7 @@ test.before(async function () {
     ],
     projects: [
       { slug: "p", visibility: "public", ownerKey: "alice" },
+      { slug: "closed", visibility: "private", ownerKey: "admin", allowedKeys: ["alice"] },
       { slug: "linked", folder: path.relative(path.join(os.tmpdir(), "home", "projects"), LINKED), visibility: "public", ownerKey: "alice" },
     ],
     beforeServer: function () {
@@ -57,6 +62,7 @@ test.before(async function () {
       var AppServer = require("../lib/yoke/codex-app-server").CodexAppServer;
       var send = AppServer.prototype.send;
       AppServer.prototype.send = function (method) {
+        if (method === "thread/list") return Promise.resolve({ data: [{ id: THREAD, preview: "typed into Codex in a terminal", createdAt: 1, updatedAt: 2 }] });
         if (method === "thread/fork") return Promise.resolve({ thread: { id: "codex-copy-" + (++codexForkIds), turns: [{ id: "turn-1" }] } });
         return send.apply(this, arguments);
       };
@@ -136,22 +142,231 @@ async function fork(userKey, made, slug) {
   return { client: client, answer: answer, said: said, added: manager(slug).sessions.size - count, copy: answer.sessionId && manager(slug).sessions.get(answer.sessionId) };
 }
 
-test("without Linux accounts, listing, importing, renaming and helper texts are as before", async function () {
-  transcripts.conversation(consoleHome, id("from a terminal"), { cwd: project, words: "made in a terminal" });
-  var alice = await connect("alice");
-  var list = await answerTo(alice, { type: "list_cli_sessions" }, ["cli_session_list"]);
-  assert.ok(list.sessions.some(function (s) { return s.sessionId === id("from a terminal"); }), "listed");
+function sessionOf(cliSessionId, slug) {
+  return Array.from(manager(slug).sessions.values()).filter(function (s) { return s.cliSessionId === cliSessionId; })[0] || null;
+}
 
-  var answer = await answerTo(alice, { type: "resume_session", cliSessionId: id("from a terminal") }, ["session_switched", "error"]);
-  var session = Array.from(manager().sessions.values()).filter(function (s) { return s.cliSessionId === id("from a terminal"); })[0];
-  assert.equal(session.ownerId || null, null, "no owner is set");
-  assert.equal(answer.type, "error", "a user without a say in it is refused");
-  assert.match(String(answer.error), /Access denied/);
-  var bob = await connect("bob");
-  assert.equal((await answerTo(bob, { type: "switch_session", id: session.localId }, ["session_switched", "error"]).catch(function () { return { type: "nothing" }; })).type, "nothing");
+function storedFiles(slug) { return fs.readdirSync(manager(slug).sessionsDir).filter(function (f) { return f.endsWith(".jsonl"); }).sort(); }
+
+// Every question to an agent or a transcript that could tell what a conversation
+// made in a terminal holds, counted as it is asked.
+function watchReaders(t, slug) {
+  var asked = [];
+  var sdk = browsers.contextOf(server, slug || "p").sdk;
+  [[sdk, "listAllVendorSessions"], [sdk, "listStoredSessions"], [sdk, "findVendorSessionInfo"],
+    [require("../lib/cli-sessions"), "listCliSessions"], [require("../lib/cli-sessions"), "readCliSessionHistory"]].forEach(function (pair) {
+    var real = pair[0][pair[1]];
+    t.mock.method(pair[0], pair[1], function () {
+      asked.push(pair[1]);
+      return real.apply(this, arguments);
+    });
+  });
+  return asked;
+}
+
+test("without Linux accounts, an ordinary user is told why and gets no list of the conversations made in a terminal", async function (t) {
+  var rows = [{ name: "a public project", slug: "p" }, { name: "a private project that lets them in", slug: "closed" }];
+  await everyRow(rows, async function (row) {
+    var words = "words typed in a terminal for " + row.slug;
+    transcripts.conversation(consoleHome, id(words), { cwd: fs.realpathSync(server.dirs[row.slug]), words: words });
+    var alice = await connect("alice", row.slug);
+    var asked = watchReaders(t, row.slug);
+    var answer = await answerTo(alice, { type: "list_cli_sessions" }, ["cli_session_list", "error"]);
+    await harness.settle(200);
+    var seen = asked.slice();
+    t.mock.restoreAll();
+    assert.equal(answer.type, "error", row.name + ": answered with " + answer.type);
+    assert.equal(answer.text, REASON, row.name);
+    assert.deepEqual(alice.inbox.filter(function (m) { return m.type === "cli_session_list"; }), [], row.name);
+    assert.equal(JSON.stringify(alice.inbox).indexOf(words), -1, row.name + ": the words");
+    assert.deepEqual(seen, [], row.name + ": asked");
+    var admin = await connect("admin", row.slug);
+    var positive = watchReaders(t, row.slug);
+    var list = await answerTo(admin, { type: "list_cli_sessions" }, ["cli_session_list"]);
+    assert.ok(positive.indexOf("listAllVendorSessions") !== -1, row.name + ": the watch sees a list");
+    t.mock.restoreAll();
+    assert.ok(list.sessions.some(function (s) { return s.sessionId === id(words) && s.firstPrompt === words; }), row.name + ": the administrator's list");
+  });
+});
+
+test("without Linux accounts, an ordinary user's import is refused before anything is read or made", async function (t) {
+  var words = "not yet imported";
+  transcripts.conversation(consoleHome, id(words), { cwd: project, words: words });
+  var rows = [
+    { name: "a Claude conversation from a terminal", cliSessionId: id(words) },
+    { name: "a Codex thread from a terminal", cliSessionId: THREAD },
+    { name: "an id that is nowhere", cliSessionId: id("nowhere") },
+  ];
+  await everyRow(rows, async function (row) {
+    var alice = await connect("alice");
+    var files = storedFiles();
+    var sessions = manager().sessions.size;
+    var asked = watchReaders(t);
+    var answer = await answerTo(alice, { type: "resume_session", cliSessionId: row.cliSessionId }, ["session_switched", "error"]);
+    await harness.settle(200);
+    var seen = asked.slice();
+    t.mock.restoreAll();
+    assert.equal(answer.type, "error", row.name + ": answered with " + answer.type);
+    assert.equal(answer.text, "Could not resume this session: " + REASON, row.name + ": " + (answer.text || answer.error));
+    assert.equal(sessionOf(row.cliSessionId), null, row.name + ": no session");
+    assert.equal(manager().sessions.size, sessions, row.name);
+    assert.deepEqual(storedFiles(), files, row.name + ": no file");
+    assert.deepEqual(seen, [], row.name + ": read");
+    assert.equal(JSON.stringify(alice.inbox).indexOf(words), -1, row.name + ": the words");
+  });
   var admin = await connect("admin");
-  var opened = await answerTo(admin, { type: "switch_session", id: session.localId }, ["session_switched"]);
+  var list = await answerTo(admin, { type: "list_cli_sessions" }, ["cli_session_list"]);
+  assert.ok(list.sessions.some(function (s) { return s.sessionId === id(words); }), "the administrator still sees it");
+});
+
+test("without Linux accounts, a session the console knows is resumed by who may see it", async function () {
+  var rows = [
+    { name: "their own", owner: "alice", visibility: "private", opens: true },
+    { name: "somebody else's shared one", owner: "bob", visibility: "shared", opens: true },
+    { name: "somebody else's private one", owner: "bob", visibility: "private", opens: false },
+    { name: "one without an owner", owner: null, visibility: "shared", opens: false },
+    { name: "their own, held in memory, whose stored file is missing", owner: "alice", visibility: "private", opens: true, fileGone: true },
+  ];
+  await everyRow(rows, async function (row) {
+    var made = withTurn(row.owner || "bob", "known: " + row.name, { sessionVisibility: row.visibility });
+    if (!row.owner) {
+      made.session.ownerId = null;
+      manager().saveSessionFile(made.session);
+    }
+    if (row.fileGone) {
+      manager().flushSessionBuffer(made.session);
+      fs.unlinkSync(path.join(manager().sessionsDir, made.session.cliSessionId + ".jsonl"));
+    }
+    var sessions = manager().sessions.size;
+    var alice = await connect("alice");
+    var answer = await answerTo(alice, { type: "resume_session", cliSessionId: made.session.cliSessionId }, ["session_switched", "error"]);
+    if (row.opens) {
+      assert.equal(answer.type, "session_switched", row.name + ": " + (answer.text || answer.error));
+      assert.equal(answer.id, made.session.localId, row.name);
+    } else {
+      assert.equal(answer.type, "error", row.name);
+      assert.equal(answer.error, "Access denied", row.name);
+    }
+    assert.equal(manager().sessions.size, sessions, row.name);
+  });
+});
+
+test("without Linux accounts, injected input reaches a stored session whoever it belongs to", async function () {
+  var rows = [{ name: "a person's private session", owner: "bob" }, { name: "a session without an owner", owner: null }];
+  await everyRow(rows, async function (row) {
+    var made = withTurn(row.owner || "bob", "injected into " + row.name, { sessionVisibility: "private" });
+    if (!row.owner) {
+      made.session.ownerId = null;
+      manager().saveSessionFile(made.session);
+    }
+    manager().flushSessionBuffer(made.session);
+    manager().sessions.delete(made.session.localId);
+    var result = await server.relay.sessionInput.sendInput({ projectSlug: "p", sessionId: made.session.cliSessionId, prompt: "from outside" });
+    if (row.owner) assert.equal(result.ok, true, row.name + ": " + result.reason);
+    var back = sessionOf(made.session.cliSessionId);
+    assert.ok(back, row.name + ": resumed: " + result.reason);
+    assert.equal(back.ownerId || null, row.owner ? server.people[row.owner].id : null, row.name);
+  });
+});
+
+function usersFile() { return path.join(server.home, "console", "users.json"); }
+
+function editUsers(change) {
+  var data = JSON.parse(fs.readFileSync(usersFile(), "utf8"));
+  change(data);
+  fs.writeFileSync(usersFile(), JSON.stringify(data), { mode: 0o600 });
+}
+
+function setRole(userKey, role) {
+  editUsers(function (data) {
+    data.users.filter(function (u) { return u.id === server.people[userKey].id; })[0].role = role;
+  });
+}
+
+// A change of any person's permissions makes the console look at rights again.
+async function lookAtRights() {
+  var url = "/api/admin/users/" + server.people.bob.id + "/permissions";
+  var res = await server.request("PUT", url, "admin", { permissions: { sessionDelete: false } });
+  assert.equal(res.status, 200, res.body);
+}
+
+async function toldOf(client, act) {
+  function told() { return client.inbox.filter(function (m) { return m.type === "my_permissions"; }); }
+  var before = told().length;
+  await act();
+  return browsers.until(function () { return told()[before]; });
+}
+
+async function listAnswer(client) {
+  return (await answerTo(client, { type: "list_cli_sessions" }, ["cli_session_list", "error"])).type;
+}
+
+test("without Linux accounts, the page is told the reason and follows the role in the user file", async function () {
+  var page = await connect("alice");
+  var first = await page.waitFor(function (m) { return m.type === "my_permissions"; });
+  assert.equal(first.importRefusal, REASON, "an ordinary user, on connect");
+  assert.equal((await page.waitFor(function (m) { return m.type === "my_permissions"; })).permissions.sessionDelete, false);
+  var admin = await connect("admin");
+  assert.equal((await admin.waitFor(function (m) { return m.type === "my_permissions"; })).importRefusal, "", "an administrator");
+  try {
+    setRole("alice", "admin");
+    assert.equal(await listAnswer(page), "cli_session_list", "made an administrator: the next request");
+    assert.equal((await toldOf(page, lookAtRights)).importRefusal, "", "made an administrator: the open page");
+    setRole("alice", "user");
+    assert.equal(await listAnswer(page), "error", "made a user again: the next request");
+    assert.equal((await toldOf(page, lookAtRights)).importRefusal, REASON, "made a user again: the open page");
+    var again = await connect("alice");
+    assert.equal((await again.waitFor(function (m) { return m.type === "my_permissions"; })).importRefusal, REASON, "a new connection");
+  } finally {
+    setRole("alice", "user");
+  }
+});
+
+test("without Linux accounts, nothing is listed or imported for a person whose record cannot be had", async function (t) {
+  var words = "waiting in a terminal";
+  transcripts.conversation(consoleHome, id(words), { cwd: project, words: words });
+  var rows = [
+    { name: "a user file that cannot be read", edit: function () { fs.writeFileSync(usersFile(), "{ not json", { mode: 0o600 }); }, logged: true },
+    { name: "a person who is gone", edit: function () {
+      editUsers(function (data) { data.users = data.users.filter(function (u) { return u.id !== server.people.alice.id; }); });
+    } },
+  ];
+  await everyRow(rows, async function (row) {
+    var page = await connect("alice");
+    var files = storedFiles();
+    var users = fs.readFileSync(usersFile(), "utf8");
+    var lines = [];
+    var asked = watchReaders(t);
+    t.mock.method(console, "error", function () { lines.push(Array.prototype.join.call(arguments, " ")); });
+    try {
+      row.edit();
+      page.inbox.length = 0;
+      page.send({ type: "list_cli_sessions" });
+      page.send({ type: "resume_session", cliSessionId: id(words) });
+      await harness.settle(400);
+    } finally {
+      fs.writeFileSync(usersFile(), users, { mode: 0o600 });
+      var seen = asked.slice();
+      t.mock.restoreAll();
+    }
+    assert.deepEqual(seen, [], row.name + ": asked");
+    assert.deepEqual(page.inbox.filter(function (m) { return m.type === "cli_session_list" || m.type === "session_switched"; }), [], row.name);
+    assert.equal(sessionOf(id(words)), null, row.name);
+    assert.deepEqual(storedFiles(), files, row.name);
+    if (row.logged) assert.ok(lines.some(function (l) { return /user file cannot be read/.test(l); }), row.name + ": the log: " + lines.join(" | "));
+  });
+});
+
+test("without Linux accounts, an administrator lists and imports, and renaming and helper texts work", async function () {
+  transcripts.conversation(consoleHome, id("from a terminal"), { cwd: project, words: "made in a terminal" });
+  var admin = await connect("admin");
+  var list = await answerTo(admin, { type: "list_cli_sessions" }, ["cli_session_list"]);
+  assert.ok(list.sessions.some(function (s) { return s.sessionId === id("from a terminal") && s.firstPrompt === "made in a terminal"; }), "listed");
+  var opened = await answerTo(admin, { type: "resume_session", cliSessionId: id("from a terminal") }, ["session_switched", "error"]);
+  assert.equal(opened.type, "session_switched", opened.text);
   assert.equal(opened.forkRefusal, undefined);
+  var session = manager().sessions.get(opened.id);
+  assert.equal(session.ownerId || null, null, "no owner is set");
   assert.match(textsOf(session), /made in a terminal/);
 
   var mine = withTurn("alice", "renamed words");
