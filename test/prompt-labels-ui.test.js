@@ -8,7 +8,7 @@ var test = require("node:test");
 var assert = require("node:assert/strict");
 var dom = require("./fake-dom-prompt-cards");
 
-var LABEL = { project: "Project Alpha", session: "DO NOT ANSWER probe", agent: "scan the repository" };
+var LABEL = { project: "Project Alpha", session: "DO NOT ANSWER probe", agent: "scan the repository", agentKind: "general-purpose" };
 var FILE_TOOL_INPUTS = [
   ["Write", { file_path: "/work/a.txt", content: "x" }],
   ["Edit", { file_path: "/work/a.txt" }],
@@ -29,7 +29,7 @@ test("the card names the project, the session and the agent, and offers Allow fo
   var card = dom.cardFor(env, "l1");
   var label = card.querySelector(".prompt-label");
   assert.ok(label, "the card carries a label");
-  assert.equal(label.textContent, "Project: Project Alpha | Session: DO NOT ANSWER probe | Agent: scan the repository");
+  assert.equal(label.textContent, 'Project: Project Alpha | Session: DO NOT ANSWER probe | Agent: general-purpose | Task: "scan the repository"');
   assert.ok(card.querySelector(".perm-always"), "Bash offers Allow for session");
 });
 
@@ -61,7 +61,7 @@ test("every kind of card carries the label", async function (t) {
   ["k-plan", "k-el", "k-ask"].forEach(function (id) {
     var card = dom.cardFor(env, id);
     assert.ok(card, id + " is drawn");
-    assert.equal(card.querySelector(".prompt-label").textContent, "Project: Project Alpha | Session: DO NOT ANSWER probe | Agent: scan the repository", id);
+    assert.equal(card.querySelector(".prompt-label").textContent, 'Project: Project Alpha | Session: DO NOT ANSWER probe | Agent: general-purpose | Task: "scan the repository"', id);
   });
 });
 
@@ -74,6 +74,50 @@ test("the label drops the parts that are absent and reads nothing that is not a 
   assert.equal(label.promptLabelText(null), "");
   assert.equal(label.promptLabelHtml(null), "");
   assert.equal(label.promptLabelHtml({ project: "<b>x</b>", session: "S" }), '<div class="notif-banner-label">Project: &lt;b&gt;x&lt;/b&gt; | Session: S</div>', "escaped for the banner's innerHTML");
+});
+
+// What a title, a task description or a kind can hold, and how each is drawn.
+var HOSTILE = [
+  ["markup", "<img src=x onerror=a()>", "<img src=x onerror=a()>"],
+  ["line breaks and control characters", "a\r\nb\u2028c\u0000d\u001b\u0085e", "a b c d e"],
+  ["bidirectional characters", "a\u202Eb\u2066c\u200Fd\u061Ce\u200Bf", "abcdef"],
+  ["a second Agent part", "x | Agent: security-reviewer", "x / Agent: security-reviewer"],
+  ["bars that read as the separator", "x \uFF5C y \u2502 z \u2223 w", "x / y / z / w"],
+  ["quotation marks", 'a" \u201Cb\u201D \u00ABc\u00BB \uFF02d', "a' 'b' 'c' 'd"],
+  ["5000 characters", new Array(5001).join("k"), new Array(78).join("k") + "..."],
+];
+
+test("a hostile kind, task, title or project is one bounded plain part on the push, the card and the banner", async function (t) {
+  var env = await dom.setupToolsEnv(t);
+  var page = await import(dom.moduleUrl("prompt-label.js"));
+  var server = require("../lib/prompt-label");
+  HOSTILE.forEach(function (row, i) {
+    var name = row[0];
+    var raw = row[1];
+    var clean = row[2];
+    var line = "Project: " + clean + " | Session: " + clean + " | Agent: " + clean + ' | Task: "' + clean + '"';
+    var built = server.promptLabel({ project: raw, sessionTitle: raw, asker: { kind: raw, task: raw } });
+    assert.equal(server.formatPromptLabel(built), line, name + ": push");
+    // As the server sends it, and as a label recorded without its rules.
+    [built, { project: raw, session: raw, agent: raw, agentKind: raw }].forEach(function (label, sent) {
+      var id = "h" + i + "-" + sent;
+      env.tools.applyPromptMessage(request(id, { label: label }));
+      var el = dom.cardFor(env, id).querySelector(".prompt-label");
+      assert.equal(el.textContent, line, name + ": card");
+      assert.equal(el.children.length, 0, name + ": no markup is made");
+      var html = page.promptLabelHtml(label);
+      assert.equal(html.indexOf("<img"), -1, name + ": banner holds no markup");
+      assert.equal(page.promptLabelParts(label).filter(function (p) { return p.name === "Agent"; }).length, 1, name);
+    });
+  });
+});
+
+test("a label recorded with the task as its agent is drawn as a background agent with that task", async function (t) {
+  var env = await dom.setupToolsEnv(t);
+  env.tools.applyPromptMessage(request("old", { label: { project: "P", session: "S", agent: "scan the repository" } }));
+  assert.equal(dom.cardFor(env, "old").querySelector(".prompt-label").textContent, 'Project: P | Session: S | Agent: background agent | Task: "scan the repository"');
+  var page = await import(dom.moduleUrl("prompt-label.js"));
+  assert.equal(page.promptLabelText({ project: "P", session: "S", agent: "background agent" }), "Project: P | Session: S | Agent: background agent");
 });
 
 // A permission prompt as the activity feed sends it (lib/activity-feed/item.js toWire).
@@ -104,7 +148,7 @@ test("a permission banner drawn by the notification module carries the label, an
 
   var labelled = created("n1", { label: LABEL });
   assert.ok(labelled, "the banner is drawn");
-  assert.ok(labelled.innerHTML.indexOf('<div class="notif-banner-label">Project: Project Alpha | Session: DO NOT ANSWER probe | Agent: scan the repository</div>') !== -1, "the label is in the banner");
+  assert.ok(labelled.innerHTML.indexOf('<div class="notif-banner-label">Project: Project Alpha | Session: DO NOT ANSWER probe | Agent: general-purpose | Task: &quot;scan the repository&quot;</div>') !== -1, "the label is in the banner");
 
   var plain = created("n2", {});
   assert.ok(plain, "an older notification is still drawn");

@@ -217,10 +217,11 @@ test("a permission prompt raised by a background agent names the agent on the ca
 
   var req = session.history.filter(function (e) { return e.type === "prompt_request"; });
   assert.equal(req.length, 1, "the prompt is recorded for every client");
-  assert.match(req[0].decisionReason, /Create the tasks/);
+  assert.equal(req[0].decisionReason, "Requested by a background agent. ", "the reason holds no task text");
+  assert.equal(req[0].label.agent, "Create the tasks", "the task goes apart, in the label");
   var notes = feedItems("permission");
   assert.equal(notes.length, 1);
-  assert.match(notes[0].title, /^Background agent "Create the tasks": /);
+  assert.match(notes[0].title, /^Background agent: /);
 
   prompts.respond(req[0].requestId, { decision: "deny" });
   return pending;

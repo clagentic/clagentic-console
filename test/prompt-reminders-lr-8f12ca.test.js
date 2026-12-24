@@ -140,7 +140,7 @@ test("a background agent's prompt left unanswered gets reminders at the schedule
     var first = w.live();
     assert.equal(first.length, 1);
     assert.match(first[0].title, /^1 prompt waiting, oldest 5 min$/);
-    assert.match(first[0].body, /Agent: Reviewer/);
+    assert.match(first[0].body, /Agent: background agent \| Task: "Reviewer"/);
     assert.match(first[0].body, /Tool: Edit/);
     assert.equal(w.pushes.length, 1);
     assert.equal(w.pushes[0].type, "permission_reminder");
@@ -179,7 +179,7 @@ test("the reminder carries a count and the oldest age, and names every waiting a
     var n = w.live();
     assert.equal(n.length, 1);
     assert.equal(n[0].title, "3 prompts waiting, oldest 47 min");
-    assert.match(n[0].body, /Agent: Alpha, Beta/);
+    assert.match(n[0].body, /Agent: background agent \| Task: "Alpha" \| Agent: background agent \| Task: "Beta"/);
     assert.match(n[0].body, /Tool: Bash, Write/);
   } finally { await w.done(); }
 });
