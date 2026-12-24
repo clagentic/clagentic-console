@@ -8,28 +8,9 @@ var fs = require("fs");
 var path = require("path");
 var harness = require("./access-harness");
 var standIn = require("./helpers/mcp-stand-in");
+var codex = require("./helpers/codex-app-server-stand-in");
 
 var BROWSER_TOOL = { name: "browser_only", description: "d", inputSchema: { type: "object", properties: {} } };
-// Codex's app-server, seen at its seam: what each one was started with. Patched
-// before anything loads the adapter, which binds the class on require.
-var codexServers = [];
-function FakeAppServer(executablePath, opts) {
-  this.opts = opts || {};
-  this.resolution = { path: executablePath, version: "0.162.1", source: "path" };
-  codexServers.push(this);
-}
-["stop", "notify", "respond", "removeEventHandler", "updateHandlerThreadId"].forEach(function (name) { FakeAppServer.prototype[name] = function () {}; });
-FakeAppServer.prototype.addEventHandler = function () { return {}; };
-FakeAppServer.prototype.start = function () { this.started = true; return Promise.resolve(); };
-FakeAppServer.prototype.send = function (method) {
-  if (method === "initialize") return Promise.resolve({ userAgent: "clagentic-console/0.162.1 (test)" });
-  if (method === "model/list") return Promise.resolve({ data: [{ model: "m", displayName: "M", isDefault: true }] });
-  if (method === "skills/list") return Promise.resolve({ data: [] });
-  return Promise.resolve({});
-};
-function codexHostServers() {
-  return Object.keys((codexServers[codexServers.length - 1].opts.config || {}).mcp_servers || {});
-}
 var H = null;
 var enabled = Object.create(null); // slug -> the project's switched-on servers
 var writes = [];
@@ -49,7 +30,7 @@ test.before(async function () {
     beforeServer: function () {
       standIn.writeConfig(["stand", "other"]);
       standIn.standInCodex();
-      require("../lib/yoke/codex-app-server").CodexAppServer = FakeAppServer;
+      codex.install();
     },
   });
 });
@@ -97,7 +78,11 @@ test("a host server keeps its name against a browser's server", async function (
   // The proxy set a session is given, over the host's own process manager.
   var localMcp = require("../lib/mcp-local").createLocalMcp();
   t.after(function () { localMcp.shutdown(); });
-  await new Promise(function (resolve) { localMcp.initialize(resolve); });
+  await new Promise(function (resolve) {
+    localMcp.initialize(function () {
+      if (localMcp.getAvailableServers().every(function (s) { return s.ready; })) resolve();
+    });
+  });
   var mcp = require("../lib/project-mcp").attachMcp({
     send: function () {},
     sendTo: function () {},
@@ -132,7 +117,7 @@ test("Codex is handed, and can call, only the servers switched on for the projec
   var from = c.inbox.length;
   c.send({ type: "get_vendor_models", vendor: "codex" });
   await next(c, from, function (m) { return m.type === "model_info" && m.vendor === "codex"; });
-  assert.deepEqual(codexHostServers(), ["stand"]);
+  assert.deepEqual(codex.hostServers(), ["stand"]);
   c.ws.close();
 
   // Calls go over the console's bridge, which serves none of the host's.
@@ -161,6 +146,6 @@ test("a switch reaches the next Codex process of the project", async function (t
   for (var row of rows) {
     on = row.on;
     await adapter.supportedModels({ runtimeEnv: null });
-    assert.deepEqual(codexHostServers(), row.on.slice().sort(), row.name);
+    assert.deepEqual(codex.hostServers(), row.on.slice().sort(), row.name);
   }
 });
