@@ -253,7 +253,7 @@ var STARTS = [
 ];
 
 STARTS.forEach(function (row) {
-  test("AC1 " + row.kind + " gets the controlling end of no open terminal", { skip: LINUX || row.skip }, async function () {
+  test(row.kind + " gets the controlling end of no open terminal", { skip: LINUX || row.skip }, async function () {
     var dir = folder("ac1");
     var m = manager(dir);
     try {
@@ -272,7 +272,7 @@ STARTS.forEach(function (row) {
   });
 });
 
-test("AC1 the process of a terminal holds its own controlling end and no other", { skip: LINUX }, async function () {
+test("the process of a terminal holds its own controlling end and no other", { skip: LINUX }, async function () {
   var m = manager(folder("ac1-host"));
   try {
     var shells = [];
@@ -299,7 +299,7 @@ var WAYS = [
 var DELAYS = [0, 1, 2, 2, 3, 3, 4, 4, 5, 5, 8, 12, 16, 20, 30, 40, 50, 70];
 
 WAYS.forEach(function (row) {
-  test("AC2 a terminal ended at any moment of its start leaves nothing, by " + row.way, { skip: LINUX }, async function () {
+  test("a terminal ended at any moment of its start leaves nothing, by " + row.way, { skip: LINUX }, async function () {
     var dir = folder("ac2");
     var m = manager(dir);
     try {
@@ -321,7 +321,7 @@ WAYS.forEach(function (row) {
 });
 
 WAYS.forEach(function (row) {
-  test("AC2 a shell that does not hang up is ended, by " + row.way, { skip: LINUX }, async function () {
+  test("a shell that does not hang up is ended, by " + row.way, { skip: LINUX }, async function () {
     var dir = folder("deaf");
     var m = manager(dir);
     process.env.SHELL = DEAF_SHELL;
@@ -369,7 +369,7 @@ var CONSOLE_ENDS = [
 ];
 
 CONSOLE_ENDS.forEach(function (row) {
-  test("AC7 nothing is left when the console " + row.id, { skip: LINUX }, async function () {
+  test("nothing is left when the console " + row.id, { skip: LINUX }, async function () {
     var dir = folder("ac7");
     var child = childProcess.spawn(process.execPath, [CONSOLE, dir], { detached: true, stdio: ["ignore", "inherit", "inherit", "ipc"] });
     await new Promise(function (resolve) { child.once("message", resolve); });
@@ -390,7 +390,7 @@ var HOST_ENDS = [
 ];
 
 HOST_ENDS.forEach(function (row) {
-  test("AC8 the process of a terminal " + row.id, { skip: LINUX }, async function () {
+  test("the process of a terminal " + row.id, { skip: LINUX }, async function () {
     var dir = folder("ac8");
     var m = manager(dir);
     process.env.SHELL = row.shell;
@@ -436,7 +436,7 @@ async function surroundings(dir, osUserInfo, platform) {
   { id: "the console's account", skip: LINUX, info: function () { return null; } },
   { id: "a Linux account", skip: LINUX || NO_ACCOUNT, info: function () { return require("../lib/os-users").resolveOsUserInfo(ACCOUNT); } },
 ].forEach(function (row) {
-  test("AC3 the shell of " + row.id + " is started with what it would be in the console's process", { skip: row.skip }, async function () {
+  test("the shell of " + row.id + " is started with what it would be in the console's process", { skip: row.skip }, async function () {
     var dir = folder("ac3");
     // In the console's process is how a terminal is started on the other platforms.
     var direct = await surroundings(dir, row.info(), "darwin");
@@ -471,7 +471,7 @@ function slowPage() {
   return viewer;
 }
 
-test("AC9 a program that prints without pause waits for the page, and Ctrl-C ends it", { skip: LINUX }, async function () {
+test("a program that prints without pause waits for the page, and Ctrl-C ends it", { skip: LINUX }, async function () {
   var m = manager(folder("ac9"));
   var viewer = slowPage();
   try {
@@ -489,7 +489,7 @@ test("AC9 a program that prints without pause waits for the page, and Ctrl-C end
   }
 });
 
-test("AC9 many megabytes, printed just before the shell ends, arrive whole and in order", { skip: LINUX }, async function () {
+test("many megabytes, printed just before the shell ends, arrive whole and in order", { skip: LINUX }, async function () {
   var dir = folder("ac9-text");
   var lines = [];
   for (var i = 0; i < 100000; i++) lines.push(i + " äöü € 中文 𝄞 abcdefghij");
@@ -589,7 +589,7 @@ var REFUSALS = [
 ];
 
 REFUSALS.forEach(function (row) {
-  test("AC10 with " + row.id + " no terminal opens and no process of one is left", { skip: LINUX }, async function () {
+  test("with " + row.id + " no terminal opens and no process of one is left", { skip: LINUX }, async function () {
     var dir = folder("ac10");
     await row.run(dir);
     await assertNothingLeft(dir, process.pid, row.id);
@@ -597,7 +597,7 @@ REFUSALS.forEach(function (row) {
 });
 
 ["darwin", "win32"].forEach(function (platform) {
-  test("AC13 on " + platform + " a terminal starts in the console's process", { skip: LINUX }, async function () {
+  test("on " + platform + " a terminal starts in the console's process", { skip: LINUX }, async function () {
     var dir = folder("ac13");
     var terminal = asPlatform(platform, function () { return require("../lib/terminal").createTerminal(dir, 80, 24, null); });
     try {

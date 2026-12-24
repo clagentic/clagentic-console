@@ -126,7 +126,7 @@ async function terminalsOf(slug) {
   return list.terminals;
 }
 
-test("AC4 what is typed and the last size reach a terminal that is still opening, in order", { skip: LINUX }, async function () {
+test("what is typed and the last size reach a terminal that is still opening, in order", { skip: LINUX }, async function () {
   var page = await open("p-typist", "typist");
   var t = await openingTerminal(page);
   page.send({ type: "term_input", id: t.id, data: "echo one-$((1+0)); " });
@@ -162,7 +162,7 @@ var WAYS = [
 ];
 
 WAYS.forEach(function (row) {
-  test("AC5 no shell is started and nothing is shown when " + row.id, { skip: LINUX }, async function () {
+  test("no shell is started and nothing is shown when " + row.id, { skip: LINUX }, async function () {
     var slug = "p-" + row.key;
     var page = await open(slug, row.key);
     fs.writeFileSync(STARTED, "");
@@ -188,7 +188,7 @@ WAYS.forEach(function (row) {
   });
 });
 
-test("AC6 terminals that are still opening count towards the limit", { skip: LINUX }, async function () {
+test("terminals that are still opening count towards the limit", { skip: LINUX }, async function () {
   var page = await open("p-many", "many");
   var opening = [];
   for (var i = 0; i < 10; i++) opening.push(await openingTerminal(page));
