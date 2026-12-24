@@ -19,6 +19,7 @@ var {
 
 var H = null;
 var logged = [];
+var ANY_NAMES = ["__proto__", "constructor", "toString", "hasOwnProperty", "valueOf", "plain"];
 function text(result) { return result.content[0].text; }
 function message(error) { return error.message; }
 var realLog = console.log;
@@ -37,7 +38,7 @@ test.before(async function () {
     ],
     beforeServer: standIns,
     serverOpts: {
-      onGetProjectMcpServers: function () { return ["srv"]; },
+      onGetProjectMcpServers: function () { return ["srv"].concat(ANY_NAMES); },
     },
   });
   toolLibrary.loading = false;
@@ -362,5 +363,27 @@ test("a credential is refused when its session is gone, its person may not open 
   for (var row of rows) {
     var res = await bridge(H, row.slug, row.credential, { action: "list_tools" });
     assert.equal(res.status, row.status, row.name);
+  }
+});
+
+test("the Codex bridge leaves to Codex only the tool servers this machine runs itself", async function () {
+  var config = require("../lib/config");
+  var file = path.join(config.CONFIG_DIR, "mcp.json");
+  fs.mkdirSync(config.CONFIG_DIR, { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ mcpServers: { constructor: { command: process.execPath, args: ["-e", ""] } } }));
+  var alice = await browser(H, "pub", "alice", "alice");
+  try {
+    alice.send({ type: "mcp_servers_available", hostConnected: true, servers: ANY_NAMES.map(function (name) {
+      return { name: name, tools: [{ name: "echo", inputSchema: { type: "object", properties: {} } }] };
+    }) });
+    await harness.settle(120);
+    var credential = (await codexTurn(H, "pub", openSession(H, "pub", "alice", "codex"))).credential;
+    var offered = (await bridgeNames(H, "pub", credential)).filter(function (n) { return n.indexOf("clay-browser/") !== 0; });
+    assert.deepEqual(offered.sort(), ANY_NAMES.filter(function (n) { return n !== "constructor"; })
+      .map(function (n) { return n + "/echo"; }).sort());
+  } finally {
+    fs.rmSync(file);
+    alice.ws.close();
+    await harness.settle(100);
   }
 });

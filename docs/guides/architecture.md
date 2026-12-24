@@ -153,9 +153,9 @@ no devtools.
 
 The daemon.sock IPC channel above is already reachable by such an agent (it
 is a plain Unix socket, no browser or WS client required), and is gated by
-filesystem permissions rather than any per-command auth check: `CONFIG_DIR`
-(containing `daemon.sock`) is created `chmod 0700` (`ensureConfigDir`, `lib/config.js`),
-so only the daemon's own OS user can connect at all. A read-only diagnostics
+filesystem permissions rather than any per-command auth check: `daemon.sock`
+is made closed to group and others by its own mode (`lib/ipc.js`), whatever the
+umask, so only the daemon's own OS user can connect at all. A read-only diagnostics
 command added to this channel inherits that gate for free — it does not
 copy the auth gap `process_stats`'s WS handler has (`lib/project-sessions-daemon.js`,
 tracked separately), since it is a different transport with its own,
@@ -317,7 +317,7 @@ A delivered result of an address or a reply also carries `resolvedBy` (`to` or `
 
 *Avatar uploads.* The picker uploads with `POST /api/custom-emoji/:slug?create=1`, which refuses a slug that already exists (409) instead of replacing its image, so choosing an avatar can never overwrite an icon a project, a folder or another agent uses. An upload without the flag replaces, as before; Server Settings does not set it. The picker also shows an error, not an empty store, when the icon list cannot be loaded (`fetchCustomIconListStrict()`).
 
-**Security is unchanged.** Callers must be the daemon's own OS user: the file drop needs write access to the config directory and `daemon.sock` is reachable only through it (`chmod 0700`). Per-user routing in multi-user mode remains future work.
+**Security is unchanged.** Callers must be the daemon's own OS user: the file drop needs write access to the config directory and `daemon.sock` is closed to group and others. Per-user routing in multi-user mode remains future work.
 
 ### Scheduled input
 

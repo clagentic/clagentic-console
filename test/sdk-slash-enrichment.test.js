@@ -202,6 +202,16 @@ var REPORTED_ROWS = [
       { name: "wf", desc: "From workflow", type: "workflow" },
     ],
   },
+  {
+    label: "(16) a command of any name takes only its own earlier details",
+    cli: ["__proto__", "constructor", "toString"],
+    known: [{ name: "__proto__", desc: "Earlier report", type: "builtin" }],
+    want: [
+      { name: "__proto__", desc: "Earlier report", type: "builtin" },
+      { name: "constructor", desc: "", type: "builtin" },
+      { name: "toString", desc: "", type: "builtin" },
+    ],
+  },
 ];
 
 REPORTED_ROWS.forEach(function (row) {

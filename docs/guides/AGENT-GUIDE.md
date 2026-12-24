@@ -695,7 +695,7 @@ Exit 0 for `read`, `saved` and `listed`; exit 1 for `refused`, `unknown-key` and
 
 ### Who may set
 
-The IPC path has no per-user authorisation. The socket sits in a config directory with mode 0700, so any process running as the daemon's OS user can set server-wide settings. That is the same trust the other IPC writers (`set_mem_available_threshold`, `set_keep_awake` and the rest) rely on. The WebSocket path keeps its own admin check; this verb does not go through it.
+The IPC path has no per-user authorisation. The socket is closed to group and others by its own mode, so any process running as the daemon's OS user can set server-wide settings. That is the same trust the other IPC writers (`set_mem_available_threshold`, `set_keep_awake` and the rest) rely on. The WebSocket path keeps its own admin check; this verb does not go through it.
 
 ## Delivery semantics
 
