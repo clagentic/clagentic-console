@@ -3,7 +3,9 @@
 // check-os-users-install.js — before a release: does an agent of a person with
 // a Linux account of their own start on an INSTALLED Clagentic: Console in
 // os-users mode, also after the console has saved, while that account can
-// neither connect to the control socket nor read the data folder?
+// neither connect to the control socket nor read the data folder? Does a
+// terminal of that person open, answer and end as the account, and do neither
+// their agent nor their shell hold the controlling end of an open terminal?
 //
 //   node scripts/check-os-users-install.js <account>
 //
@@ -120,7 +122,10 @@ function claudeStandIn(marker) {
     "  if (m.type === 'user') say({ type: 'system', subtype: 'init', session_id: 'check', model: 'stand-in', slash_commands: [], skills: [] });",
     "  var token = m.type === 'user' && /console-check-[0-9]+/.exec(JSON.stringify(m.message));",
     "  if (!token) return;",
-    "  fs.appendFileSync(" + JSON.stringify(marker) + ", token[0] + ' ' + process.getuid() + '\\n');",
+    "  var held = fs.readdirSync('/proc/self/fd').filter(function (fd) {",
+    "    try { return /ptmx$/.test(fs.readlinkSync('/proc/self/fd/' + fd)); } catch (e) { return false; }",
+    "  }).length;",
+    "  fs.appendFileSync(" + JSON.stringify(marker) + ", token[0] + ' ' + process.getuid() + ' ' + held + '\\n');",
     "  say({ type: 'result', subtype: 'success', is_error: false, result: 'ok', session_id: 'check', num_turns: 1, duration_ms: 1, total_cost_usd: 0, usage: {} });",
     "});",
   ].join("\n") + "\n";
@@ -251,8 +256,49 @@ async function agentRan(marker, token, account, session) {
     return found || (session.errors.length ? "none" : null);
   }).catch(function () { return "none"; });
   var uid = line.split(" ")[1];
-  if (uid === String(account.uid)) return { ok: true, said: "the agent ran as " + account.name };
+  var held = line.split(" ")[2];
+  if (uid === String(account.uid) && held !== "0") return { ok: false, said: "the agent held " + held + " controlling ends of terminals" };
+  if (uid === String(account.uid)) return { ok: true, said: "the agent ran as " + account.name + " and held no terminal's controlling end" };
   return { ok: false, said: uid ? "the agent ran as uid " + uid : "no agent ran; " + (session.errors.join("; ") || "nothing was said") };
+}
+
+// A terminal asked for over the page's socket. `run` types a line and resolves
+// the first match of `wanted` in what the terminal then shows.
+function openTerminal(WebSocket, port, cookie) {
+  return new Promise(function (resolve, reject) {
+    var output = "";
+    var exited = false;
+    var ws = new WebSocket("ws://127.0.0.1:" + port + "/p/" + SLUG + "/ws", {
+      headers: { Cookie: cookie, Origin: "http://127.0.0.1:" + port },
+    });
+    ws.on("error", reject);
+    ws.on("message", function (raw) {
+      var msg = JSON.parse(String(raw));
+      if (msg.type === "term_error") reject(new Error(msg.error));
+      if (msg.type === "term_output") output += msg.data;
+      if (msg.type === "term_exited") exited = true;
+      if (msg.type !== "term_created") return;
+      resolve({
+        run: function (line, wanted) {
+          ws.send(JSON.stringify({ type: "term_input", id: msg.id, data: line + "\r" }));
+          return until("answer from the terminal", function () { return wanted.exec(output); });
+        },
+        ended: function () { return until("end of the terminal", function () { return exited; }); },
+        close: function () { ws.close(); },
+      });
+    });
+    ws.on("open", function () { ws.send(JSON.stringify({ type: "term_create", cols: 120, rows: 24 })); });
+  });
+}
+
+// The shell of a second terminal says who it is and what it holds, and ends.
+async function terminalAnswers(terminal, account) {
+  var said = await terminal.run("echo uid=$(id -u) held=$(ls -l /proc/$$/fd | grep -c ptmx)", /uid=(\d+) held=(\d+)/);
+  await terminal.run("exit", /exit/);
+  await terminal.ended();
+  if (said[1] !== String(account.uid)) return { ok: false, said: "the shell ran as uid " + said[1] };
+  if (said[2] !== "0") return { ok: false, said: "the shell held " + said[2] + " controlling ends of terminals" };
+  return { ok: true, said: "it opened, answered as " + account.name + " holding no terminal's controlling end, and ended" };
 }
 
 // Run as the account: what it can list, read or connect to, of the paths named.
@@ -330,6 +376,7 @@ async function check(top, account) {
   fs.closeSync(logFd);
   var results = [];
   var sessions = [];
+  var terminals = [];
   function report(label, result) {
     results.push(result.ok);
     console.log((result.ok ? "PASS  " : "FAIL  ") + label + ": " + result.said);
@@ -341,6 +388,8 @@ async function check(top, account) {
       sessions.push(started);
       report(label, await agentRan(standIns.marker, token, account, started));
     }
+    // Open while everything below is started.
+    terminals.push(await openTerminal(WebSocket, port, cookie));
     await session("a session before a save", "console-check-1");
     // A save of the settings, as the Settings page makes one.
     var ipc = require(path.join(pkg, "lib", "ipc.js"));
@@ -348,11 +397,14 @@ async function check(top, account) {
     if (!saved.ok) throw new Error("the save was not made: " + saved.error);
     await sleep(1000);
     await session("a session after a save", "console-check-2");
+    terminals.push(await openTerminal(WebSocket, port, cookie));
+    report("a terminal", await terminalAnswers(terminals[1], account));
     closedChecks(account, home.data).forEach(function (result) { report(result.label, result); });
   } catch (e) {
     report("the check", { ok: false, said: e.message });
   } finally {
     sessions.forEach(function (s) { s.close(); });
+    terminals.forEach(function (t) { t.close(); });
     await stop(daemon);
     if (!results.every(Boolean)) {
       console.log("The end of the console's log:\n" + fs.readFileSync(log, "utf8").split("\n").slice(-60).join("\n"));
