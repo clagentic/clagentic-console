@@ -174,3 +174,18 @@ test("an extension_result for a request that was never sent is ignored", async f
   assertPrototypesClean();
   assert.ok((await H.connect("pub", "alice")).ok);
 });
+
+test("the tool palette route takes only the palettes the console has", async function () {
+  var names = HOSTILE.filter(function (name) { return typeof name === "string" && name; });
+  for (var i = 0; i < names.length; i++) {
+    var refused = await H.request("PUT", "/api/user/tool-palettes", "alice", { palette: names[i], order: ["a"], hidden: [] });
+    assert.equal(refused.status, 400, names[i]);
+    assert.deepEqual(JSON.parse(refused.body), { error: "Unknown palette" }, names[i]);
+  }
+  var saved = await H.request("PUT", "/api/user/tool-palettes", "alice", { palette: "session", order: ["a"], hidden: ["b"] });
+  assert.equal(saved.status, 200);
+  var read = await H.request("GET", "/api/user/tool-palettes", "alice");
+  assert.deepEqual(JSON.parse(read.body), { session: { order: ["a"], hidden: ["b"] } });
+  assert.equal(Object.getPrototypeOf(require("../lib/users").getToolPalettes(H.people.alice.id)), null);
+  assertPrototypesClean();
+});

@@ -299,3 +299,31 @@ test("every app-server the adapter starts gives the bridge the console's own por
     yoke.invalidateAuthCache();
   }
 });
+
+test("the bridge counts the tools of each server under the server's name", async function () {
+  var names = ["__proto__", "constructor", "toString", "plain"];
+  var server = require("http").createServer(function (req, res) {
+    req.resume();
+    res.end(JSON.stringify({ tools: names.map(function (name) { return { server: name, name: "echo" }; }) }));
+  });
+  await new Promise(function (resolve) { server.listen(0, "127.0.0.1", resolve); });
+  var bridge = require("child_process").spawn(process.execPath,
+    [path.join(__dirname, "..", "lib", "yoke", "mcp-bridge-server.js"), "--port", String(server.address().port), "--slug", "p"],
+    { stdio: ["pipe", "ignore", "pipe"] });
+  try {
+    var line = await new Promise(function (resolve, reject) {
+      var log = "";
+      var timer = setTimeout(function () { reject(new Error("no tool count was logged: " + log)); }, 10000);
+      bridge.stderr.on("data", function (chunk) {
+        log += chunk;
+        var found = log.match(/Fetched .*\n/);
+        if (found) { clearTimeout(timer); resolve(found[0].trim()); }
+      });
+      bridge.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }) + "\n");
+    });
+    assert.equal(line, "Fetched 4 tools: " + names.map(function (name) { return name + "(1)"; }).join(", "));
+  } finally {
+    bridge.kill();
+    server.close();
+  }
+});

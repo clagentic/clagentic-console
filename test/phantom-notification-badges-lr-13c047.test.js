@@ -363,8 +363,11 @@ function withStubbedPty(fn) {
   });
   require.cache[terminalModPath].exports = stub;
   try {
-    return fn(function fireExit(exitCode) {
-      stubExitHandlers.forEach(function (h) { h({ exitCode: exitCode == null ? 0 : exitCode }); });
+    // `only` picks one PTY by creation order; without it every PTY exits.
+    return fn(function fireExit(exitCode, only) {
+      stubExitHandlers.forEach(function (h, i) {
+        if (only === undefined || i === only) h({ exitCode: exitCode == null ? 0 : exitCode });
+      });
     });
   } finally {
     require.cache[terminalModPath].exports = real;
@@ -434,5 +437,70 @@ test("lib/terminal-manager.js: a manual close() before the grace window elapses 
       global.setTimeout = realSetTimeout;
       global.clearTimeout = realClearTimeout;
     }
+  });
+});
+
+// What an ended or reused terminal leaves behind. `pending` is every grace
+// timer that was armed and not cleared.
+var LIFECYCLE_ROWS = [
+  { name: "a PTY exiting after destroyAll() arms nothing", run: function (t) {
+    t.mgr.destroyAll();
+    t.fireExit(0);
+    assert.strictEqual(t.pending().length, 0);
+  } },
+  { name: "a PTY exiting after close() arms nothing", run: function (t) {
+    t.mgr.close(t.session.id, null);
+    t.fireExit(0);
+    assert.strictEqual(t.pending().length, 0);
+  } },
+  { name: "the grace timer of a live manager does not hold the process open", run: function (t) {
+    t.fireExit(0);
+    assert.strictEqual(t.pending().length, 1);
+    assert.strictEqual(t.pending()[0].handle.hasRef(), false);
+  } },
+  { name: "a late exit leaves a new terminal with the same id alone", run: function (t) {
+    t.mgr.close(t.session.id, null);
+    var next = t.mgr.create(80, 24, null, null);
+    assert.strictEqual(next.id, t.session.id, "the id is reused");
+    t.fireExit(0, 0);
+    assert.strictEqual(t.pending().length, 0);
+    assert.strictEqual(t.mgr.list(null)[0].exited, false);
+  } },
+  { name: "a late timer does not close a new terminal with the same id", run: function (t) {
+    t.fireExit(0);
+    var late = t.pending()[0].fn;
+    t.mgr.close(t.session.id, null);
+    var next = t.mgr.create(80, 24, null, null);
+    assert.strictEqual(next.id, t.session.id, "the id is reused");
+    late();
+    assert.strictEqual(t.mgr.list(null).length, 1);
+  } },
+];
+
+LIFECYCLE_ROWS.forEach(function (row) {
+  test("lib/terminal-manager.js: " + row.name, function () {
+    return withStubbedPty(function (fireExit) {
+      var realSetTimeout = global.setTimeout;
+      var realClearTimeout = global.clearTimeout;
+      var armed = [];
+      global.setTimeout = function (fn, ms) {
+        var handle = realSetTimeout(fn, ms);
+        if (ms >= 1000) armed.push({ fn: fn, handle: handle, cleared: false });
+        return handle;
+      };
+      global.clearTimeout = function (handle) {
+        armed.forEach(function (a) { if (a.handle === handle) a.cleared = true; });
+        return realClearTimeout(handle);
+      };
+      var pending = function () { return armed.filter(function (a) { return !a.cleared; }); };
+      try {
+        var mgr = requireFreshTerminalManager().createTerminalManager({ cwd: os.tmpdir(), send: function () {}, sendTo: function () {} });
+        row.run({ mgr: mgr, session: mgr.create(80, 24, null, null), fireExit: fireExit, pending: pending });
+      } finally {
+        armed.forEach(function (a) { realClearTimeout(a.handle); });
+        global.setTimeout = realSetTimeout;
+        global.clearTimeout = realClearTimeout;
+      }
+    });
   });
 });

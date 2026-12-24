@@ -56,6 +56,7 @@ Wires all modules, sets up session manager and SDK bridge, dispatches messages.
 |--------|---------|
 | `project-connection.js` | WebSocket connection setup, initial state sync, session restore, presence |
 | `project-http.js` | All HTTP routes: image serving, file upload, push, skills, git status, info |
+| `data-folder.js` | Who may reach what in the console's data folder: the mode a save leaves, the closing of its entries (and of the console's own names in the folder above) before other accounts may pass through in os-users mode, and the log lines when one cannot be closed. Used by `config.js` and `yoke/adapters/worker-access.js` |
 | `upload-folders.js` | Uploaded files: one private (0700) temp folder per upload, a 0600 file, handed to the account that runs the session in os-users mode; removed with the project, each account's folders by a process of that account (`removeFolders` in `os-users.js`) |
 | `project-image.js` | `hydrateImageRefs`, `saveImageFile`, image directory setup |
 | `project-file-watch.js` | File and directory fs.watch wrappers; watches belong to one connection and read as that connection's user |
