@@ -279,3 +279,45 @@ test("something that is no loop id takes no session with it", async function () 
   await harness.settle(150);
   assert.ok(ctx.sm.sessions.has(stray));
 });
+
+function queueOf(person) {
+  var sent = person.inbox.filter(function (m) { return m.type === "loop_pending_messages"; });
+  return sent.length ? sent[sent.length - 1].messages : null;
+}
+
+test("queued texts go to who may read the loop's session, the number to everybody else", async function () {
+  var id = seed();
+  var own = groupSession(id, "alice", "private");
+  setState(Object.assign(running(id), { pendingUserMessages: [], currentSessionId: own }));
+  [alice, bob, carol, erin].forEach(function (p) { p.inbox.length = 0; });
+  alice.send({ type: "loop_message", text: "secret of alice" });
+  await harness.settle(200);
+  assert.deepEqual(queueOf(alice).map(function (m) { return m.text; }), ["secret of alice"]);
+  for (var other of [bob, carol, erin]) assert.deepEqual(queueOf(other), [{ hidden: true }]);
+  var late = await server.connect("alpha", "carol");
+  await late.waitFor(function (m) { return m.type === "loop_pending_messages"; });
+  assert.deepEqual(queueOf(late), [{ hidden: true }]);
+
+  var queued = engine.loopState.pendingUserMessages[0].id;
+  bob.send({ type: "loop_message_remove", id: queued });
+  await bob.waitFor(function (m) { return m.type === "loop_message_error" && /^Only who wrote/.test(m.text); }, 1500);
+  assert.equal(engine.loopState.pendingUserMessages.length, 1);
+  erin.send({ type: "loop_message_remove", id: queued });
+  await harness.settle(150);
+  assert.equal(engine.loopState.pendingUserMessages.length, 0);
+  setState({});
+});
+
+test("who wrote a queued text reads and removes it", async function () {
+  var id = seed();
+  var own = groupSession(id, "alice", "private");
+  setState(Object.assign(running(id), { pendingUserMessages: [], currentSessionId: own }));
+  bob.inbox.length = 0;
+  bob.send({ type: "loop_message", text: "from bob" });
+  await harness.settle(150);
+  assert.deepEqual(queueOf(bob).map(function (m) { return [m.text, m.removable]; }), [["from bob", true]]);
+  bob.send({ type: "loop_message_remove", id: engine.loopState.pendingUserMessages[0].id });
+  await harness.settle(150);
+  assert.equal(engine.loopState.pendingUserMessages.length, 0);
+  setState({});
+});
