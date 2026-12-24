@@ -111,7 +111,7 @@ jobs:
           sudo apt-get install -y acl
           for name in console-share-p console-share-q console-share-r; do sudo useradd --create-home "$name"; done
           sudo env "PATH=$PATH" "HOME=$(sudo mktemp -d)" CLAGENTIC_CONSOLE_TEST_ACCOUNTS=console-share-p,console-share-q,console-share-r \
-            "$(command -v node)" --require ./test/helpers/per-process-tmpdir.js --test test/project-shares.test.js
+            "$(command -v node)" --require ./test/helpers/per-process-tmpdir.js --test test/project-shares.test.js test/os-users-project-shares-daemon.test.js
 
   test-gate:
     # Fail-closed aggregation: `needs: test` + `if: always()` means this job
