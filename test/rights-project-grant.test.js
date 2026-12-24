@@ -24,7 +24,7 @@ var grants = [];
 function standInAccount(user) {
   return { linuxUser: user.linuxUser, info: { uid: process.geteuid(), gid: process.getegid(), home: process.env.HOME } };
 }
-require("../lib/project-shares").grantProjectAccess = function (projectPath, linuxUser) { grants.push([projectPath, linuxUser]); };
+require("../lib/project-shares").grantSessionAccess = function (projectPath, linuxUser) { grants.push([projectPath, linuxUser]); };
 osUsers.resolveUserAccount = standInAccount;
 osUsers.resolveOwnerAccount = function (o) {
   return o.osUsers && o.ownerId ? standInAccount(o.findUserById(o.ownerId)) : null;
@@ -239,8 +239,11 @@ FRESH.forEach(function (row) {
     var ws = page(row.by || "owner", session);
     if (!row.by) delete ws._clagenticUser;
     var before = queries;
+    grants.length = 0;
     var fresh = await carryOut(session, ws, null, project);
     await settled(fresh, before);
+    // Without os-users mode nothing is asked for the project.
+    if (!row.by) assert.deepEqual(grants, []);
     assert.equal(fresh.ownerId, ownerId);
     assert.equal(fresh.sessionVisibility, row.visibility);
     if (!row.owner) return;

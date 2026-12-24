@@ -213,7 +213,10 @@ ROWS.forEach(function (row, index) {
     assert.deepEqual(skipped, row.skipped || []);
 
     if (row.osUsers) {
-      live.forEach(function (project) { assert.equal(require("../lib/project-shares").grantProjectAccess(project.cwd, "someone").ok, true); });
+      // The folders are the console's here, as to a person they would be.
+      t.mock.method(process, "geteuid", function () { return 61003; });
+      t.mock.method(osUsers, "resolveOsUserInfo", function () { return osUsers.resolveOsUserInfoByUid(process.getuid()); });
+      live.forEach(function (project) { assert.equal(require("../lib/project-shares").grantSessionAccess(project.cwd, "someone", function () { return []; }).ok, true); });
       var granted = Array.from(new Set(fs.readFileSync(CALLS, "utf8").split("\n").filter(Boolean)));
       assert.deepEqual(granted.map(function (folder) { return path.relative(dir, folder); }).sort(), Object.keys(row.projects).sort());
     }

@@ -39,13 +39,21 @@ var shares = require("../lib/project-shares");
 var OWNER_UID = 61001;
 var OTHER_UID = 61002;
 var CONSOLE_UID = 61003;
+
+// alice owns the folders of the rows. Her runs keep the identity of this
+// process, so no account is needed on the host.
+osUsers.resolveOsUserInfo = function (name) { return { uid: OWNER_UID, gid: OWNER_UID, user: name, groups: [] }; };
+osUsers.resolveOsUserInfoByUid = function (uid) { return { uid: uid, gid: uid, user: String(uid), groups: [] }; };
+osUsers.asUser = function (info, command, args, options) {
+  return { command: command, args: args, options: Object.assign({}, options, { env: process.env }) };
+};
 // A home directory by its path. A link into HOME_FOLDER reads as leading
 // there, and opening that path opens HOME_FOLDER.
 var HOME_PATH = "/home/project-access-nobody";
 var HOME_FOLDER = path.join(SANDBOX, "home-stand-in");
 fs.mkdirSync(HOME_FOLDER);
 
-var GRANT = ["-R -m u:alice:rwX", "-R -d -m u:alice:rwX"];
+var GRANT = ["-R -m u:alice:rwX,d:u:alice:rwX"];
 var REVOKE = ["-R -x u:alice", "-R -d -x u:alice"];
 
 // `w.linkOwners` and `w.folderOwners` map a path to the uid it reads as
@@ -186,13 +194,13 @@ var ROWS = [
     results: function () { return [{ ok: false, reason: "home directory, skipped" }]; } },
   { name: "a link of uid 0 to a home directory: revoked there", make: homeLink, linkUid: 0, run: "r", calls: REVOKE,
     lines: function (s) { return [revoked(s)]; } },
-  { name: "setfacl fails", make: plain, run: "gr", failure: "setfacl: .: Operation not permitted", calls: [],
+  { name: "setfacl fails", make: plain, run: "gr", failure: "setfacl: .: Read-only file system", calls: [],
     lines: function (s) {
       return ["grant", "revoke"].map(function (what) {
-        return "[os-users] Failed to " + what + " ACL access for alice on " + s.project + ": setfacl: .: Operation not permitted\n";
+        return "[os-users] Failed to " + what + " ACL access for alice on " + s.project + ": setfacl: .: Read-only file system\n";
       });
     },
-    results: function () { return new Array(2).fill({ ok: false, reason: "setfacl: .: Operation not permitted" }); } },
+    results: function () { return new Array(2).fill({ ok: false, reason: "setfacl: .: Read-only file system" }); } },
   { name: "setfacl is not installed", make: plain, run: "g", path: path.join(SANDBOX, "no-programs"), calls: [],
     results: function () { return [{ ok: false, reason: "setfacl is not installed" }]; } },
 ];
@@ -218,8 +226,8 @@ test("setfacl for a project: where it runs, and when it is not started", async f
       try {
         inWorld(w, function () {
           row.run.split("").forEach(function (step) {
-            var run = step === "g" ? shares.grantProjectAccess : shares.revokeProjectAccess;
-            results.push(run(s.project, "alice"));
+                        results.push(step === "g" ? shares.grantSessionAccess(s.project, "alice", function () { return []; })
+              : shares.revokeProjectAccess(s.project, "alice"));
           });
         });
       } finally {
