@@ -66,7 +66,7 @@ function start(home) {
     cwd: home, slug: "p", osUsers: false, currentVersion: "0.0.0", sm: sm, sdk: sdk,
     tm: { list: function () { return []; } }, clients: clients,
     send: noop, sendTo: sendTo, sendToAdmins: noop, sendToSession: noop, sendToSessionOthers: noop, opts: {},
-    usersModule: require("../lib/users"), pushModule: null,
+    usersModule: require("../lib/users"), userPresence: require("../lib/user-presence"), pushModule: null,
     getSessionForWs: function (ws) { return sm.sessions.get(ws._clagenticActiveSession) || null; },
     ensureProjectAccessForSession: noop, hydrateImageRefs: function (x) { return x; },
     onProcessingChanged: noop, broadcastPresence: noop, adapter: null,
