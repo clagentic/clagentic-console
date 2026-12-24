@@ -6,6 +6,9 @@
 // rows are skipped. CLAGENTIC_CONSOLE_TEST_LITE may name a clagentic-lite
 // checkout; without it the row that uses the real program is skipped.
 
+// First: a home of its own, also when this file is started by hand.
+require("./helpers/per-process-tmpdir");
+
 var test = require("node:test");
 var assert = require("node:assert/strict");
 var childProcess = require("child_process");

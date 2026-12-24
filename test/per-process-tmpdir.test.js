@@ -195,6 +195,7 @@ var SAFE_BY_HAND = [
   "daemon-ipc-memory-setter-parity-lr-553d27",
   "list-outbound-cli",
   "old-socket-migration",
+  "os-users-lite",
   "os-users-real-account",
   "project-access-units",
   "release-list-betas-lr-01c6",
