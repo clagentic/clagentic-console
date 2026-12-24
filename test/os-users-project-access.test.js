@@ -34,6 +34,7 @@ process.env.PATH = BIN + path.delimiter + process.env.PATH;
 process.env.SETFACL_CALLS = CALLS;
 
 var osUsers = require("../lib/os-users");
+var shares = require("../lib/project-shares");
 
 var OWNER_UID = 61001;
 var OTHER_UID = 61002;
@@ -217,7 +218,7 @@ test("setfacl for a project: where it runs, and when it is not started", async f
       try {
         inWorld(w, function () {
           row.run.split("").forEach(function (step) {
-            var run = step === "g" ? osUsers.grantProjectAccess : osUsers.revokeProjectAccess;
+            var run = step === "g" ? shares.grantProjectAccess : shares.revokeProjectAccess;
             results.push(run(s.project, "alice"));
           });
         });

@@ -213,7 +213,7 @@ ROWS.forEach(function (row, index) {
     assert.deepEqual(skipped, row.skipped || []);
 
     if (row.osUsers) {
-      live.forEach(function (project) { assert.equal(osUsers.grantProjectAccess(project.cwd, "someone").ok, true); });
+      live.forEach(function (project) { assert.equal(require("../lib/project-shares").grantProjectAccess(project.cwd, "someone").ok, true); });
       var granted = Array.from(new Set(fs.readFileSync(CALLS, "utf8").split("\n").filter(Boolean)));
       assert.deepEqual(granted.map(function (folder) { return path.relative(dir, folder); }).sort(), Object.keys(row.projects).sort());
     }

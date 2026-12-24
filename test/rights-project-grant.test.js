@@ -24,7 +24,7 @@ var grants = [];
 function standInAccount(user) {
   return { linuxUser: user.linuxUser, info: { uid: process.geteuid(), gid: process.getegid(), home: process.env.HOME } };
 }
-osUsers.grantProjectAccess = function (projectPath, linuxUser) { grants.push([projectPath, linuxUser]); };
+require("../lib/project-shares").grantProjectAccess = function (projectPath, linuxUser) { grants.push([projectPath, linuxUser]); };
 osUsers.resolveUserAccount = standInAccount;
 osUsers.resolveOwnerAccount = function (o) {
   return o.osUsers && o.ownerId ? standInAccount(o.findUserById(o.ownerId)) : null;

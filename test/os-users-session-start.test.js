@@ -29,7 +29,7 @@ function standInAccount(user) {
   }
   return { linuxUser: user.linuxUser, info: { uid: process.geteuid(), gid: process.getegid(), home: process.env.HOME } };
 }
-osUsers.grantProjectAccess = function () {};
+require("../lib/project-shares").grantProjectAccess = function () {};
 osUsers.resolveUserAccount = standInAccount;
 osUsers.resolveOwnerAccount = function (o) {
   return o.osUsers && o.ownerId ? standInAccount(o.findUserById(o.ownerId)) : null;
