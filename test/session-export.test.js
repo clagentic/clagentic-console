@@ -144,6 +144,7 @@ test("the export over a real server", async function (t) {
   var codex = session({ cliSessionId: "thread-1", vendor: "codex", isProcessing: true }, [agent("working")]);
   var empty = session({ cliSessionId: "conversation-2" });
   var unnamed = session({}, [person("not yet", { fromName: "ada" })]);
+  var blank = session({});
 
   // Still in the write buffer when the request comes.
   sm.recordHistoryEntry(talk, agent("late"), true);
@@ -162,7 +163,9 @@ test("the export over a real server", async function (t) {
 
   assert.match(body(await get("bea", codex)), /^### \*\*Codex\*\* · agent · .*\n\n> working\n\n$/);
   assert.equal(body(await get("bea", empty)), "There are no messages in this conversation.\n");
-  assert.equal(body(await get("bea", unnamed)), "There are no messages in this conversation.\n", "no record yet");
+  assert.equal(body(await get("bea", unnamed)), "This session has no stored record yet, so its messages could not be exported.\n");
+  assert.equal(body(await get("bea", blank)), "There are no messages in this conversation.\n", "no record and nothing to say");
+  assert.match(first.body, /thinking, plans, the work of subagents, permission/);
 
   var exportLines = logged.filter(function (l) { return l.indexOf("[session-export]") === 0; });
   assert.match(exportLines[0], /^\[session-export\] exported project=demo session=\d+ user=bea time=\S+Z$/);
