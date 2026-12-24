@@ -539,6 +539,184 @@ test("many megabytes, printed just before the shell ends, arrive whole and in or
   }
 });
 
+// --- The last output and the exit -------------------------------------------------
+
+function numbered(bytes) {
+  var lines = [];
+  for (var i = 0, length = 0; length < bytes; i++) {
+    lines.push(i + " some line of text here abcdefghij");
+    length += lines[i].length + 1;
+  }
+  return "BEGIN\n" + lines.join("\n") + "\nEND\n";
+}
+
+function fastPage() {
+  var viewer = {
+    text: [],
+    exited: false,
+    ws: {
+      readyState: 1,
+      bufferedAmount: 0,
+      send: function (raw) {
+        var message = JSON.parse(raw);
+        if (message.type === "term_output") viewer.text.push(message.data);
+        if (message.type === "term_exited") viewer.exited = true;
+      },
+    },
+    stop: function () {},
+  };
+  return viewer;
+}
+
+// What the page has of `text` when it is told the exit.
+function atExit(viewer) {
+  var onSend = viewer.ws.send;
+  var got = { exited: false, text: null };
+  viewer.ws.send = function (raw) {
+    onSend.call(this, raw);
+    if (!viewer.exited || got.exited) return;
+    got.exited = true;
+    var all = viewer.text.join("").replace(/\r/g, "");
+    got.text = all.slice(Math.max(0, all.indexOf("BEGIN\n")));
+  };
+  return got;
+}
+
+var SIZES = [{ size: "1 KB", bytes: 1024 }, { size: "75 KB", bytes: 75 * 1024 }, { size: "3 MB", bytes: 3 * 1024 * 1024 }];
+var PAGES = [{ reads: "fast", page: fastPage }, { reads: "slowly", page: slowPage }];
+var TRIES = 25;
+
+SIZES.forEach(function (size) {
+  PAGES.forEach(function (reader) {
+    test(size.size + " printed as the shell ends arrive whole before the exit, the page reading " + reader.reads, { skip: LINUX }, async function () {
+      var dir = folder("last");
+      var text = numbered(size.bytes);
+      fs.writeFileSync(path.join(dir, "text"), text);
+      var m = manager(dir);
+      try {
+        for (var round = 1; round <= TRIES; round++) {
+          var viewer = reader.page();
+          var got = atExit(viewer);
+          try {
+            var session = m.create(200, 24, null, viewer.ws);
+            m.attach(session.id, viewer.ws);
+            m.write(session.id, "stty -echo; cat text; exit\r");
+            await until(function () { return got.exited; }, "the exit", 30000);
+          } finally {
+            viewer.stop();
+          }
+          var whole = got.text.slice(0, text.length);
+          assert.ok(whole === text, "try " + round + ": " + whole.length + " of " + text.length + " arrived");
+          m.close(session.id, null);
+        }
+      } finally {
+        m.destroyAll();
+      }
+    });
+  });
+});
+
+test("nothing is lost when the process of a terminal is stopped as its shell ends", { skip: LINUX }, async function () {
+  var dir = folder("stalled");
+  var text = numbered(16 * 1024);
+  fs.writeFileSync(path.join(dir, "text"), text);
+  var m = manager(dir);
+  var viewer = fastPage();
+  var got = atExit(viewer);
+  var host = null;
+  try {
+    var session = m.create(200, 24, null, viewer.ws);
+    m.attach(session.id, viewer.ws);
+    m.write(session.id, "stty -echo; echo rea''dy; until [ -e go ]; do sleep 0.01; done; cat text; exit\r");
+    await until(function () { return /ready\r\n/.test(viewer.text.join("")); }, "the shell");
+    host = hostsOf(process.pid)[0];
+    var shell = workingIn(dir).filter(function (pid) { return statOf(pid).ppid === host; })[0];
+    assert.ok(host && shell, "the terminal and its shell are running");
+    process.kill(host, "SIGSTOP");
+    fs.writeFileSync(path.join(dir, "go"), "");
+    await until(function () { return !alive(shell); }, "the shell to end");
+    await sleep(300);
+    process.kill(host, "SIGCONT");
+    await until(function () { return got.exited; }, "the exit");
+    var whole = got.text.slice(0, text.length);
+    assert.ok(whole === text, whole.length + " of " + text.length + " arrived");
+  } finally {
+    if (host && alive(host)) process.kill(host, "SIGCONT");
+    m.destroyAll();
+  }
+});
+
+var LEFT_BEHIND = [
+  { program: "that is silent", line: "sleep 30 &" },
+  { program: "that prints without pause", line: "yes &" },
+];
+
+LEFT_BEHIND.forEach(function (row) {
+  test("the exit is told within a second with a program " + row.program + " left in the background", { skip: LINUX }, async function () {
+    var dir = folder("behind");
+    var m = manager(dir);
+    var t = open(m);
+    try {
+      var shell = await shellOf(m, t);
+      m.write(t.id, row.line + " exit\r");
+      await until(function () { return !alive(shell.pid); }, "the shell to end");
+      var ended = Date.now();
+      await until(function () { return t.said("term_exited"); }, "the exit");
+      assert.ok(Date.now() - ended < 1000, "told after " + (Date.now() - ended) + " ms");
+      await until(function () { return hostsOf(process.pid).length === 0; }, "the terminal's process to end");
+    } finally {
+      m.destroyAll();
+      workingIn(dir).forEach(function (pid) { try { process.kill(pid, "SIGKILL"); } catch (gone) {} });
+    }
+  });
+});
+
+var ENDINGS = [
+  { id: "an exit code", line: "exit 7", told: { exitCode: 7, signal: 0 } },
+  { id: "the signal that ended the shell", line: "kill -KILL $$", told: { exitCode: 0, signal: 9 } },
+];
+
+ENDINGS.forEach(function (row) {
+  test("the exit tells " + row.id, { skip: LINUX }, async function () {
+    var terminal = require("../lib/terminal").createTerminal(folder("ending"), 80, 24, null);
+    var told = null;
+    terminal.onData(function (data, taken) { taken(); });
+    terminal.onExit(function (e) { told = e; });
+    try {
+      terminal.write(row.line + "\r");
+      await until(function () { return told; }, "the exit");
+      assert.deepEqual(told, row.told);
+    } finally {
+      terminal.kill();
+    }
+  });
+});
+
+// The terminals (pts numbers) whose shell side `pid` holds.
+function slavesOf(pid) {
+  var names;
+  try { names = fs.readdirSync("/proc/" + pid + "/fd"); } catch (e) { return []; }
+  return names.map(function (fd) { return /^\/dev\/pts\/(\d+)$/.exec(link("/proc/" + pid + "/fd/" + fd)); })
+    .filter(Boolean).map(function (found) { return Number(found[1]); });
+}
+
+test("the shell side of a terminal is held by no other terminal's process and not by the console", { skip: LINUX }, async function () {
+  var m = manager(folder("sides"));
+  try {
+    var shells = [];
+    for (var i = 0; i < 2; i++) shells.push(await shellOf(m, open(m)));
+    var ttys = shells.map(function (shell) { return shell.tty; });
+    var mine = function (held) { return held.filter(function (n) { return ttys.indexOf(n) !== -1; }); };
+    assert.deepEqual(mine(slavesOf(process.pid)), [], "the console holds none");
+    shells.forEach(function (shell) {
+      var others = mine(slavesOf(statOf(shell.pid).ppid)).filter(function (n) { return n !== shell.tty; });
+      assert.deepEqual(others, [], "a terminal's process holds no other's");
+    });
+  } finally {
+    m.destroyAll();
+  }
+});
+
 // --- Refusals and the other platforms ----------------------------------------------
 
 function freshTerminal(failLibrary) {
