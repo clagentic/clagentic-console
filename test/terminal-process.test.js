@@ -446,6 +446,73 @@ async function surroundings(dir, osUserInfo, platform) {
   });
 });
 
+// --- Much output ----------------------------------------------------------------
+
+// A page that takes what it is sent at a steady rate, slower than a shell prints.
+function slowPage() {
+  var viewer = {
+    text: [],
+    exited: false,
+    most: 0,
+    ws: {
+      readyState: 1,
+      bufferedAmount: 0,
+      send: function (raw) {
+        var message = JSON.parse(raw);
+        if (message.type === "term_output") viewer.text.push(message.data);
+        if (message.type === "term_exited") viewer.exited = true;
+        this.bufferedAmount += raw.length;
+        viewer.most = Math.max(viewer.most, this.bufferedAmount);
+      },
+    },
+  };
+  var reading = setInterval(function () { viewer.ws.bufferedAmount = Math.max(0, viewer.ws.bufferedAmount - 64 * 1024); }, 5);
+  viewer.stop = function () { clearInterval(reading); };
+  return viewer;
+}
+
+test("AC9 a program that prints without pause waits for the page, and Ctrl-C ends it", { skip: LINUX }, async function () {
+  var m = manager(folder("ac9"));
+  var viewer = slowPage();
+  try {
+    var session = m.create(80, 24, null, viewer.ws);
+    m.attach(session.id, viewer.ws);
+    m.write(session.id, "yes 'a line with € and 𝄞 in it'\r");
+    await sleep(2000);
+    assert.ok(viewer.most < 4 * 1024 * 1024, "what waits for the page stays bounded, and was " + viewer.most);
+    m.write(session.id, "\x03");
+    m.write(session.id, "echo after-$((40+2))\r");
+    await until(function () { return /after-42/.test(viewer.text.slice(-20).join("")); }, "the shell to answer again");
+  } finally {
+    viewer.stop();
+    m.destroyAll();
+  }
+});
+
+test("AC9 many megabytes, printed just before the shell ends, arrive whole and in order", { skip: LINUX }, async function () {
+  var dir = folder("ac9-text");
+  var lines = [];
+  for (var i = 0; i < 100000; i++) lines.push(i + " äöü € 中文 𝄞 abcdefghij");
+  var file = path.join(dir, "text");
+  fs.writeFileSync(file, "BEGIN\n" + lines.join("\n") + "\nEND\n");
+  var m = manager(dir);
+  var viewer = slowPage();
+  try {
+    var session = m.create(200, 24, null, viewer.ws);
+    m.attach(session.id, viewer.ws);
+    m.write(session.id, "stty -echo; cat text; exit\r");
+    await until(function () { return viewer.exited; }, "the shell to end", 30000);
+    var got = viewer.text.join("").replace(/\r/g, "");
+    var from = got.indexOf("BEGIN\n");
+    var to = got.indexOf("\nEND\n");
+    assert.ok(from !== -1 && to !== -1, "both ends arrived");
+    assert.equal(got.slice(from + 6, to), lines.join("\n"));
+  } finally {
+    viewer.stop();
+    m.destroyAll();
+  }
+});
+
 // --- Refusals and the other platforms ----------------------------------------------
 
 function freshTerminal(failLibrary) {

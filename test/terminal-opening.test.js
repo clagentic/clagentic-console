@@ -25,6 +25,8 @@ var ROWS = ["closes", "noterm", "removed", "deleted", "gone", "unasked"];
 
 var server = null;
 var access = {};
+// Every process held still, so that a failing row leaves none behind.
+var held = [];
 
 function sleep(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
 
@@ -83,6 +85,12 @@ test.before(async function () {
   });
 });
 
+test.afterEach(function () {
+  held.splice(0).forEach(function (pid) {
+    if (hosts().indexOf(pid) !== -1) process.kill(pid, "SIGCONT");
+  });
+});
+
 test.after(async function () {
   if (server) await server.stop();
 });
@@ -103,6 +111,7 @@ async function openingTerminal(page) {
   var host = hosts().filter(function (pid) { return before.indexOf(pid) === -1; })[0];
   assert.ok(host, "the terminal has a process of its own");
   process.kill(host, "SIGSTOP");
+  held.push(host);
   return { id: answer.id, host: host };
 }
 
