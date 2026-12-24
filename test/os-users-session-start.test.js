@@ -317,4 +317,109 @@ Object.keys(OPENERS).forEach(function (name) {
     assert.deepEqual(sessionsOf(ctx), before);
     assert.equal(starts.length, began);
   });
+
+  test("an open that names a user is theirs from the first turn: " + name, async function () {
+    var before = starts.length;
+    var out = await OPENERS[name]("p", { user: "Colleague" });
+    assert.equal(out.result, "opened", out.reason);
+    var session = ctx.sm.sessions.get(Number(out.consoleSessionId));
+    assert.equal(session.ownerId, PEOPLE.colleague.id);
+    assert.equal(starts.length, before + 1);
+    assert.equal(starts[before].account, "stand-in-colleague");
+  });
+});
+
+var REFUSED_NAMES = [
+  { name: "a name nobody has", slug: "p", user: "stranger", reason: /unknown user "stranger"/ },
+  { name: "a user without a Linux account", slug: "p", user: "nomap", reason: /nomap.*No Linux account is mapped/ },
+  { name: "a user without access to the project", slug: "p", user: "outsider", reason: /outsider.*no access to this project/ },
+  { name: "a user without access, without os-users mode", slug: "plain", user: "outsider", reason: /outsider.*no access to this project/ },
+  { name: "an empty name", slug: "p", user: "", reason: /user must be a non-empty string/ },
+  { name: "a value that is not text", slug: "p", user: 7, reason: /user must be a non-empty string/ },
+  { name: "a name on a console with one user", slug: "plain", user: "owner", single: true, reason: /unknown user "owner"/ },
+];
+
+REFUSED_NAMES.forEach(function (row) {
+  test("an open is refused for " + row.name, async function () {
+    var before = sessionsOf(projects[row.slug]);
+    var began = starts.length;
+    if (row.single) writeUsers(false);
+    var out;
+    try {
+      out = await sessionInput.openSession({ projectSlug: row.slug, prompt: "go", user: row.user });
+    } finally {
+      writeUsers(true);
+    }
+    assert.equal(out.result, "refused", out.reason);
+    assert.match(out.reason, row.reason);
+    assert.deepEqual(sessionsOf(projects[row.slug]), before);
+    assert.equal(starts.length, began);
+  });
+});
+
+// A session the console identifies as the opener runs as the console itself, so
+// these are of a console without os-users mode.
+var BY_A_SESSION = [
+  { name: "another person is refused", user: "colleague", result: "refused" },
+  { name: "the same person opens it as that person", user: "owner", result: "opened" },
+  { name: "nobody opens it as that person", user: undefined, result: "opened" },
+];
+
+BY_A_SESSION.forEach(function (row) {
+  test("from a person's own session, naming " + row.name, async function () {
+    var opener = seed(plain, "owner");
+    opener.isProcessing = true;
+    var before = plain.sm.sessions.size;
+    var out = await sessionInput.openSession({ projectSlug: "plain", prompt: "go", user: row.user, senderProject: "plain", senderSessionId: String(opener.localId) });
+    opener.isProcessing = false;
+    assert.equal(out.result, row.result, out.reason);
+    if (row.result === "refused") {
+      assert.equal(plain.sm.sessions.size, before);
+      return;
+    }
+    assert.equal(plain.sm.sessions.get(Number(out.consoleSessionId)).ownerId, PEOPLE.owner.id);
+  });
+});
+
+test("a trigger that names a session and a user sends nothing and changes no owner", async function () {
+  var session = seed(ctx, "owner");
+  var before = starts.length;
+  var out = await drop({ version: 2, sessionId: session.cliSessionId, user: "colleague" });
+  assert.equal(out.result, "refused", out.reason);
+  assert.match(out.reason, /keeps its own owner/);
+  assert.equal(session.ownerId, PEOPLE.owner.id);
+  assert.equal(starts.length, before);
+});
+
+// --- a console without os-users mode ---
+
+var WITHOUT = {
+  "open-session": async function () { return (await sessionInput.openSession({ projectSlug: "plain", prompt: "go" })).result === "opened"; },
+  "a trigger": async function () { return (await drop({ projectSlug: "plain" })).result === "opened"; },
+  "send-input": async function (s) { return (await sessionInput.sendInput({ projectSlug: "plain", sessionId: s.cliSessionId, prompt: "go" })).ok; },
+  "a schedule": async function (s) {
+    var made = schedules.create("plain", { target: { sessionId: s.cliSessionId, sessionIdKind: "vendor" }, session: s, kind: "once", text: "go", createdBy: "test", at: clock + 1000 });
+    assert.equal(made.ok, true, made.reason);
+    clock += 60000;
+    var before = starts.length;
+    schedules.tick();
+    await until(function () { return starts.length > before; }, "the scheduled turn").catch(function () {});
+    return starts.length > before;
+  },
+  "a rewind preview": async function (s) {
+    var ws = page("admin", s);
+    plain.handleMessage(ws, { type: "rewind_preview", uuid: "u1" });
+    await until(function () { return ws.inbox.some(function (m) { return /^rewind_/.test(m.type); }); }, "the preview");
+    return ws.inbox.some(function (m) { return m.type === "rewind_preview_result"; });
+  },
+};
+
+Object.keys(WITHOUT).forEach(function (name) {
+  test("without os-users mode a session of nobody starts as before: " + name, async function () {
+    var session = seed(plain, null);
+    var before = starts.length;
+    assert.equal(await WITHOUT[name](session), true);
+    await until(function () { return starts.length > before; }, "the start");
+    assert.equal(starts[before].account, null);
+  });
 });
