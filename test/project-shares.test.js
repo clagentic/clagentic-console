@@ -300,7 +300,7 @@ var ROWS = [
 
   { name: "a project of uid 0: the first grant covers what lies there, the repetition not what was moved in", run: async function () {
     var project = rootProject();
-    var people = who(Q);
+    var people = who(P, Q);
     var first = await all(started().grantProjectAccess(project, people));
     assert.equal(first.ok, true);
     assertUsable([Q], [path.join(project, "of-root"), path.join(project, "of-p")]);
@@ -308,7 +308,7 @@ var ROWS = [
     var away = file(path.join(base(), "moved"), null, 0o600);
     fs.renameSync(away, path.join(project, "moved"));
     var mine = file(path.join(project, "of-q"), Q, 0o600);
-    await all(started().grantSessionAccess(project, Q, people));
+    assert.deepEqual(await all(started().grantSessionAccess(project, Q, people)), { ok: true });
     assert.deepEqual(entered(Q, [path.join(project, "moved")]), []);
     assertUsable([Q], [mine]);
   } },
