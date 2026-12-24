@@ -83,6 +83,7 @@ var ORIGINAL_CASE_LABELS = [
   // the activity feed's two messages below carry what they did.
   "loop_registry_error", "daemon_config_changed",
   "lite_project_status", "lite_enroll_result", "lite_unenroll_result",
+  "project_file_access",
   // lr-93e3c8: genuinely new message types (not pre-refactor labels) --
   // these were declared in ws-schema.js with app-messages.js as handler but
   // never implemented anywhere (fnd-66af4e). Added here the same way
