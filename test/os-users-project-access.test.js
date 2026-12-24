@@ -229,7 +229,7 @@ test("setfacl for a project: where it runs, and when it is not started", async f
       try {
         inWorld(w, function () {
           row.run.split("").forEach(function (step) {
-                        results.push(step === "g" ? shares.grantSessionAccess(s.project, "alice", function () { return []; })
+            results.push(step === "g" ? shares.grantSessionAccess(s.project, "alice", function () { return []; })
               : shares.revokeProjectAccess(s.project, "alice"));
           });
         });
