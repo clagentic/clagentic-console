@@ -904,16 +904,19 @@ test("a fork control already drawn follows what the server says when the session
   var env = await setup(Object.assign({ fork: true }, CAN_CANCEL));
   var registry = await import(dom.moduleUrl("vendor-registry.js"));
   var takeover = await import(dom.moduleUrl("session-takeover.js"));
+  // The rewind module draws the message actions that are on screen.
+  var rewind = await import(dom.moduleUrl("rewind.js"));
+  rewind.initRewind({ $: function () { return new FakeElement("button"); }, messagesEl: els.messages });
   var button = new FakeElement("button");
   button.className = "msg-action-btn msg-action-fork";
   els.messages.appendChild(button);
-  global.document.querySelectorAll = function (selector) { return els.messages.querySelectorAll(selector); };
   [
     { name: "somebody else's now", says: "Only its owner can fork it", off: true },
     { name: "the person's own", says: "", off: false },
   ].forEach(function (row) {
     takeover.handleSessionHasOwner({ localId: env.sid, mine: !row.off, forkRefusal: row.says });
-    assert.equal(!!button.disabled, row.off, row.name);
+    assert.equal(button.getAttribute("aria-disabled"), String(row.off), row.name);
+    assert.equal(!!button.disabled, false, row.name + ": takes a press");
     assert.equal(registry.capabilityGate("fork").enabled, !row.off, row.name);
     assert.equal(String(button.title).indexOf(row.says || "Fork") !== -1, true, row.name);
   });

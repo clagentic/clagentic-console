@@ -77,6 +77,8 @@ test.before(async function () {
   });
   m.mention.initMention({ messagesEl: messages });
   var inputEl = doc.getElementById("input");
+  // A session switch hands the composer back.
+  (await load("tools.js")).initTools({ inputEl: inputEl, messagesEl: messages });
   m.input.initInput({
     ws: ws, connected: true, inputEl: inputEl, messagesEl: messages, slashMenu: null, sendBtn: doc.getElementById("send-btn"),
     imagePreviewBar: doc.getElementById("image-preview-bar"),
@@ -279,6 +281,50 @@ test("a press does the action, or says why not and does nothing", async function
     });
   }
   agent(true);
+});
+
+var NOT_THE_OWNERS = "Only the person this session belongs to can fork it.";
+
+// How the server says whether the person may fork the session shown.
+var SAYS = {
+  session_has_owner: function (refusal) {
+    m.router.processMessage({ type: "session_has_owner", localId: 1, mine: !refusal, forkRefusal: refusal });
+  },
+  // A switch empties the conversation and its history draws it again.
+  session_switched: function (refusal) {
+    var said = { type: "session_switched", id: 1, capabilities: {} };
+    if (refusal) said.forkRefusal = refusal;
+    m.router.processMessage(said);
+    drawMessages();
+  },
+};
+
+function forks() { return Array.prototype.slice.call(messages.querySelectorAll(FORK)); }
+
+test("the fork control is right at once when the server says whether they may fork", async function (t) {
+  for (var name of Object.keys(SAYS)) {
+    await t.test(name, function () {
+      m.store.set({ myUserId: "u-bob" });
+      agent(true);
+      show(1);
+      drawMessages();
+      [NOT_THE_OWNERS, ""].forEach(function (refusal) {
+        var before = forks();
+        SAYS[name](refusal);
+        var label = name + (refusal ? ": may not" : ": may");
+        before.concat(forks()).forEach(function (btn) {
+          assert.equal(btn.hasAttribute("disabled"), false, label + ": takes a press");
+        });
+        assert.equal(forks().length, 2, label);
+        forks().forEach(function (btn) {
+          assert.equal(isOff(btn), !!refusal, label);
+          assert.equal(title(btn), refusal ? "Fork (unavailable): " + refusal : "Fork", label);
+          assert.deepEqual(press(btn), refusal ? NOTHING(refusal) : { sent: [], notes: [], reached: 1 }, label);
+        });
+      });
+    });
+    m.store.set({ forkRefusal: "" });
+  }
 });
 
 test("a press does what holds at that moment", function () {
