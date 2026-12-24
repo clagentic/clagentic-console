@@ -225,6 +225,7 @@ Bootstraps UI, initializes store, wires remaining Tier 3 modules. All business l
 | `scheduler.js` | Scheduler coordinator: init, open/close, calendar views (month/week), detail view, crafting mode, sidebar task list, cron utilities |
 | `scheduler-config.js` | Schedule create/edit modal, delete dialog, cron builder, recurrence/interval UI, calendar date picker, preview events |
 | `scheduler-history.js` | Run history rendering, schedule event message handlers (registry updates, run started/finished, loop scheduled) |
+| `loop-people.js` | Who made a loop and who has it now, and the question before it becomes the reader's |
 
 ---
 

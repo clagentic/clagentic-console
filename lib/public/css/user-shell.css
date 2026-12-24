@@ -123,6 +123,13 @@
 /* An armed schedule in the outbox (scheduled-outbox.js): its fire time leads; a long
    prompt collapses with the shared control (collapsible-text.js), placed with the
    other controls. */
+.shell-queued.scheduled-queued .scheduled-queued-author {
+  margin-right: var(--space-4);
+  font-size: var(--font-size-xs);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
 .shell-queued.scheduled-queued .scheduled-queued-time {
   margin-right: var(--space-4);
   font-size: var(--font-size-sm);
