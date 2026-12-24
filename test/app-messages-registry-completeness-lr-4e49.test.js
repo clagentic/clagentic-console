@@ -95,6 +95,8 @@ var ORIGINAL_CASE_LABELS = [
   // The single operator-prompt shape (lib/prompt-registry.js); the
   // per-kind types above stay registered as aliases for recorded history.
   "prompt_request", "prompt_pending", "prompt_resolved", "prompt_cancel",
+  // What the signed-in user may do, on connect and after a change of rights.
+  "my_permissions",
   // The agent registry the picker and the capability-gated controls render from.
   "vendor_registry",
   // A session's Allow for session grants, for the revoke list.
