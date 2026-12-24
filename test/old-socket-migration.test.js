@@ -6,6 +6,9 @@
 //   3. oldSocketPath() lives under CONFIG_DIR, not CONFIG_DIR/console/
 //   4. Dev-mode variant uses daemon-dev.sock in old path
 
+// First: a home of its own, also when this file is started by hand.
+require("./helpers/per-process-tmpdir");
+
 var test = require("node:test");
 var assert = require("node:assert");
 var net = require("net");

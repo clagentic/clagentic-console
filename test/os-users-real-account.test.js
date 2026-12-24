@@ -6,6 +6,9 @@
 // and remove accounts of their own also need
 // CLAGENTIC_CONSOLE_TEST_CREATE_ACCOUNTS=1, for a host that is thrown away.
 
+// First: a home of its own, also when this file is started by hand.
+require("./helpers/per-process-tmpdir");
+
 var test = require("node:test");
 var assert = require("node:assert/strict");
 var childProcess = require("child_process");

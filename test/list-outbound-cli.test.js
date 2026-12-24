@@ -2,6 +2,9 @@
 // The list-outbound verb: its arguments, the request it sends, its exit codes,
 // and the same request answered over a real Unix socket.
 
+// First: a home of its own, also when this file is started by hand.
+require("./helpers/per-process-tmpdir");
+
 var test = require("node:test");
 var assert = require("node:assert/strict");
 var fs = require("fs");

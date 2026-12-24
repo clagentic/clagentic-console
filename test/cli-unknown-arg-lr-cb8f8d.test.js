@@ -3,6 +3,9 @@
 // CLI with an isolated home and no daemon, so any IPC attempt would show up
 // as a different exit code or output.
 
+// First: a home of its own, also when this file is started by hand.
+require("./helpers/per-process-tmpdir");
+
 var test = require("node:test");
 var assert = require("node:assert");
 var fs = require("fs");

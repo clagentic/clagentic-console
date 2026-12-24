@@ -3,6 +3,9 @@
 // and the ipc subcommands printing the daemon's whole answer with the output
 // flushed. Each group is one table; a case is one row.
 
+// First: a home of its own, also when this file is started by hand.
+require("./helpers/per-process-tmpdir");
+
 var test = require("node:test");
 var assert = require("node:assert/strict");
 var fs = require("fs");

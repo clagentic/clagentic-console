@@ -5,6 +5,9 @@
 // turn/interrupt, can end, and refuses to resume a thread another living one has
 // loaded, as Codex does; no Codex is run.
 
+// First: a home of its own, also when this file is started by hand.
+require("./helpers/per-process-tmpdir");
+
 var test = require("node:test");
 var assert = require("node:assert/strict");
 var fs = require("fs");
