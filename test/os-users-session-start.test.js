@@ -41,10 +41,15 @@ osUsers.getLinuxUserHome = function () { return process.env.HOME; };
 // Every agent process or fork that was asked for, with the account it was for.
 var starts = [];
 var openQueries = [];
+var renames = [];
 var agent = {
   vendor: "claude",
   supportedModels: function () { return Promise.resolve([]); },
   createToolServer: function () { return null; },
+  renameSession: function (id, title) {
+    renames.push(title);
+    return Promise.resolve();
+  },
   forkSession: function () {
     starts.push({ what: "fork" });
     return Promise.resolve({ sessionId: "forked-" + starts.length });
@@ -256,6 +261,25 @@ test("with one person, writing into a session of nobody says it may be forked no
     records = all;
     writeUsers(true);
   }
+});
+
+[
+  { name: "of nobody", owner: null, asked: 0 },
+  { name: "of a person with an account", owner: "owner", asked: 1 },
+  { name: "of a person whose account cannot be used", owner: "nomap", asked: 0, said: /could not take the new name: No Linux account/ },
+].forEach(function (row) {
+  test("a rename of a session " + row.name + " changes the console's title", async function () {
+    var session = seed(ctx, row.owner);
+    var ws = page("admin", session);
+    var before = renames.length;
+    ctx.handleMessage(ws, { type: "rename_session", id: session.localId, title: "A new name" });
+    await pause(50);
+    assert.equal(session.title, "A new name");
+    assert.equal(renames.length - before, row.asked, "what the agent was asked");
+    var errors = ws.inbox.filter(function (m) { return m.type === "error"; }).map(function (m) { return m.text; });
+    if (row.said) assert.match(errors.join("\n"), row.said);
+    else assert.deepEqual(errors, []);
+  });
 });
 
 test("a message that waited for a query to end starts nothing once its session is nobody's", async function () {
