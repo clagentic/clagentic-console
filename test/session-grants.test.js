@@ -409,7 +409,7 @@ test("prompts from two projects each carry their own project, session title and 
     var cardA = ca.inbox.filter(function (m) { return m.type === "prompt_request" && m.requestId === askA.id; })[0];
     var cardB = cb.inbox.filter(function (m) { return m.type === "prompt_request" && m.requestId === askB.id; })[0];
     assert.deepEqual(cardA.label, { project: "Project Alpha", session: "DO NOT ANSWER probe", agent: "" });
-    assert.deepEqual(cardB.label, { project: "Project Beta", session: "Release notes", agent: "scan the repository" });
+    assert.deepEqual(cardB.label, { project: "Project Beta", session: "Release notes", agent: "scan the repository", agentKind: "background agent" });
 
     var bannerA = a.promptItem(askA.id);
     var bannerB = b.promptItem(askB.id);
@@ -419,8 +419,9 @@ test("prompts from two projects each carry their own project, session title and 
     assert.equal(pushA.sent.length, 1);
     assert.match(pushA.sent[0].body, /^Project: Project Alpha \| Session: DO NOT ANSWER probe\n/, "the push body leads with whose prompt it is");
     assert.doesNotMatch(pushA.sent[0].body, /Beta/);
-    assert.match(pushB.sent[0].body, /^Project: Project Beta \| Session: Release notes \| Agent: scan the repository\n/);
-    assert.match(pushB.sent[0].title, /scan the repository/, "the push title still names the background agent");
+    assert.match(pushB.sent[0].body, /^Project: Project Beta \| Session: Release notes \| Agent: background agent \| Task: "scan the repository"\n/);
+    assert.match(pushB.sent[0].title, /^Background agent: /, "the push title still says a background agent asks");
+    assert.doesNotMatch(pushB.sent[0].title, /scan the repository/, "and holds no task text");
 
     var pendingB = promptsFor(b.sm).pendingMessages(b.session)[0];
     assert.deepEqual(pendingB.label, cardB.label, "a client connecting later sees the same label");

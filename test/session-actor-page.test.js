@@ -53,9 +53,13 @@ test("the header shows the acting agent, the info rows the chain, and a session 
   assert.deepEqual(actorMod.sessionActorRows(), []);
 
   tell(PERSON_DRIVEN);
-  // The handler goes on to redraw the whole page, which this DOM does not hold;
-  // the actor is gone before any of it.
+  // No outgoing session, so no composer draft to save: this DOM holds no
+  // composer. The handler goes on to redraw the whole page, which it does not
+  // hold either; the actor is gone and the new session on screen before that.
+  storeMod.store.set({ activeSessionId: null, sessionDrafts: {} });
   try { messages.processMessage({ type: "session_switched", id: 8, capabilities: {} }); } catch (e) { assert.ok(e instanceof TypeError, String(e)); }
   assert.equal(header.classList.contains("hidden"), true);
   assert.deepEqual(actorMod.sessionActorRows(), []);
+  tell(PERSON_DRIVEN, 8);
+  assert.equal(header.querySelector(".header-actor-name").textContent, "lead-agent", "the new session's own message, after the switch, is drawn");
 });
