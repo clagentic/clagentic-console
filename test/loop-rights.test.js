@@ -166,6 +166,7 @@ var THEIRS = [
   { name: "loop_registry_rename", send: function (id) { return { type: "loop_registry_rename", id: id, name: "renamed" }; }, done: function (id) { return recordOf(id).name === "renamed"; } },
   { name: "loop_registry_update of the name", send: function (id) { return { type: "loop_registry_update", id: id, data: { name: "renamed" } }; }, done: function (id) { return recordOf(id).name === "renamed"; } },
   { name: "loop_registry_update of the colour while pausing", send: function (id) { return { type: "loop_registry_update", id: id, data: { enabled: false, color: "#ff0000" } }; }, done: function (id) { return recordOf(id).enabled === false; } },
+  { name: "delete_loop_group", send: function (id) { return { type: "delete_loop_group", loopId: id }; }, done: function (id) { return !recordOf(id); } },
   { name: "ralph_wizard_cancel", state: draft, send: function () { return { type: "ralph_wizard_cancel" }; }, done: function () { return engine.loopState.phase === "idle"; } },
   { name: "ralph_cancel_crafting", state: draft, send: function () { return { type: "ralph_cancel_crafting" }; }, done: function () { return engine.loopState.phase === "idle"; } },
 ];
@@ -233,4 +234,48 @@ test("another member stops a running loop, and it says who did", async function 
   assert.equal(recordOf(id).stoppedBy, "bob");
   assert.equal(recordOf(id).personId, server.people.alice.id);
   setState({});
+});
+
+function groupSession(id, ownerKey, visibility) {
+  var session = ctx.sm.createSessionRaw({ ownerId: server.people[ownerKey].id });
+  session.sessionVisibility = visibility;
+  session.title = ownerKey + " " + visibility;
+  session.loop = { active: false, loopId: id, role: "coder", iteration: 1 };
+  return session.localId;
+}
+
+test("a group with a private session is refused to another member", async function () {
+  var id = seed();
+  setState({});
+  var own = groupSession(id, "alice", "private");
+  var before = snapshot(id);
+  bob.send({ type: "delete_loop_group", loopId: id });
+  await harness.settle(150);
+  assert.ok(ctx.sm.sessions.has(own));
+  assert.equal(snapshot(id), before);
+});
+
+test("the owner deletes the sessions of a group the owner may read, and the record stays for the others", async function () {
+  var id = seed();
+  setState({});
+  var shared = groupSession(id, "alice", "shared");
+  var own = groupSession(id, "alice", "private");
+  alice.inbox.length = 0;
+  erin.inbox.length = 0;
+  erin.send({ type: "delete_loop_group", loopId: id });
+  await erin.waitFor(function (m) { return m.type === "toast" && /^1 session of this loop stays/.test(m.message); }, 1500);
+  await harness.settle(150);
+  assert.equal(ctx.sm.sessions.has(shared), false);
+  assert.equal(ctx.sm.sessions.has(own), true);
+  assert.ok(recordOf(id));
+  alice.inbox.filter(function (m) { return m.type === "session_deleted"; }).forEach(function (m) {
+    assert.equal(m.ids.indexOf(own), -1);
+  });
+});
+
+test("something that is no loop id takes no session with it", async function () {
+  var stray = groupSession("not a loop", "alice", "shared");
+  erin.send({ type: "delete_loop_group", loopId: "not a loop" });
+  await harness.settle(150);
+  assert.ok(ctx.sm.sessions.has(stray));
 });
