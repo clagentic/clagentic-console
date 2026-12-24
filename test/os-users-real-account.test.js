@@ -425,3 +425,423 @@ test("a new user of a removed user's name gets another account and home", { skip
     assert.throws(function () { osUsers.fsAsUser("read", { file: file, readContent: true }, next); }, /EACCES/);
   });
 });
+
+// The rows below run a console from its program folder inside its data folder,
+// with the modes of an installed console (helpers/installed-console.js). A
+// checkout everybody can read says nothing about what an account can reach.
+
+var net = require("net");
+var installed = require("./helpers/installed-console");
+
+function prepare(c, script, said) {
+  c.lib("yoke/adapters/worker-access").prepareWorkerAccess(script || installed.workerScript(c), function (line) { if (said) said.push(line); });
+}
+
+// What the console does in the course of its work: its settings are saved and
+// somebody switches a session, which is written a little later.
+async function saveAndSwitch(c, n) {
+  c.lib("config").saveConfig(c.config);
+  c.lib("user-presence").setPresence("row", "person", n, null);
+  await new Promise(function (resolve) { setTimeout(resolve, 400); });
+}
+
+async function assertLoads(start, c, info, label) {
+  var got = await start(c, info);
+  assert.ok(got.loaded, label + ": " + got.said.slice(0, 600));
+}
+
+function modeOf(p) { return fs.statSync(p).mode & 0o777; }
+
+test("the agent's script starts for the account before and after the console saves", { skip: SKIP }, async function () {
+  var info = account();
+  var c = installed.installedConsole(SANDBOX);
+  prepare(c);
+  await assertLoads(installed.startWorker, c, info, "first");
+  for (var n = 1; n <= 3; n++) {
+    await saveAndSwitch(c, n);
+    // As the next start of an agent does.
+    prepare(c);
+    await assertLoads(installed.startWorker, c, info, "after save " + n);
+  }
+  assert.equal(modeOf(c.data), 0o701, "others pass through and never list");
+  assert.deepEqual(installed.accountReaches(c, info, [c.data, path.join(c.data, "releases")]), []);
+});
+
+// The command line beside the running console, in either of the two flavours
+// that share the data folder.
+test("the agent's script still starts after the command line has used the data folder", { skip: SKIP }, async function () {
+  var info = account();
+  var c = installed.installedConsole(SANDBOX);
+  fs.writeFileSync(path.join(c.data, "daemon.json"), JSON.stringify(Object.assign({}, c.config, { pid: process.pid })), { mode: 0o600 });
+  prepare(c);
+  for (var dev of ["", "1"]) {
+    var env = Object.assign({}, process.env, { CLAGENTIC_CONSOLE_HOME: c.home, CLAGENTIC_CONSOLE_DEV: dev });
+    childProcess.execFileSync(process.execPath, ["-e",
+      "var c = require(" + JSON.stringify(path.join(c.pkg, "lib", "config.js")) + "); c.ensureConfigDir(); c.writeCrashInfo({}); c.saveConfig({ osUsers: " + !dev + ", projects: [], pid: " + process.pid + " });"], { env: env, stdio: "pipe" });
+    await assertLoads(installed.startWorker, c, info, "after the command line" + (dev ? " in dev" : ""));
+  }
+});
+
+var CODEX_STAND_IN = [
+  "#!" + process.execPath,
+  "if (process.argv[2] === '--version') { console.log('codex-cli 0.162.1'); process.exit(0); }",
+  "require('readline').createInterface({ input: process.stdin }).on('line', function (line) {",
+  "  var m = JSON.parse(line);",
+  "  if (m.id !== undefined) console.log(JSON.stringify({ id: m.id, result: {} }));",
+  "});",
+].join("\n");
+
+test("the tool bridge of Codex starts for the account, first of all and after the console saves", { skip: SKIP }, async function () {
+  var info = account();
+  var c = installed.installedConsole(SANDBOX);
+  var binary = path.join(c.top, "codex");
+  fs.writeFileSync(binary, CODEX_STAND_IN, { mode: 0o755 });
+  fs.chmodSync(binary, 0o755);
+  var savedBinary = process.env.CLAGENTIC_CONSOLE_CODEX_PATH;
+  process.env.CLAGENTIC_CONSOLE_CODEX_PATH = binary;
+  var adapter = c.lib("yoke/adapters/codex").createCodexAdapter({ cwd: c.top, slug: "row", osUsers: true });
+  try {
+    await adapter.init({ cwd: c.top, slug: "row", linuxUser: ACCOUNT, clayPort: 1, runtimeEnv: null });
+    await assertLoads(installed.startBridge, c, info, "first of all");
+    await saveAndSwitch(c, 1);
+    await assertLoads(installed.startBridge, c, info, "after a save");
+  } finally {
+    await adapter.shutdown();
+    if (savedBinary === undefined) delete process.env.CLAGENTIC_CONSOLE_CODEX_PATH;
+    else process.env.CLAGENTIC_CONSOLE_CODEX_PATH = savedBinary;
+  }
+});
+
+// The mode of the socket and what the account can do with it, both looked at
+// while the bind that made it has only just returned.
+var SOCKET_ROWS = [
+  { name: "the first bind, no umask in the process", umask: 0o000 },
+  { name: "the first bind, a usual umask", umask: 0o022 },
+  { name: "the second try after the path was taken", umask: 0o000, before: function (sock) { fs.writeFileSync(sock, ""); } },
+  // Node reports a missing folder under another code, so this error is raised
+  // here in place of the first bind.
+  { name: "the second try after the folder was missing", umask: 0o000, raises: "ENOENT" },
+];
+
+SOCKET_ROWS.forEach(function (row) {
+  test("the control socket is closed to the account from its making: " + row.name, { skip: SKIP }, async function () {
+    var info = account();
+    var c = installed.installedConsole(SANDBOX);
+    prepare(c);
+    var sock = path.join(c.data, "daemon.sock");
+    var listen = net.Server.prototype.listen;
+    var seen = [];
+    var first = true;
+    var handle;
+    var savedUmask = process.umask(row.umask);
+    net.Server.prototype.listen = function (target) {
+      var server = this;
+      if (first && row.before) row.before(target);
+      if (first && row.raises) {
+        first = false;
+        process.nextTick(function () { server.emit("error", Object.assign(new Error("raised"), { code: row.raises })); });
+        return server;
+      }
+      first = false;
+      listen.apply(this, arguments);
+      var st = fs.existsSync(target) && fs.lstatSync(target);
+      if (st && st.isSocket()) seen.push({ mode: st.mode & 0o777, reached: installed.accountReaches(c, info, [target]) });
+      return server;
+    };
+    try {
+      handle = c.lib("ipc").createIPCServer(sock, function () { return { ok: true }; });
+      for (var i = 0; i < 200 && !seen.length; i++) await new Promise(function (resolve) { setTimeout(resolve, 25); });
+      assert.equal(process.umask(row.umask), row.umask, "the umask of the process is as it was");
+      assert.equal(seen.length, 1, "bound once");
+      assert.equal(seen[0].mode & 0o077, 0, "mode " + seen[0].mode.toString(8));
+      assert.deepEqual(seen[0].reached, []);
+      assert.deepEqual(await c.lib("ipc").sendIPCCommand(sock, { cmd: "x" }), { ok: true }, "the console's own account connects");
+    } finally {
+      net.Server.prototype.listen = listen;
+      process.umask(savedUmask);
+      if (handle) handle.close();
+    }
+  });
+});
+
+var EventEmitter = require("events");
+
+// An upload, through the request handler that takes it.
+function upload(c, url) {
+  var person = { id: "person", username: "person", role: "admin" };
+  var handler = c.lib("server-settings").attachSettings({
+    users: c.lib("users"), getMultiUserFromReq: function () { return person; },
+    isRequestAuthed: function () { return true; }, projects: new Map(), opts: {}, CONFIG_DIR: c.data,
+  });
+  var req = Object.assign(new EventEmitter(), { method: "POST", headers: {} });
+  var status = null;
+  var res = { writeHead: function (code) { status = code; }, end: function () {} };
+  assert.equal(handler.handleRequest(req, res, url), true);
+  req.emit("data", Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  req.emit("end");
+  assert.equal(status, 200, url);
+}
+
+// The certificate the command line makes, with a stand-in for mkcert.
+function makeCertificate(c) {
+  var bin = path.join(c.top, "mkcert-stand-in");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, "mkcert"), "#!/bin/sh\nif [ \"$1\" = -CAROOT ]; then echo /none; else echo k > \"$2\"; echo c > \"$4\"; fi\n", { mode: 0o755 });
+  var savedPath = process.env.PATH;
+  process.env.PATH = bin + path.delimiter + savedPath;
+  try {
+    assert.ok(c.lib("cli/net-detect").ensureCerts("127.0.0.1", c.data, false), "a certificate was made");
+  } finally {
+    process.env.PATH = savedPath;
+  }
+}
+
+// The writers that need nothing but the program folder, beyond those that the
+// work of a session calls.
+async function writeTheStores(c) {
+  c.lib("users").createAdmin({ username: "person", pin: "000000" });
+  c.lib("sessions").createSessionManager({ cwd: c.top, send: function () {} });
+  c.lib("notification-prefs").createPrefsStore().set("person", { preset: "all" });
+  var feed = c.lib("activity-feed/store").createStore();
+  feed.put({ id: "a", source: "system", kind: "row", state: "info", title: "t", audience: { admins: true } });
+  await new Promise(function (resolve) { setImmediate(resolve); });
+  await feed.flush();
+  var acks = c.lib("activity-feed/acks").createAcks();
+  acks.ack("person", [{ id: "a", updatedAt: 1 }]);
+  var usage = c.lib("usage-store").enablePersistence(path.join(c.data, c.lib("usage-store").STORE_FILE_NAME));
+  usage.record("claude", { rateLimitType: "five_hour", utilization: 0.1 });
+  await usage.flush();
+  var signin = c.lib("external-signin/settings");
+  signin.save(signin.defaults());
+  var dataDir = function () { return c.data; };
+  c.lib("outbound-ledger").createOutboundLedger({ getBaseDir: dataDir, getRetentionDays: function () {} })
+    .record({ senderKind: "automation", target: { project: "row" }, initiator: "loop", ts: Date.now() });
+  c.lib("message-sender-record").createSenderRecorder({ getBaseDir: dataDir })
+    .note({ vendor: "claude", cliSessionId: "row-1" }, { type: "user_message", messageId: "m-1", text: "hi" });
+  c.lib("scheduled-input/store").createStore({ file: path.join(c.data, "scheduled-input", "row.json") }).save();
+  c.lib("identity/delivery").allocateDir(path.join(c.data, "identity", "spawn"));
+}
+
+// Every writer of the console that can be called here, so that the entries of
+// the data folder are those it makes itself.
+async function writeAsTheConsole(c) {
+  var config = c.lib("config");
+  config.writeCrashInfo({ reason: "row" });
+  config.syncClayrc([{ path: c.top, slug: "row" }]);
+  await saveAndSwitch(c, 1);
+  c.lib("notes").createNotesManager({ cwd: c.top }).create({ text: "a note" });
+  var dm = c.lib("dm");
+  dm.sendMessage(dm.dmKey("a", "b"), "a", "a message");
+  c.lib("mcp-local").readMergedServers();
+  c.lib("agents-favorites").touchRecent({ name: "an-agent" });
+  c.lib("project-image").attachImage({ cwd: c.top, slug: "row" }).saveImageFile("image/png", "aGk=", null);
+  c.lib("scheduler").createLoopRegistry({ cwd: c.top }).register({ name: "a loop" });
+  upload(c, "/api/avatar");
+  upload(c, "/api/custom-emoji/row");
+  makeCertificate(c);
+  await writeTheStores(c);
+  childProcess.execFileSync(process.execPath, [path.join(__dirname, "helpers", "console-writers.js"), c.top],
+    { env: Object.assign({}, process.env, { CLAGENTIC_CONSOLE_HOME: c.home }), stdio: "pipe", timeout: 60000 });
+  c.lib("audit").log("row", {});
+  c.lib("loop-handoff").writeHandoff({ loopState: { settings: { compactHandoff: true }, loopId: "loop_1", iteration: 1 }, session: { history: [] } });
+  var triggers = c.lib("project-external-trigger").attachExternalTrigger({ triggersDir: config.EXTERNAL_TRIGGERS_DIR, getProject: function () { return null; } });
+  triggers.startWatcher();
+  triggers.stopWatcher();
+  // A key kept elsewhere, so that the folder is made for the published key set.
+  var key = path.join(c.top, "signing-key.pem");
+  c.lib("identity/providers/signing-key").createKeyIfAbsent(key);
+  var identity = c.lib("identity/config").resolveConfig({ provider: "jwks-self" }, c.data);
+  await c.lib("identity/providers/signing-key").loadSigner(Object.assign(identity, { signingKey: key, generateKey: false }));
+  var handle = c.lib("ipc").createIPCServer(config.socketPath(), function () { return { ok: true }; });
+  for (var i = 0; i < 200 && !fs.existsSync(config.socketPath()); i++) await new Promise(function (resolve) { setTimeout(resolve, 25); });
+  return handle;
+}
+
+// Entries with modes open to others, under names no writer here uses.
+function leaveOlder(home, data) {
+  fs.writeFileSync(path.join(data, "older-file.json"), "{}", { mode: 0o644 });
+  fs.chmodSync(path.join(data, "older-file.json"), 0o644);
+  fs.mkdirSync(path.join(data, "older-folder"));
+  fs.chmodSync(path.join(data, "older-folder"), 0o755);
+  fs.writeFileSync(path.join(data, "older-folder", "inside"), "x", { mode: 0o644 });
+  fs.symlinkSync(path.join(data, "older-folder"), path.join(data, "older-link"));
+}
+
+test("with the way open, the account walking the data folder by every name reaches only the program folder", { skip: SKIP }, async function () {
+  var info = account();
+  var c = installed.installedConsole(SANDBOX, { before: leaveOlder });
+  prepare(c);
+  var handle = await writeAsTheConsole(c);
+  try {
+    var releases = path.join(c.data, "releases");
+    var names = fs.readdirSync(c.data).filter(function (name) { return name !== "releases"; });
+    var open = names.filter(function (name) {
+      var st = fs.lstatSync(path.join(c.data, name));
+      return !st.isSymbolicLink() && (st.mode & 0o077) !== 0;
+    });
+    assert.deepEqual(open, [], "entries of " + names.join(", ") + " with a mode that is not closed");
+    // A writer that failed quietly would leave its entry unlooked at.
+    var unwritten = [
+      "activity-acks.json", "activity-feed.json", "auth-tokens.json", "avatars", "certs", "context-sources",
+      "custom-emoji", "external-signin.json", "identity", "message-senders", "notification-prefs.json", "outbound",
+      "push-subs.json", "scheduled-input", "sessions", "usage-store.json", "users.json", "vapid.json",
+    ].filter(function (name) { return names.indexOf(name) === -1; });
+    assert.deepEqual(unwritten, []);
+    assert.equal(modeOf(path.join(c.data, "avatars", "person.png")), 0o600);
+    var paths = [c.data, releases].concat(installed.everyPath(c.data, releases));
+    assert.deepEqual(installed.accountReaches(c, info, paths), []);
+    await assertLoads(installed.startWorker, c, info, "with the folder full");
+  } finally {
+    handle.close();
+  }
+});
+
+// Sets fs.chmodSync to refuse `file`, as a file system or an owner can.
+// Returns how to undo it.
+function refuseMode(file) {
+  var chmod = fs.chmodSync;
+  fs.chmodSync = function (p) {
+    if (p === file) throw Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+    return chmod.apply(fs, arguments);
+  };
+  return function () { fs.chmodSync = chmod; };
+}
+
+function openFile(c) {
+  var file = path.join(c.data, "stuck.json");
+  fs.writeFileSync(file, "x");
+  fs.chmodSync(file, 0o644);
+  return { name: "stuck.json", undo: refuseMode(file) };
+}
+
+// The folder itself: it cannot be shut either, so its mode stays as it was, and
+// what it holds has to be closed all the same.
+function stuckFolder(c) {
+  var open = path.join(c.data, "open.json");
+  fs.writeFileSync(open, "x");
+  fs.chmodSync(open, 0o644);
+  fs.chmodSync(c.data, 0o755);
+  var restore = refuseMode(c.data);
+  return { name: c.data + ": operation not permitted", keepsMode: true, closes: open, undo: function () { restore(); fs.chmodSync(c.data, 0o700); } };
+}
+
+// Each row leaves something that cannot be closed. `plant(c)` returns the name
+// the log has to give. `atStart` is the start of the console over a data folder
+// that can be passed through; otherwise it is the start of an agent.
+var STAYS_SHUT_ROWS = [
+  {
+    name: "a link whose target is open to others",
+    plant: function (c) {
+      var target = path.join(c.top, "open-to-all");
+      fs.writeFileSync(target, "x", { mode: 0o644 });
+      fs.chmodSync(target, 0o644);
+      fs.symlinkSync(target, path.join(c.data, "a-link"));
+      return { name: "a-link", undo: function () { fs.unlinkSync(path.join(c.data, "a-link")); }, left: function () { assert.equal(modeOf(target), 0o644); } };
+    },
+  },
+  { name: "a file whose mode cannot be set", plant: openFile },
+  { name: "a file whose mode cannot be set, at a start of the console", plant: openFile, atStart: true },
+  { name: "the folder's own mode, which cannot be set, at an agent start", plant: stuckFolder },
+  { name: "the folder's own mode, which cannot be set, at a start of the console", plant: stuckFolder, atStart: true },
+];
+
+// A start of the console, with what it writes to the log. It must not throw.
+function startConsole(c, said) {
+  var error = console.error;
+  console.error = function (line) { said.push(String(line)); };
+  try {
+    c.lib("config").closeDataFolderAtStart(c.config);
+  } finally {
+    console.error = error;
+  }
+}
+
+STAYS_SHUT_ROWS.forEach(function (row) {
+  test("the way is not opened over " + row.name, { skip: SKIP }, async function () {
+    var info = account();
+    var c = installed.installedConsole(SANDBOX);
+    if (row.atStart) fs.chmodSync(c.data, 0o701);
+    var planted = row.plant(c);
+    var said = [];
+    function attempt() {
+      if (row.atStart) startConsole(c, said);
+      else assert.throws(function () { prepare(c, null, said); }, /administrator.*try again/);
+      if (!planted.keepsMode) assert.equal(modeOf(c.data), 0o700);
+    }
+    try {
+      attempt();
+      assert.ok(said.join("\n").indexOf(planted.name) !== -1, "the log names the entry: " + said.join("\n"));
+      if (planted.closes) assert.equal(modeOf(planted.closes), 0o600, "closed in the folder that stays as it was");
+      // A folder that was passable is shut again.
+      if (!planted.keepsMode) fs.chmodSync(c.data, 0o701);
+      attempt();
+      if (planted.left) planted.left();
+    } finally {
+      planted.undo();
+    }
+    prepare(c);
+    await assertLoads(installed.startWorker, c, info, "once the entry is gone");
+  });
+});
+
+test("the console's own files in the folder above are closed, another program's are left", { skip: SKIP }, function () {
+  var info = account();
+  var c = installed.installedConsole(SANDBOX, {
+    before: function (home) {
+      fs.writeFileSync(path.join(home, "users.json"), "{}");
+      fs.mkdirSync(path.join(home, "sessions"));
+      fs.writeFileSync(path.join(home, "daemon.log"), "x");
+      fs.writeFileSync(path.join(home, "another-program.json"), "theirs");
+      [["users.json", 0o644], ["sessions", 0o755], ["daemon.log", 0o664], ["another-program.json", 0o644]].forEach(function (entry) {
+        fs.chmodSync(path.join(home, entry[0]), entry[1]);
+      });
+    },
+  });
+  var other = path.join(c.home, "another-program.json");
+  var before = fs.statSync(other);
+  prepare(c);
+  var mine = ["users.json", "sessions", "daemon.log"].map(function (name) { return path.join(c.home, name); });
+  assert.deepEqual(installed.accountReaches(c, info, mine), []);
+  assert.deepEqual(mine.map(modeOf), [0o600, 0o700, 0o600]);
+  var after = fs.statSync(other);
+  assert.deepEqual([after.mode, after.uid, after.gid, fs.readFileSync(other, "utf8")], [before.mode, before.uid, before.gid, "theirs"]);
+});
+
+test("without os-users mode, and once it is switched off, the data folder is owner-only", { skip: SKIP }, async function () {
+  var c = installed.installedConsole(SANDBOX, { osUsers: false });
+  // Passable to begin with, then started and saved as the console does.
+  fs.chmodSync(c.data, 0o701);
+  c.lib("config").ensureConfigDir();
+  c.lib("config").closeDataFolderAtStart(c.config);
+  assert.equal(modeOf(c.data), 0o700);
+  fs.chmodSync(c.data, 0o701);
+  await saveAndSwitch(c, 1);
+  assert.equal(modeOf(c.data), 0o700);
+  // The other flavour's settings, unreadable: the mode is set all the same.
+  fs.mkdirSync(path.join(c.data, "daemon-dev.json"));
+  fs.chmodSync(c.data, 0o701);
+  c.lib("config").ensureConfigDir();
+  assert.equal(modeOf(c.data), 0o700);
+  var was = installed.installedConsole(SANDBOX);
+  prepare(was);
+  assert.equal(modeOf(was.data), 0o701);
+  was.config.osUsers = false;
+  await saveAndSwitch(was, 1);
+  assert.equal(modeOf(was.data), 0o700);
+});
+
+// The one thing a start does before it can be asked to run anything: a folder
+// left passable is passable only over closed content.
+test("a start in os-users mode closes what a passable data folder holds, or shuts it", { skip: SKIP }, function () {
+  var info = account();
+  var c = installed.installedConsole(SANDBOX, { before: leaveOlder });
+  fs.chmodSync(c.data, 0o701);
+  c.lib("config").closeDataFolderAtStart(c.config);
+  assert.equal(modeOf(c.data), 0o701);
+  assert.deepEqual(installed.accountReaches(c, info, [path.join(c.data, "older-file.json"), path.join(c.data, "older-folder", "inside")]), []);
+  fs.writeFileSync(path.join(c.top, "open"), "x");
+  fs.chmodSync(path.join(c.top, "open"), 0o644);
+  fs.symlinkSync(path.join(c.top, "open"), path.join(c.data, "a-link"));
+  c.lib("config").closeDataFolderAtStart(c.config);
+  assert.equal(modeOf(c.data), 0o700);
+});
