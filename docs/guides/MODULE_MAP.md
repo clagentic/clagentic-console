@@ -85,6 +85,9 @@ Wires all modules, sets up session manager and SDK bridge, dispatches messages.
 | `session-runtime-state.js` | What the console knows of a live session's plugins and output style (from its init message, reloads and selections) and the MCP servers added to one query, which the CLI forgets with the query |
 | `session-mcp-config.js` | Validation of an MCP server a user adds to a session: stdio, sse or http only, built field by field |
 | `sdk-subagents.js` | The bridge's reads of a session's subagents: through the live query handle, else the agent's adapter |
+| `conversation-place.js` | Where a Claude conversation of a project lies under a home folder: the folder name Claude writes, its cut form for a long path, older namings |
+| `claude-transcripts.js` | Reads Claude's conversation files under a home folder: the sessions of a project and the history of one |
+| `cli-sessions.js` | Those two reads for the console's own home, on a console without a Linux account per person |
 | `subagent-transcript.js` | A subagent's messages as the read-only view draws them: bounded text, one-line tool call summaries, the page asked for |
 | `sdk-message-queue.js` | Async iterable message queue for streaming input to SDK |
 | `sdk-message-processor.js` | SDK stream event processing (message_start, content_block_*), sub-agent message routing |

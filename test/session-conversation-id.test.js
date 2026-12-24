@@ -348,7 +348,7 @@ test("an id of a conversation in the console's own home is not taken, and nothin
   bob.query.end();
   await browsers.until(function () { return !bob.session.queryInstance; });
   await say(bob, "bob starts again");
-  var mirrored = path.join(TWO.home, ".claude", "projects", project.replace(/\//g, "-"), "home-console.jsonl");
+  var mirrored = path.join(TWO.home, ".claude", "projects", project.replace(/[^a-zA-Z0-9]/g, "-"), "home-console.jsonl");
   assert.equal(fs.existsSync(mirrored), false, "not copied into the person's home");
   assert.equal(bob.query.opts.resumeSessionId, "home-bob");
 });
@@ -388,7 +388,7 @@ test("an account whose home is the console's own takes the id of its conversatio
 });
 
 test("a session whose conversation is in the console's home keeps it, and it is copied for it", async function () {
-  // The folder the copy into a person's account reads.
+  // Under an older folder name, which is still read.
   writeFile(path.join(process.env.HOME, ".claude", "projects", project.replace(/\//g, "-"), "before-account.jsonl"), "{}\n");
   writeStoredRecord("before-account", "two");
   var client = await connect("two");
@@ -401,7 +401,7 @@ test("a session whose conversation is in the console's home keeps it, and it is 
   await reply(who, "before-account", "carried on");
   assert.equal(session.cliSessionId, "before-account");
   assert.equal(who.query.opts.resumeSessionId, "before-account");
-  var mirrored = path.join(TWO.home, ".claude", "projects", project.replace(/\//g, "-"), "before-account.jsonl");
+  var mirrored = path.join(TWO.home, ".claude", "projects", project.replace(/[^a-zA-Z0-9]/g, "-"), "before-account.jsonl");
   assert.equal(fs.existsSync(mirrored), true, "copied into the person's home");
 });
 
@@ -413,6 +413,21 @@ test("a person resumes a conversation the console holds no record of", async fun
     return Array.from(sm.sessions.values()).some(function (s) { return s.cliSessionId === "no-record"; });
   });
   assert.notEqual(switched.type, "error", switched.text);
+});
+
+test("an id of a conversation in the console's own home is not taken in a project registered through a link", function () {
+  var real = fs.mkdtempSync(path.join(SANDBOX, "real.dir-"));
+  var link = real + "-link";
+  fs.symlinkSync(real, link);
+  var manager = require("../lib/sessions").createSessionManager({
+    cwd: link, send: function () {}, agentUsesConsoleHome: function () { return false; },
+  });
+  try {
+    writeFile(consoleConversation("linked-held", fs.realpathSync(real)), "{}\n");
+    assert.equal(manager.takeConversationId(manager.createSessionRaw({}), "linked-held").ok, false);
+  } finally {
+    manager.destroy();
+  }
 });
 
 // --- The one way a session gets an id ---

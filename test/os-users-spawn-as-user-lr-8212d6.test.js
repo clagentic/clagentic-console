@@ -1048,7 +1048,7 @@ SESSION_ROWS.forEach(function (row) {
     var user = userOf(acct);
     var realHome = config.REAL_HOME;
     config.REAL_HOME = fs.mkdtempSync(path.join(SANDBOX, "console-user-"));
-    var slug = PROJ.replace(/\//g, "-");
+    var slug = PROJ.replace(/[^a-zA-Z0-9]/g, "-");
     var conversationId = row.conversationId || "cli-41";
     var theirs = path.join(config.REAL_HOME, ".claude", "projects", slug, conversationId + ".jsonl");
     var s = { dir: path.join(acct.home, ".claude", "projects", slug), elsewhere: path.join(acct.home, "elsewhere") };

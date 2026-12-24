@@ -130,7 +130,7 @@ async function preview(info, home, prepare) {
   var realHome = config.REAL_HOME;
   config.REAL_HOME = fs.mkdtempSync(path.join(SANDBOX, "console-user-"));
   var cwd = fs.mkdtempSync(path.join(SANDBOX, "project-"));
-  var slug = cwd.replace(/\//g, "-");
+  var slug = cwd.replace(/[^a-zA-Z0-9]/g, "-");
   var mine = path.join(config.REAL_HOME, ".claude", "projects", slug, "cli-1.jsonl");
   fs.mkdirSync(path.dirname(mine), { recursive: true });
   fs.writeFileSync(mine, "conversation\n", { mode: 0o600 });
