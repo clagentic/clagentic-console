@@ -222,7 +222,7 @@ async function startSession(c, slug) {
   }
 }
 
-// AC12: the nested project is given again, the outer one is not.
+// The nested project is given again, the outer one is not.
 async function nested(c, dir, addPath) {
   var added = await c.ask("adm", "fine", { type: "add_project", path: addPath }, "add_project_result");
   assert.equal(added.ok, true, added.error);
@@ -240,7 +240,7 @@ async function nested(c, dir, addPath) {
   assert.deepEqual(given(c.dir("outer")), []);
 }
 
-// AC6: mem is taken off while the run that gives them access is under way.
+// mem is taken off while the run that gives them access is under way.
 async function takenDuringARun(c, removalFails) {
   await users(c, "adm", "slow", []);
   var remover = await c.listen("adm", "fine");
@@ -270,25 +270,25 @@ async function takenDuringARun(c, removalFails) {
 }
 
 var ROWS = [
-  { name: "AC1: an administrator takes a person off, and the removal fails", run: async function (c) {
+  { name: "an administrator takes a person off, and the removal fails", run: async function (c) {
     var answer = await failing("fail-x", function () { return users(c, "adm", "team", []); });
     assert.match(assertTold(answer, "kept", ["mem (fa-mem)"]), REASON);
     assert.deepEqual((await c.api("adm", "GET", "/api/admin/projects/team/access")).allowedUsers, []);
   } },
-  { name: "AC1: the owner takes a person off, and the removal fails", run: async function (c) {
+  { name: "the owner takes a person off, and the removal fails", run: async function (c) {
     await users(c, "adm", "team", ["mem"]);
     var answer = await failing("fail-x", function () { return users(c, "own", "team", []); });
     assert.match(assertTold(answer, "kept", ["mem (fa-mem)"]), REASON);
   } },
-  { name: "AC2: a project made private names everybody who keeps access against the record", run: async function (c) {
+  { name: "a project made private names everybody who keeps access against the record", run: async function (c) {
     var answer = await failing("fail-x", function () { return c.setVisibility("many", "private"); });
     assert.match(assertTold(answer, "kept", ["car (fa-car)"]), REASON);
   } },
-  { name: "AC2: another owner over HTTP", run: async function (c) {
+  { name: "another owner over HTTP", run: async function (c) {
     var answer = await failing("fail-x", function () { return owner(c, "hand-a", "mem"); });
     assert.match(assertTold(answer, "kept", ["own (fa-own)"]), REASON);
   } },
-  { name: "AC2 and AC7: the owner hands over, and only their page is told, before it is closed", run: async function (c) {
+  { name: "the owner hands over, and only their page is told, before it is closed", run: async function (c) {
     var own = await c.listen("own", "hand-b");
     var other = await c.listen("adm", "hand-b");
     try {
@@ -311,29 +311,29 @@ var ROWS = [
     }
   } },
 
-  { name: "AC3: a refused path, a person named and the project made public", run: async function (c) {
+  { name: "a refused path, a person named and the project made public", run: async function (c) {
     var named = await users(c, "adm", "linked", ["mem"]);
     assert.match(assertTold(named, "notGiven", ["mem (fa-mem)", "own (fa-own)"]), /^the link /);
     var opened = await c.setVisibility("linked", "public");
     assert.match(assertTold(opened, "notGiven", ["adm (fa-adm)", "car (fa-car)", "mem (fa-mem)", "own (fa-own)"]), /^the link /);
   } },
-  { name: "AC3: a refused path, a project added", run: async function (c) {
+  { name: "a refused path, a project added", run: async function (c) {
     var dir = newRepo(folder(["main", "owner-home", "add-linked"]));
     refusedLink(dir);
     var added = await c.ask("adm", "fine", { type: "add_project", path: dir }, "add_project_result");
     assert.match(assertTold(added, "notGiven", ["adm (fa-adm)"]), /^the link /);
   } },
-  { name: "AC3: a failing setfacl, a project created", run: async function (c) {
+  { name: "a failing setfacl, a project created", run: async function (c) {
     var created = await failing("fail-m", function () { return c.ask("own", "fine", { type: "create_project", name: "made" }, "add_project_result"); });
     assert.match(assertTold(created, "notGiven", ["own (fa-own)"]), REASON);
   } },
-  { name: "AC3: a failing setfacl, a project cloned", run: async function (c) {
+  { name: "a failing setfacl, a project cloned", run: async function (c) {
     var cloned = await failing("fail-m", function () {
       return c.ask("own", "fine", { type: "clone_project", url: "https://example.invalid/cloned.git" }, "add_project_result");
     });
     assert.match(assertTold(cloned, "notGiven", ["own (fa-own)"]), REASON);
   } },
-  { name: "AC4: files of an account without access are counted, five of them named", run: async function (c) {
+  { name: "files of an account without access are counted, five of them named", run: async function (c) {
     var answer = await users(c, "adm", "files", ["mem"]);
     assert.ok(answer.fileAccess && answer.fileAccess.leftOut, JSON.stringify(answer));
     assert.equal(answer.fileAccess.leftOut.count, 7);
@@ -344,7 +344,7 @@ var ROWS = [
     });
   } },
 
-  { name: "AC5: everything works, the answers carry nothing", run: async function (c) {
+  { name: "everything works, the answers carry nothing", run: async function (c) {
     assert.deepEqual(await users(c, "adm", "fine", ["mem"]), { ok: true });
     assert.deepEqual(await users(c, "adm", "fine", []), { ok: true });
     assert.deepEqual(await c.setVisibility("fine", "public"), { ok: true });
@@ -367,19 +367,19 @@ var ROWS = [
     var cloned = await c.ask("own", "fine", { type: "clone_project", url: "https://example.invalid/fine.git" }, "add_project_result");
     assert.deepEqual(cloned, { type: "add_project_result", ok: true, slug: cloned.slug });
   } },
-  { name: "AC5: a home directory, which is not shared", run: async function (c) {
+  { name: "a home directory, which is not shared", run: async function (c) {
     assert.deepEqual(await users(c, "adm", "a-home", ["mem"]), { ok: true });
     assert.deepEqual(await failing("fail-x", function () { return users(c, "adm", "a-home", []); }), { ok: true });
   } },
 
-  { name: "AC6: a removal that fails after a run under way is told to who removed", run: async function (c) {
+  { name: "a removal that fails after a run under way is told to who removed", run: async function (c) {
     var told = await takenDuringARun(c, true);
     assert.equal(told.remover.length, 1);
     assert.equal(told.remover[0].slug, "slow");
     assert.match(assertTold({ ok: true, fileAccess: told.remover[0].fileAccess }, "kept", ["mem (fa-mem)"]), REASON);
     assert.deepEqual(told.giver, []);
   } },
-  { name: "AC6: a removal that holds sends nothing", run: async function (c) {
+  { name: "a removal that holds sends nothing", run: async function (c) {
     var told = await takenDuringARun(c, false);
     assert.deepEqual(told, { remover: [], giver: [] });
   } },
@@ -410,13 +410,13 @@ var ROWS = [
     }
   } },
 
-  { name: "AC10: the owner taken off the list of named people keeps their entry", run: async function (c) {
+  { name: "the owner taken off the list of named people keeps their entry", run: async function (c) {
     forget();
     await users(c, "adm", "doubled", ["mem"]);
     await pause(500);
     assert.deepEqual(runs().filter(function (line) { return line.indexOf("-x") !== -1; }), []);
   } },
-  { name: "AC11: a failed removal is repeated by adding and removing the person", run: async function (c) {
+  { name: "a failed removal is repeated by adding and removing the person", run: async function (c) {
     function entered() {
       return childProcess.execFileSync(path.join(c.bin, "getfacl"), [c.dir("solved")], { encoding: "utf8" })
         .indexOf("user:" + MEM + ":") !== -1;
@@ -430,11 +430,11 @@ var ROWS = [
     assert.equal(entered(), false);
   } },
 
-  { name: "AC12: a project nested in the folder is given again at a session's start", run: async function (c) {
+  { name: "a project nested in the folder is given again at a session's start", run: async function (c) {
     var dir = newRepo(path.join(c.dir("outer"), "inner"));
     await nested(c, dir, dir);
   } },
-  { name: "AC12: the same for a nested project reached by a link", run: async function (c) {
+  { name: "the same for a nested project reached by a link", run: async function (c) {
     var dir = newRepo(path.join(c.dir("outer"), "behind"));
     var link = path.join(c.home, "to-behind");
     fs.symlinkSync(dir, link);
@@ -442,31 +442,31 @@ var ROWS = [
     await nested(c, dir, link);
   } },
 
-  { name: "AC13: who can still open the files of a project that is removed", run: async function (c) {
+  { name: "who can still open the files of a project that is removed", run: async function (c) {
     async function asked(slug) {
       return (await c.ask("adm", "fine", { type: "remove_project_check", slug: slug }, "remove_project_check_result")).stillOpen;
     }
     assert.deepEqual(await asked("two"), { people: ["mem (fa-mem)", "car (fa-car)"], count: 2, public: false });
     assert.deepEqual(await asked("open"), { people: ["adm (fa-adm)", "mem (fa-mem)", "car (fa-car)"], count: 3, public: true });
   } },
-  { name: "AC13: nothing when nobody else has access or the folder is not shared", run: async function (c) {
+  { name: "nothing when nobody else has access or the folder is not shared", run: async function (c) {
     for (var slug of ["alone", "a-home"]) {
       var got = await c.ask("adm", "fine", { type: "remove_project_check", slug: slug }, "remove_project_check_result");
       assert.equal("stillOpen" in got, false, slug);
     }
   } },
-  { name: "AC13: who may not remove the project is not told the names", run: async function (c) {
+  { name: "who may not remove the project is not told the names", run: async function (c) {
     var got = await c.ask("mem", "two", { type: "remove_project_check", slug: "two" }, "error");
     assert.equal(JSON.stringify(got).indexOf("fa-"), -1);
   } },
 ];
 
 var GONE = [
-  { name: "AC3: an account that is gone, a person named", run: async function (c) {
+  { name: "an account that is gone, a person named", run: async function (c) {
     var answer = await users(c, "adm", "team", ["gone"]);
     assert.match(assertTold(answer, "notGiven", ["gone (fa-gone)"]), /./);
   } },
-  { name: "AC3: an account that is gone, the project made public", run: async function (c) {
+  { name: "an account that is gone, the project made public", run: async function (c) {
     assertTold(await c.setVisibility("team", "public"), "notGiven", ["gone (fa-gone)"]);
   } },
 ];
