@@ -14,15 +14,31 @@ var BROWSER_TOOL = { name: "browser_only", description: "d", inputSchema: { type
 var H = null;
 var enabled = Object.create(null); // slug -> the project's switched-on servers
 var writes = [];
+var startupLog = [];
+
+// A Codex session in the project's folder, from before this start.
+function seedCodexSession(slug) {
+  var sessions = path.join(require("../lib/config").CONFIG_DIR, "sessions");
+  var dir = path.join(process.env.CLAGENTIC_CONSOLE_HOME, "projects", slug);
+  var folder = path.join(sessions, require("../lib/utils").resolveEncodedDir(sessions, dir));
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, "s1.jsonl"), JSON.stringify({ type: "meta", cliSessionId: "s1", vendor: "codex", createdAt: 1 }) + "\n");
+}
 
 test.before(async function () {
+  enabled.beta = ["stand"];
+  var log = console.log;
+  console.log = function () { startupLog.push(Array.prototype.join.call(arguments, " ")); };
   H = await harness.start({
     users: [
       { key: "admin", username: "owner-admin", role: "admin" },
       { key: "member", username: "member" },
       { key: "setter", username: "setter", permissions: { projectSettings: true } },
     ],
-    projects: [{ slug: "alpha", visibility: "public", ownerKey: "admin" }],
+    projects: [
+      { slug: "alpha", visibility: "public", ownerKey: "admin" },
+      { slug: "beta", visibility: "public", ownerKey: "admin" },
+    ],
     serverOpts: {
       onGetProjectMcpServers: function (slug) { return (enabled[slug] || []).slice(); },
       onSetProjectMcpServers: function (slug, list) { writes.push(slug); enabled[slug] = list.slice(); },
@@ -31,8 +47,9 @@ test.before(async function () {
       standIn.writeConfig(["stand", "other"]);
       standIn.standInCodex();
       codex.install();
+      seedCodexSession("beta");
     },
-  });
+  }).finally(function () { console.log = log; });
 });
 
 test.after(async function () {
@@ -148,4 +165,18 @@ test("a switch reaches the next Codex process of the project", async function (t
     await adapter.supportedModels({ runtimeEnv: null });
     assert.deepEqual(codex.hostServers(), row.on.slice().sort(), row.name);
   }
+});
+
+test("a project that used Codex is told which servers it had without a switch", async function () {
+  var said = startupLog.filter(function (line) { return /Not switched on/.test(line); });
+  assert.equal(said.length, 1);
+  assert.match(said[0], /beta: .*Not switched on: other /);
+
+  var c = await H.connect("beta", "admin");
+  var state = await c.waitFor(function (m) { return m.type === "mcp_servers_state"; });
+  assert.deepEqual(state.codexUnswitched, ["other"]);
+  assert.ok(state.servers.some(function (s) { return s.name === "other" && !s.projectEnabled; }), "and can be switched on");
+  assert.deepEqual(enabled.beta, ["stand"], "nothing is switched by itself");
+  assert.ok(writes.indexOf("beta") === -1);
+  c.ws.close();
 });
