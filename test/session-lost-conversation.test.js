@@ -1,7 +1,6 @@
 "use strict";
-// A resume the agent answers with "No conversation found": a session the agent
-// never answered in is started anew with the texts the console holds, and any
-// other one is left as it is and says so in plain words.
+// A resume the agent answers with "No conversation found": the session is left
+// as it is, says so in plain words, and a person's message goes back to them.
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
@@ -10,9 +9,9 @@ var os = require("os");
 var path = require("path");
 
 var claudeAdapter = require("../lib/yoke/adapters/claude");
+var missingConversation = require("../lib/yoke/adapters/claude-missing-conversation");
 
 var OLD_ID = "old-conversation";
-var NEW_ID = "new-conversation";
 var PLAIN = /Clagentic: Console cannot continue this session, because the agent no longer has its conversation/;
 var PASTE = "a pasted block";
 
@@ -24,28 +23,15 @@ async function settle() { for (var i = 0; i < 30; i++) await tick(); }
 // The frame the Claude adapter hands on for one SDK message.
 function frame(raw) { return claudeAdapter._test_flattenEvent(raw); }
 
-// A stand-in for the agent: a resume of OLD_ID ends as Claude ends one for an
-// id it does not have, a start without a resume answers under NEW_ID.
+// A stand-in for the agent: every resume ends as Claude ends one for an id it
+// does not have, in a result or in a thrown error.
 function standIn(row, starts) {
   return function createQuery(queryOpts) {
-    var inbox = [];
     var waiting = null;
-    var answered = false;
-    var start = { resume: queryOpts.resumeSessionId, pushed: [] };
-    starts.push(start);
+    var queued = [];
+    starts.push(queryOpts.resumeSessionId);
     function deliver(item) {
-      if (waiting) { var w = waiting; waiting = null; w(item); } else inbox.push(item);
-    }
-    function answer() {
-      if (answered) return;
-      answered = true;
-      if (start.resume && row.fails) return void deliver({ error: row.fails() });
-      if (start.resume) {
-        deliver({ value: frame({ type: "result", subtype: "error_during_execution", session_id: "unused-id", errors: [row.error || missingText(start.resume)] }) });
-        return void deliver({ done: true });
-      }
-      deliver({ value: frame({ type: "system", subtype: "init", session_id: NEW_ID }) });
-      deliver({ value: frame({ type: "result", subtype: "success", session_id: NEW_ID, total_cost_usd: 1 }) });
+      if (waiting) { var w = waiting; waiting = null; w(item); } else queued.push(item);
     }
     return Promise.resolve({
       [Symbol.asyncIterator]: function () {
@@ -56,14 +42,17 @@ function standIn(row, starts) {
                 if (item.error) reject(item.error);
                 else resolve(item.done ? { value: undefined, done: true } : { value: item.value, done: false });
               }
-              if (inbox.length) take(inbox.shift()); else waiting = take;
+              if (queued.length) take(queued.shift()); else waiting = take;
             });
           },
         };
       },
-      pushMessage: function (text, images) {
-        start.pushed.push({ text: text, images: images || [] });
-        setImmediate(answer);
+      pushMessage: function () {
+        setImmediate(function () {
+          if (row.fails) return deliver({ error: row.fails() });
+          deliver({ value: frame({ type: "result", subtype: "error_during_execution", session_id: "unused-id", errors: [row.error || missingText(queryOpts.resumeSessionId)] }) });
+          deliver({ done: true });
+        });
       },
       endInput: function () {},
       close: function () { deliver({ done: true }); },
@@ -135,14 +124,6 @@ async function harness(row) {
     send: function (msg) { handler.handleUserMessage({}, Object.assign({ type: "message" }, msg)); },
     entries: function (type) { return session.history.filter(function (h) { return h.type === type; }); },
     returned: function () { return out.toSession.filter(function (m) { return m.type === "queued_message_cancelled"; }); },
-    restarted: function () {
-      reload.forEach(function (m) { delete require.cache[require.resolve(m)]; });
-      var again = require("../lib/sessions").createSessionManager({ cwd: tmpHome, send: noop, sendTo: noop, sendEach: noop });
-      return Array.from(again.sessions.values()).map(function (s) {
-        again.loadSessionHistory(s);
-        return { id: s.cliSessionId, messages: s.history.filter(function (h) { return h.type === "user_message"; }).length };
-      });
-    },
     done: function () {
       if (origHome === undefined) delete process.env.CLAGENTIC_CONSOLE_HOME; else process.env.CLAGENTIC_CONSOLE_HOME = origHome;
       reload.forEach(function (m) { delete require.cache[require.resolve(m)]; });
@@ -163,12 +144,9 @@ function stopped() {
 
 function answeredBy(entry) { return stopped().concat([entry]); }
 
-var ANEW = [
-  { name: "a first turn that was stopped", history: stopped() },
-  { name: "a thrown error in place of the result", history: stopped(), fails: function () { var e = new Error("Claude Code returned an error result: " + missingText(OLD_ID)); e.conversationMissing = OLD_ID; return e; } },
-];
-
 var KEPT = [
+  { name: "a first turn that was stopped", history: stopped() },
+  { name: "a thrown error in place of the result", history: stopped(), fails: function () { return missingConversation.mark(new Error("Claude Code returned an error result: " + missingText(OLD_ID))); } },
   { name: "a text of the agent", history: answeredBy({ type: "delta", text: "hello" }) },
   { name: "a thinking", history: answeredBy({ type: "thinking_start" }) },
   { name: "a tool call", history: answeredBy({ type: "tool_start", id: "t1", name: "Bash" }) },
@@ -179,22 +157,6 @@ var KEPT = [
   { name: "output older than the part kept in memory", history: answeredBy({ type: "delta", text: "old" }), trimmed: true },
   { name: "a history file with a broken line", history: stopped(), broken: true },
 ];
-
-ANEW.forEach(function (row) {
-  test("started anew once, with each text once and in order: " + row.name, async function () {
-    var h = await harness(row);
-    try {
-      h.send({ text: "corrected message" });
-      await settle();
-      assert.deepEqual(h.out.starts.map(function (s) { return s.resume; }), [OLD_ID, undefined]);
-      assert.deepEqual(h.out.starts[1].pushed.map(function (p) { return p.text; }), ["first message\n\n" + PASTE, "corrected message"]);
-      assert.deepEqual(h.entries("error"), [], "no error for the start that failed");
-      assert.equal(h.entries("user_message").length, 2);
-      assert.equal(h.session.cliSessionId, NEW_ID);
-      assert.deepEqual(h.restarted(), [{ id: NEW_ID, messages: 2 }], "one session after a restart");
-    } finally { h.done(); }
-  });
-});
 
 KEPT.forEach(function (row) {
   test("nothing is started over and the page says so: " + row.name, async function () {
@@ -208,7 +170,7 @@ KEPT.forEach(function (row) {
       if (row.trimmed) { h.session.history.splice(0); h.session._historyBaseIndex = row.history.length; }
       h.send({ text: "next message", pastes: [PASTE], images: [{ mediaType: "image/png", data: "aGk=" }], messageId: "44444444-4444-4444-8444-444444444444" });
       await settle();
-      assert.equal(h.out.starts.length, 1);
+      assert.deepEqual(h.out.starts, [OLD_ID]);
       assert.equal(h.session.cliSessionId, OLD_ID);
       assert.match(h.entries("error").slice(-1)[0].text, PLAIN);
       var back = h.returned();
@@ -225,4 +187,18 @@ test("an execution error of another kind is shown as it is", async function () {
     assert.equal(h.out.starts.length, 1);
     assert.match(h.entries("error").slice(-1)[0].text, /error: the tool server is down/);
   } finally { h.done(); }
+});
+
+test("both query handles name the missing conversation on a thrown error", async function () {
+  var thrown = new Error(missingText(OLD_ID));
+  var inProcess = claudeAdapter._test_createQueryHandle({
+    [Symbol.asyncIterator]: function () { return { next: function () { return Promise.reject(thrown); } }; },
+  }, { push: function () {}, end: function () {} }, null);
+  await assert.rejects(inProcess[Symbol.asyncIterator]().next(), { conversationMissing: OLD_ID });
+
+  var worker = { handler: null, process: null, exitPromise: null, send: function () {} };
+  worker.onMessage = function (fn) { worker.handler = fn; };
+  var relayed = claudeAdapter._test_createWorkerQueryHandle(worker, null, null, null);
+  worker.handler({ type: "query_error", error: "exited with code 1", stderr: missingText(OLD_ID) });
+  await assert.rejects(relayed[Symbol.asyncIterator]().next(), { conversationMissing: OLD_ID });
 });
