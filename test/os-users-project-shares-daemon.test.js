@@ -23,7 +23,8 @@ var script = consoles.script;
 var person = consoles.person;
 var until = consoles.until;
 
-// "clay-newbie" is the account the console asks for when "newbie" is added.
+// "clay-newbie" is the account the console asks for when "newbie" is added. It
+// is not there until the stand-in for useradd has been asked to make it.
 var UIDS = { "share-own": 52301, "share-mem": 52302, "share-adm": 52303, "clay-newbie": 52304 };
 var OWN = UIDS["share-own"];
 var MEM = UIDS["share-mem"];
@@ -33,21 +34,23 @@ var NEWBIE = UIDS["clay-newbie"];
 function standIns(record, home) {
   var bin = folder(["daemon", "bin"]);
   var real = function (n) { return childProcess.execFileSync("sh", ["-c", "command -v " + n], { encoding: "utf8" }).trim(); };
+  var made = path.join(bin, "made");
+  var whenMade = function (name) { return name === "clay-newbie" ? "[ -e '" + made + "' ] || exit 2; " : ""; };
   var getent = ["if [ \"$1\" = passwd ]; then case \"$2\" in"];
   var id = ["case \"$*\" in"];
   Object.keys(UIDS).forEach(function (name) {
     var uid = UIDS[name];
     var itsHome = name === "share-own" ? home : folder(["daemon", "homes", name]);
     fs.chownSync(itsHome, uid, uid);
-    getent.push("  " + name + "|" + uid + ") echo '" + [name, "x", uid, uid, "", itsHome, "/bin/sh"].join(":") + "'; exit 0;;");
-    id.push("  '" + name + "'|'-u " + name + "'|'-G " + name + "') echo " + uid + "; exit 0;;");
+    getent.push("  " + name + "|" + uid + ") " + whenMade(name) + "echo '" + [name, "x", uid, uid, "", itsHome, "/bin/sh"].join(":") + "'; exit 0;;");
+    id.push("  '" + name + "'|'-u " + name + "'|'-G " + name + "') " + whenMade(name) + "echo " + uid + "; exit 0;;");
   });
   script(path.join(bin, "getent"), getent.concat("esac; fi", "exec " + real("getent") + " \"$@\"", "").join("\n"));
   script(path.join(bin, "id"), id.concat("esac", "exec " + real("id") + " \"$@\"", "").join("\n"));
   script(path.join(bin, "setfacl"), "echo \"$(" + real("id") + " -u) $(pwd -P) $*\" >> '" + record + "'\n");
   script(path.join(bin, "getfacl"), "printf 'user::rwx\\ngroup::r-x\\nother::r-x\\n'\n");
   ["su", "loginctl"].forEach(function (n) { script(path.join(bin, n), "exit 0\n"); });
-  script(path.join(bin, "useradd"), "exit 1\n");
+  script(path.join(bin, "useradd"), "for last; do :; done\n[ \"$last\" = clay-newbie ] || exit 1\n: > '" + made + "'\n");
   script(path.join(bin, "git"), "if [ \"$1\" = clone ]; then exit 0; fi\nexec " + real("git") + " \"$@\"\n");
   return bin;
 }
