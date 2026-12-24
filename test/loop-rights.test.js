@@ -22,11 +22,11 @@ test.before(async function () {
       { key: "erin", username: "erin", permissions: { scheduledTasks: true, sessionDelete: true } },
       { key: "root", username: "root", role: "admin", permissions: allowed() },
     ],
-    projects: [{ slug: "alpha", ownerKey: "erin", visibility: "public" }],
+    projects: [{ slug: "alpha", ownerKey: "erin", visibility: "public" }, { slug: "beta", ownerKey: "erin", visibility: "public" }],
     beforeServer: function () {
       var mod = require("../lib/project-loop");
       var attach = mod.attachLoop;
-      mod.attachLoop = function (c) { engine = attach(c); return engine; };
+      mod.attachLoop = function (c) { var made = attach(c); if (c.slug === "alpha") engine = made; return made; };
     },
   });
   server.relay.forEachProject(function (c, slug) { if (slug === "alpha") ctx = c; });
@@ -320,4 +320,57 @@ test("who wrote a queued text reads and removes it", async function () {
   await harness.settle(150);
   assert.equal(engine.loopState.pendingUserMessages.length, 0);
   setState({});
+});
+
+// Each way of making another's loop one's own, by Bob, on Alice's.
+var TAKEOVERS = [
+  { name: "loop_registry_update", send: function (id) { return { type: "loop_registry_update", id: id, data: { cron: "0 5 * * *" } }; } },
+  { name: "loop_registry_save_files", send: function (id) { return { type: "loop_registry_save_files", id: id, prompt: "from bob" }; } },
+  { name: "loop_registry_convert", send: function (id) { return { type: "loop_registry_convert", id: id }; } },
+  { name: "loop_registry_toggle on", before: function (id) { engine.loopRegistry.toggleEnabled(id); }, send: function (id) { return { type: "loop_registry_toggle", id: id }; } },
+];
+
+function assertTaken(record) {
+  assert.equal(record.personId, server.people.bob.id);
+  assert.equal(record.madeBy, "alice");
+  assert.equal(record.takenBy, "bob");
+  assert.ok(record.takenAt > 0);
+}
+
+test("a loop taken over keeps who made it, and who took it and when", async function (t) {
+  for (var row of TAKEOVERS) {
+    await t.test(row.name, async function () {
+      var id = seed();
+      setState({});
+      if (row.before) row.before(id);
+      alice.inbox.length = 0;
+      bob.send(row.send(id));
+      await harness.settle(150);
+      assertTaken(recordOf(id));
+      engine.loopRegistry.load();
+      assertTaken(recordOf(id));
+      var listed = alice.inbox.filter(function (m) { return m.type === "loop_registry_updated"; }).pop();
+      assertTaken(listed.records.filter(function (r) { return r.id === id; })[0]);
+    });
+  }
+});
+
+test("a schedule moved by another member keeps who made it and says who took it over", async function () {
+  var id = seed();
+  setState({});
+  bob.send({ type: "schedule_move", recordId: id, fromSlug: "alpha", toSlug: "beta" });
+  await bob.waitFor(function (m) { return m.type === "schedule_move_result" && m.ok; }, 1500);
+  var moved;
+  server.relay.forEachProject(function (c, slug) { if (slug === "beta") moved = c.getSchedules()[0]; });
+  assertTaken(moved);
+});
+
+test("a loop made through the console says who made it", async function () {
+  seed();
+  setState({});
+  bob.send({ type: "schedule_create", formId: "f", data: { name: "of bob", cron: "0 4 * * *" } });
+  await harness.settle(150);
+  var made = engine.loopRegistry.getAll().filter(function (r) { return r.name === "of bob"; })[0];
+  assert.equal(made.madeBy, "bob");
+  assert.equal(made.takenBy, undefined);
 });
