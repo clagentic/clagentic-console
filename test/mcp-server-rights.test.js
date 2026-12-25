@@ -39,6 +39,7 @@ test.before(async function () {
       { slug: "alpha", visibility: "public", ownerKey: "admin" },
       { slug: "beta", visibility: "public", ownerKey: "admin" },
       { slug: "alpha--wt", parent: "alpha", ownerKey: "admin" },
+      { slug: "delta", visibility: "public", ownerKey: "admin" },
     ],
     serverOpts: {
       onGetProjectMcpServers: function (slug) { return (enabled[slug] || []).slice(); },
@@ -244,6 +245,19 @@ test("a project that used Codex is told which servers it had without a switch", 
 
 // ---------- A worktree ----------
 
+var MCP_JSON = function () { return path.join(process.env.CLAGENTIC_CONSOLE_HOME, "console", "mcp.json"); };
+// A client that is not on the console host itself (lib/client-address.js).
+var REMOTE = { headers: { "X-Forwarded-For": "203.0.113.9" } };
+
+function editConfig(change) {
+  var before = fs.readFileSync(MCP_JSON(), "utf8");
+  var config = JSON.parse(before);
+  change(config.mcpServers, config);
+  fs.writeFileSync(MCP_JSON(), JSON.stringify(config));
+  return function () { fs.writeFileSync(MCP_JSON(), before); };
+}
+
+
 function project(slug) {
   var ctx = null;
   H.relay.forEachProject(function (p, s) { if (s === slug) ctx = p; });
@@ -330,9 +344,31 @@ test("Codex's bridge lists a tool's own schema", async function () {
   c.ws.close();
 });
 
+test("a console whose host servers were never started lists those with a command, and Codex gets the one switched on", async function (t) {
+  var restore = editConfig(function (servers) { servers.addr = { url: "http://127.0.0.1:9/mcp" }; });
+  t.after(restore);
+  enabled.delta = [];
+  var c = await H.connect("delta", "admin", REMOTE);
+  var state = await stateAfter(c, { type: "mcp_servers_available", servers: [] });
+  assert.deepEqual(state.servers.map(function (s) { return s.name; }).sort(), ["other", "stand"]);
+  state = await stateAfter(c, { type: "mcp_toggle_server", name: "stand", enabled: true });
+  assert.equal(row(state, "stand").projectEnabled, true);
+  assert.deepEqual(await codexStart(c), ["stand"]);
+
+  c.ws.close();
+});
+
+test("a server added to mcp.json after the host's were started is listed too", async function (t) {
+  var c = await open("admin");
+  await c.waitFor(function (m) { return m.type === "mcp_servers_state"; });
+  t.after(editConfig(function (servers) { servers.late = { command: process.execPath }; }));
+  var state = await stateAfter(c, { type: "mcp_servers_available", servers: [] });
+  assert.ok(row(state, "late"));
+  c.ws.close();
+});
+
 // ---------- mcp.json ----------
 
-var MCP_JSON = function () { return path.join(process.env.CLAGENTIC_CONSOLE_HOME, "console", "mcp.json"); };
 var find = function (server, tool) { return !!(server && require("../lib/mcp-tool-schema").findRegisteredTool(server, tool)); };
 
 function browserServer(name) { return { name: name, enabled: true, tools: [BROWSER_TOOL] }; }
