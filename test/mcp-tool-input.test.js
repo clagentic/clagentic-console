@@ -596,3 +596,54 @@ test("worker rebuild: a server is kept by any name", function () {
   assert.equal(Object.getPrototypeOf(servers), null);
   assert.deepEqual(Object.keys(servers), ["__proto__", "constructor", "plain"]);
 });
+
+// $async makes ajv answer with a promise. A schema that has it is checked like
+// any other, or the tool is left out.
+test("a schema marked $async refuses a wrong kind, or the tool is left out", async function () {
+  var kind = { type: "object", properties: { n: { type: "integer" } }, required: ["n"] };
+  var async = { $async: true, type: "integer" };
+  var rows = {
+    "at the root": Object.assign({ $async: true }, kind),
+    "in a definition": objectSchema({ n: { $ref: "#/$defs/N" } }, ["n"]),
+    "inline": objectSchema({ n: async }, ["n"]),
+  };
+  rows["in a definition"].$defs = { N: async };
+  var sdk = { tool: function (name, description, inputSchema, handler) { return handler; }, createSdkMcpServer: function (def) { return def; } };
+  var wrong = [];
+  var originalError = console.error;
+  console.error = function () {};
+  try {
+    for (var where of Object.keys(rows)) {
+      var ran = 0;
+      var run = function () { ran++; return { content: [] }; };
+      var ways = {
+        "in the console": function () { return prepareTool(z, rows[where], run).handler; },
+        "in a worker": function () {
+          var built = workerMcp.buildMcpServersFromDescriptors([{ serverName: "s", tools: [{ name: "t", inputSchema: rows[where] }] }], sdk,
+            { loadZod: function () { return z; }, createHandler: function () { return run; } });
+          return built && built.s.tools[0];
+        },
+      };
+      for (var way of Object.keys(ways)) {
+        var handler = null;
+        try { handler = ways[way](); } catch (e) { continue; } // left out
+        if (!handler) continue;
+        var result = await handler({ n: "no number" }, {});
+        if (!result.isError || ran !== 0) wrong.push(where + ", " + way);
+        ran = 0;
+      }
+    }
+  } finally {
+    console.error = originalError;
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test("a large sound schema is offered: the limit is for checking, not for compiling", function () {
+  var properties = {};
+  for (var i = 0; i < 200; i++) {
+    properties["f" + i] = { type: "object", required: ["a"], properties: { a: { type: "string", pattern: "^[a-z]+$" },
+      b: { anyOf: [{ type: "integer", minimum: 1 }, { type: "null" }] }, c: { type: "array", items: { type: "string", enum: ["x", "y"] } } } };
+  }
+  assert.doesNotThrow(function () { prepareTool(z, objectSchema(properties), function () {}); });
+});
