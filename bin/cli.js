@@ -474,6 +474,7 @@ function exitDaemonNotAnswering(probe) {
       ], function (answer) {
         if (answer === "yes") {
           sendIPCCommand(socketPath(), { cmd: "add_project", path: cwd }).then(function (res) {
+            if (!res.ok) return showMainMenu(config || { pid: status.pid, port: status.port, tls: status.tls }, ip, null, res.error);
             if (res.ok) {
               config = loadConfig() || config;
               log(sym.done + "  " + a.green + "Added: " + (res.slug || slug) + a.reset);
