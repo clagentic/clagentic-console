@@ -40,6 +40,7 @@ test.before(async function () {
       { slug: "beta", visibility: "public", ownerKey: "admin" },
       { slug: "alpha--wt", parent: "alpha", ownerKey: "admin" },
       { slug: "delta", visibility: "public", ownerKey: "admin" },
+      { slug: "epsilon", visibility: "public", ownerKey: "admin" },
     ],
     serverOpts: {
       onGetProjectMcpServers: function (slug) { return (enabled[slug] || []).slice(); },
@@ -619,6 +620,18 @@ test("a name nobody serves at a start is not kept from an earlier one", async fu
   // A yes for a server of that name that neither of the two is, such as the agent's own.
   w.session.allowedTools = { "mcp__stand__ping": true };
   assert.equal(await w.approve("stand", "ping", { mcpServer: undefined }), "allow");
+});
+
+test("an open panel is told when a host server's process ends or does not start", async function (t) {
+  t.after(editConfig(function (servers) {
+    servers.gone = { command: "/nonexistent-program" };
+    servers.brief = { command: process.execPath, args: ["-e", "setTimeout(function () {}, 1500)"] };
+  }));
+  var c = await H.connect("epsilon", "admin");
+  await c.waitFor(function (m) {
+    return m.type === "mcp_servers_state" && ["gone", "brief"].every(function (n) { return row(m, n) && row(m, n).hostDown === "not running"; });
+  });
+  c.ws.close();
 });
 
 test("servers merged for a session are kept by any name", async function (t) {

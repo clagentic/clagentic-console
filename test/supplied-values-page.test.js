@@ -135,6 +135,8 @@ test("MCP servers panel: a row says which server each agent gets", async functio
       text: /console host's server serves Claude and Codex.*browser's server.*not used/ },
     { name: "both, the host's not started", server: host("s", { browserServerLeftOut: true, hostDown: "not started" }),
       text: /Claude uses your browser's server.*not started.*Codex uses the console host's server/ },
+    { name: "no browser server, the host's not started", server: host("s", { hostDown: "not started" }),
+      text: /console host's server is not started, so Claude does not get it/ },
     { name: "both, switched off", server: host("s", { browserServerLeftOut: true, projectEnabled: false }), text: /off for both/ },
   ];
   mcp.handleMcpServersState({ servers: [rows[0].server], hostConnected: false });
