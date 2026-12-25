@@ -1093,6 +1093,18 @@ There is one conversation layout. The viewer's own typed messages are on the rig
 - **Migration.** On start the server rewrites each stored `chatLayout` once: `bubble` becomes `comfortable`, `channel` becomes `full`, with no prompt; a user who never chose keeps no value and gets the default. The browser maps its own stale `clagentic-wide-view` the same way, once.
 - **One working indicator.** The transcript footer (`.activity-inline`, driven by `store.processing`) is the only one; the channel layout's separate pre-thinking dots are gone, and the permission prompt has one (conversational) form.
 
+## Settings that follow a person
+
+A setting that goes with a person to every device is one row of `lib/person-settings.js`: the field in the user record, the path of its `PUT` route, the check of a value and the error text. The one handler in `lib/server-settings.js` and the getter and setter in `lib/users-preferences.js` come from the row. Theme and auto-continue have rules of their own and are not in the table.
+
+**Cursor sharing** (`cursorSharing`, on until chosen) decides what other people see of a person, so it is kept to on both sides:
+
+- **Server.** After a save the person's own pages get `person_setting`, and their live connections get the new record. While it is off the relay (`lib/project-sessions-presence.js`) passes on no cursor and no marked text, whatever page sends them; `cursor_leave` and an empty `text_select`, which only clear, still pass.
+- **Page** (`modules/person-setting.js`). The page shows what the server holds. A press only sends, and the message changes the value, on the pressing page too. Without a connection the button and the settings row are greyed out with the reason. The profile is read again on every new connection, because a message may have been missed.
+- **Browser copy.** `cursorSharing` in `localStorage` (`on`/`off`) serves the time before the profile is there. It is asked as the person's choice only until a value of the server has been applied once in this browser (`cursorSharing-first-visit-done`): a choice the server does not have is sent, and where the two differ `off` wins and one line says so.
+
+**What stays with the device**, and why: what depends on the screen (sidebar width and collapse, the context panel, collapsed folders and worktrees), and what belongs to this browser alone (its notification permission, sound and push subscription, setup progress). Other keys in the browser are copies of what the server says, or marks of a finished migration.
+
 ## Settings navigation (phone)
 
 On a phone, settings are one place reached one way: **More, Settings, a section**. The More sheet holds the tools and one Settings entry; no setting is edited in the sheet.

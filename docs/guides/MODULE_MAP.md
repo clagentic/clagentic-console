@@ -107,6 +107,7 @@ Wires all modules, sets up session manager and SDK bridge, dispatches messages.
 | `users.js` | User CRUD, invites, profile/PIN update, storage, Linux user integration |
 | `users-auth.js` | Authentication, PIN hashing, auth tokens, multi-user mode, setup codes |
 | `users-permissions.js` | RBAC permissions, project/session access control |
+| `person-settings.js` | The table of settings that follow a person to every device: one row each |
 | `users-preferences.js` | DM favorites/hidden, auto-continue, chat width (and its one-time move off the bubble/channel layout), user preferences |
 | `daemon-projects.js` | Worktree tracking (scan, rescan, cleanup), removed project filtering |
 | `runtime-env.js` | The environment of an agent runtime: reads the shared and per-project Settings texts, checks one before it is saved, builds the variables they add, lays them over a runtime's own environment (always the complete one) |
@@ -199,6 +200,7 @@ Bootstraps UI, initializes store, wires remaining Tier 3 modules. All business l
 | `schedule-time.js` | DOM-free time arithmetic and wording for the schedule panel and the bubbles (a mirror of the CLI's clock-time resolution) |
 | `scheduled-input-actions.js` | The messages the panel and the bubbles send about a scheduled input |
 | `app-cursors.js` | Remote cursor presence, text selection sharing, cursor toggle UI |
+| `person-setting.js` | One on/off setting that follows the person, as the page shows it: the server's value, the browser's copy, the first visit |
 | `app-rendering.js` | Message rendering, streaming, scroll management, pre-thinking dots, suggestion chips, system messages |
 | `app-projects.js` | Project list, switching, add/remove project modals, update available pill, topbar presence |
 | `app-panels.js` | Config chip (model/mode/effort/thinking/beta), usage panel, status panel, context panel, context popover |
