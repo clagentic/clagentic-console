@@ -229,3 +229,102 @@ ROWS.forEach(function (row, index) {
     }
   });
 });
+
+// What a search that fails, and one that finds something gone, do to the
+// projects already made. One console's worth of scans for each row: `build`
+// returns the parent's path, `then` changes something before the later scans.
+// `projects` is what is registered after them, `mended` undoes `then`.
+function addTwo(repo) {
+  addWorktree(repo, "one");
+  addWorktree(repo, "two");
+  return repo;
+}
+
+var LATER = [
+  {
+    name: "a search that fails takes nothing away, is logged once, and the next good one goes on",
+    build: function (dir) {
+      var repo = addTwo(repository(path.join(dir, "repo")));
+      addWorktree(repo, "far");
+      pointAt(repo, "far", path.join(dir, "elsewhere", "far"));
+      var head = path.join(repo, ".git", "HEAD");
+      return { parent: repo, then: function () { fs.renameSync(head, head + ".kept"); }, mended: function () { fs.renameSync(head + ".kept", head); } };
+    },
+    projects: ["repo/one", "repo/two"],
+    failures: 1,
+  },
+  {
+    name: "a project folder that is certainly not there loses its worktrees",
+    build: function (dir) {
+      var repo = addTwo(repository(path.join(dir, "repo")));
+      return { parent: repo, then: function () { fs.rmSync(repo, { recursive: true }); } };
+    },
+    projects: [],
+  },
+  {
+    name: "a project folder behind a broken link keeps its worktrees",
+    osUsers: false,
+    build: function (dir) {
+      var repo = addTwo(repository(path.join(dir, "real", "repo")));
+      var link = path.join(dir, "link");
+      fs.symlinkSync(path.join(dir, "real"), link);
+      return { parent: path.join(link, "repo"), then: function () { fs.rmSync(link); fs.symlinkSync(path.join(dir, "nowhere"), link); } };
+    },
+    projects: ["real/repo/one", "real/repo/two"],
+    failures: 1,
+  },
+  {
+    name: "a repository that is gone loses its worktrees",
+    build: function (dir) {
+      var repo = addTwo(repository(path.join(dir, "repo")));
+      return { parent: repo, then: function () { fs.rmSync(path.join(repo, ".git"), { recursive: true }); } };
+    },
+    projects: [],
+  },
+  {
+    name: "one worktree that is gone is removed",
+    build: function (dir) {
+      var repo = addTwo(repository(path.join(dir, "repo")));
+      return { parent: repo, then: function () { git(repo, ["worktree", "remove", path.join(repo, "one")]); } };
+    },
+    projects: ["repo/two"],
+  },
+];
+
+function recordingRelay(live) {
+  return {
+    addProject: function (cwd, id, title, icon, ownerId, meta) { live.set(id, { cwd: cwd, meta: meta }); },
+    removeProject: function (id) { live.delete(id); },
+    broadcastAll: function () {},
+    getProjects: function () { return []; },
+  };
+}
+
+LATER.forEach(function (row, index) {
+  test(row.name, { timeout: 60000 }, function (t) {
+    var dir = path.join(SANDBOX, "later-" + index);
+    var built = row.build(dir);
+    var slug = "later" + index;
+    var config = { osUsers: row.osUsers !== false };
+    var live = new Map();
+    var relay = recordingRelay(live);
+    var lines = [];
+    function note() { lines.push(Array.prototype.join.call(arguments, " ")); }
+    t.mock.method(console, "log", note);
+    t.mock.method(console, "warn", note);
+    t.mock.method(console, "error", note);
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    t.after(function () { daemonProjects.cleanupWorktreesForParent(relay, slug); });
+    function search() { daemonProjects.rescanWorktrees(relay, built.parent, slug, null, null, config); }
+    function said(what) { return lines.filter(function (line) { return line.indexOf(what) !== -1; }).length; }
+    daemonProjects.scanAndRegisterWorktrees(relay, built.parent, slug, null, null, config);
+    built.then();
+    search();
+    search();
+    if (built.mended) { built.mended(); search(); }
+    var projects = Array.from(live.values(), function (project) { return path.relative(dir, project.cwd); }).sort();
+    assert.deepEqual(projects, row.projects);
+    assert.equal(said("Worktree search failed"), row.failures || 0);
+    if (built.mended) assert.equal(said("Skipped worktree"), 1);
+  });
+});

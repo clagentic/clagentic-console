@@ -1633,7 +1633,8 @@ var WT_ROWS = [
     calls: function () { return [LIST]; },
     drive: function (c) { c.breakIt(); return worktreeLib().scanWorktrees(c.repo, c.opts()); },
     onResult: function (res) { assert.deepEqual(res.map(function (w) { return w.dirName; }), ["wt"]); },
-    closedResult: function (res) { assert.deepEqual(res, []); },
+    // A search that could not be made answers null; no repository is none found.
+    closedResult: function (res, repo, shape) { assert.deepEqual(res, shape.id === "no repository" ? [] : null); },
   },
   {
     id: "daemon-projects scanAndRegisterWorktrees: isWorktree and scan",
@@ -1850,7 +1851,7 @@ WT_ROWS.forEach(function (row) {
     test(row.id + ": os-users on, " + shape.id + ", no git is started and the failure shape is kept", function () {
       try {
         var r = runWtRow(row, true, shape);
-        row.closedResult(r.res, r.repo);
+        row.closedResult(r.res, r.repo, shape);
         assert.equal(r.calls.length, row.callsBeforeBreak || 0, "no git process without somebody to run it as");
       } finally {
         W = null;
