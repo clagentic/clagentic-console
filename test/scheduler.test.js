@@ -324,8 +324,7 @@ test("loop registry runs a stored schedule over the new limits as before", funct
   });
 });
 
-// Run apart, with a time and a memory limit: a range written out in full does
-// not end.
+// Run apart, with a time and a memory limit of its own.
 var LARGE_RANGES = `
   var fs = require("node:fs"), path = require("node:path");
   var { createLoopRegistry } = require(process.argv[1]);
