@@ -86,7 +86,7 @@ test("a change to a repetition the console cannot use is told to the form that w
   c.send({ type: "loop_registry_update", formId: 4, id: before.id, data: { name: "other", cron: "0 9 */-2 * *" } });
   var told = await c.waitFor(function (m) { return m.type === "loop_form_result"; });
   assert.deepEqual([told.request, told.formId, told.ok], ["loop_registry_update", 4, false]);
-  assert.match(told.text, /invalid cron step value/);
+  assert.match(told.text, /repetition \(cron\) cannot be worked out/);
   c.inbox.length = 0;
   c.send({ type: "loop_registry_list" });
   assert.deepEqual(record(await c.waitFor(kept)), before);
