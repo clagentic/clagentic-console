@@ -568,6 +568,96 @@ test("a copy takes the session's own settings and the settings file, never what 
   });
 });
 
+// A session of alice's that only its file holds: written with `values`, then
+// dropped from memory.
+function storedOnly(name, vendor, values) {
+  var made = withTurn("alice", name, { vendor: vendor });
+  Object.assign(made.session, values);
+  manager().saveSessionFile(made.session);
+  manager().flushSessionBuffer(made.session);
+  manager().sessions.delete(made.session.localId);
+  return made.session.cliSessionId;
+}
+
+async function takeUp(how, cliSessionId) {
+  if (how === "send-input") {
+    var result = await server.relay.sessionInput.sendInput({ projectSlug: "p", sessionId: cliSessionId, prompt: "from outside" });
+    assert.equal(result.ok, true, result.reason);
+  } else {
+    var admin = await connect("admin");
+    var answer = await answerTo(admin, { type: "resume_session", cliSessionId: cliSessionId }, ["session_switched", "error"]);
+    assert.equal(answer.type, "session_switched", answer.text || answer.error);
+  }
+  await harness.settle(100);
+  return sessionOf(cliSessionId);
+}
+
+test("a stored session that is taken up again has its own settings, and its file keeps them", async function (t) {
+  savedDefaults(t, SAVED);
+  var settings = transcripts.write(path.join(SANDBOX, "stored-settings.json"), "{}");
+  var rows = [
+    { name: "Codex from the page", vendor: "codex", how: "page", own: CODEX_OWN },
+    { name: "Codex by send-input", vendor: "codex", how: "send-input", own: CODEX_OWN },
+    { name: "Claude from the page", vendor: "claude", how: "page", own: CLAUDE_OWN },
+    { name: "Claude by send-input", vendor: "claude", how: "send-input", own: CLAUDE_OWN },
+    { name: "an import from the terminal", how: "page", imported: true, own: {} },
+  ];
+  await everyRow(rows, async function (row) {
+    var expected = Object.assign(defaultSettings(), row.own);
+    var cliSessionId;
+    if (row.imported) {
+      cliSessionId = id("taken up: " + row.name);
+      transcripts.conversation(consoleHome, cliSessionId, { cwd: fs.realpathSync(project), words: row.name });
+    } else {
+      cliSessionId = storedOnly("taken up: " + row.name, row.vendor, Object.assign({ settingsFile: settings }, row.own));
+    }
+    var back = await takeUp(row.how, cliSessionId);
+    assert.deepEqual(settingsOf(back), expected, "the session");
+    assert.deepEqual(settingsOf(metaOf(back)), expected, "its file");
+    manager().saveSessionFile(back);
+    assert.deepEqual(settingsOf(metaOf(back)), expected, "its file after the next save");
+  });
+});
+
+test("a stored value that does not hold is refused alike at the start and when a session is taken up again", async function (t) {
+  savedDefaults(t, SAVED);
+  var bad = {
+    model: "model-own", effort: 5, betas: ["beta-own", 5], thinking: 7, thinkingBudget: -1, promptExpiryMinutes: "10",
+    codexApproval: "never", codexSandbox: "wide-open", codexWebSearch: "",
+  };
+  var cliSessionId = storedOnly("a record that holds anything", "codex", {});
+  var file = path.join(manager().sessionsDir, cliSessionId + ".jsonl");
+  var lines = fs.readFileSync(file, "utf8").split("\n");
+  lines[0] = JSON.stringify(Object.assign(JSON.parse(lines[0]), bad));
+  fs.writeFileSync(file, lines.join("\n"));
+
+  var warned = t.mock.method(console, "warn", function () {});
+  function refusals() {
+    return warned.mock.calls.map(function (c) { return String(c.arguments[0]); }).filter(function (line) { return line.indexOf(cliSessionId) !== -1; });
+  }
+  var rows = [
+    {
+      name: "loaded at the start",
+      read: function () {
+        var sm = restarted();
+        Object.assign(sm, SAVED);
+        sm.adoptDefaultSettings();
+        return Array.from(sm.sessions.values()).filter(function (s) { return s.cliSessionId === cliSessionId; })[0];
+      },
+    },
+    { name: "taken up again", read: function () { return takeUp("page", cliSessionId); } },
+  ];
+  var expected = Object.assign(defaultSettings(), { model: "model-own", betas: ["beta-own"], codexApproval: "never" });
+  await everyRow(rows, async function (row) {
+    var before = refusals().length;
+    var session = await row.read();
+    assert.deepEqual(settingsOf(session), expected, "the session");
+    var said = refusals().slice(before);
+    assert.equal(said.length, 1, "one log line");
+    assert.match(said[0], /saved Codex sandbox "?wide-open"? .*refused; using the default/);
+  });
+});
+
 test("every value a session's file can hold is taken over by a copy or left out on purpose", function () {
   var leftOut = [
     // Of this record and this conversation.
