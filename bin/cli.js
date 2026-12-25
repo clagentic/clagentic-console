@@ -127,7 +127,6 @@ if (args[0] === "settings") {
 
 var port = _isDev ? 2635 : 2633;
 var useHttps = true;
-var forceMkcert = false;
 var skipUpdate = false;
 var debugMode = false;
 var autoYes = false;
@@ -169,8 +168,6 @@ for (var i = 0; i < args.length; i++) {
     i++;
   } else if (args[i] === "--no-https") {
     useHttps = false;
-  } else if (args[i] === "--local-cert") {
-    forceMkcert = true;
   } else if (args[i] === "--no-update" || args[i] === "--skip-update") {
     skipUpdate = true;
   } else if (args[i] === "--dev") {
@@ -238,7 +235,7 @@ for (var i = 0; i < args.length; i++) {
     console.log("  -p, --port <port>  Port to listen on (default: 2633)");
     console.log("  --host <address>   Address to bind to (default: 0.0.0.0)");
     console.log("  --no-https         Disable HTTPS (enabled by default)");
-    console.log("  --local-cert       Use local certificate (mkcert), suppress migration notice");
+    console.log("  --local-cert       Has no effect; accepted for existing start scripts");
     console.log("  --no-update        Skip auto-update check on startup");
     console.log("  --debug            Enable debug panel in the web UI");
     console.log("  -y, --yes          Skip interactive prompts (accept defaults)");
@@ -328,7 +325,6 @@ function currentCliOpts() {
     port: port,
     host: host,
     useHttps: useHttps,
-    forceMkcert: forceMkcert,
     debugMode: debugMode,
     headlessMode: headlessMode,
     osUsersMode: osUsersMode,
