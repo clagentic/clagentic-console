@@ -1,6 +1,6 @@
 "use strict";
-// What a Codex thread is asked to run with when the sandbox or approval policy
-// of its session changes. The app-server is a stand-in that, like Codex, keeps
+// What a Codex thread is asked to run with when the sandbox, approval policy or
+// web search of its session changes. The app-server is a stand-in that, like Codex, keeps
 // the values of a thread it has loaded when it is resumed again, and takes new
 // ones only after thread/unsubscribe, cannot resume a thread on which nothing
 // ran, and tells a thread's events to that thread's handler. No Codex is run.
@@ -18,7 +18,8 @@ var current = null;
 
 // faults: held (values Codex answers whatever is asked), untold, unsubscribe,
 // resume (errors), status (of a loaded thread), late (a turn whose end is told
-// after its thread reads idle).
+// after its thread reads idle), own (Codex's own web_search), look (config/read
+// fails).
 function FakeAppServer() {
   this.resolution = { path: "/usr/local/bin/codex", version: "0.162.1", source: "path" };
   this.started = false;
@@ -65,7 +66,7 @@ FakeAppServer.prototype.send = function (method, params) {
     if (method === "thread/resume" && this.faults.resume) return Promise.reject(new Error(this.faults.resume));
     if (method === "thread/start") this.born.add(id);
     else if (this.born.has(id) && !this.history[id]) return Promise.reject(new Error("no rollout found for thread id " + id));
-    if (!this.threads.has(id)) this.threads.set(id, { sandbox: params.sandbox, approvalPolicy: params.approvalPolicy });
+    if (!this.threads.has(id)) this.threads.set(id, { sandbox: params.sandbox, approvalPolicy: params.approvalPolicy, search: params.config && params.config.web_search });
     return Promise.resolve(this.answer(id));
   }
   if (method === "thread/read") return Promise.resolve({ thread: { id: params.threadId, status: { type: this.faults.status || "idle" } } });
@@ -74,6 +75,16 @@ FakeAppServer.prototype.send = function (method, params) {
     this.threads.delete(params.threadId);
     if (this.faults.late) this.emit("turn/completed", { threadId: params.threadId, turn: { id: "old", status: "completed" } });
     return Promise.resolve({ status: "unsubscribed" });
+  }
+  if (method === "config/read") {
+    if (this.faults.look) return Promise.reject(new Error("no config"));
+    return Promise.resolve({ config: { web_search: this.faults.own || null } });
+  }
+  if (method === "thread/fork") {
+    var forked = "thread-" + (++this.count);
+    this.history[forked] = this.history[params.threadId].slice();
+    this.threads.set(forked, { sandbox: "danger-full-access", approvalPolicy: "never" });
+    return Promise.resolve({ thread: { id: forked } });
   }
   if (method === "thread/shellCommand") {
     this.ran(params.threadId, "! " + params.command);
@@ -89,7 +100,7 @@ FakeAppServer.prototype.send = function (method, params) {
   if (method === "turn/start") {
     var values = this.threads.get(params.threadId);
     this.ran(params.threadId, params.input[0].text);
-    this.turns.push({ thread: params.threadId, history: this.history[params.threadId].slice(), sandbox: values.sandbox, approvalPolicy: values.approvalPolicy });
+    this.turns.push({ thread: params.threadId, search: values.search, history: this.history[params.threadId].slice(), sandbox: values.sandbox, approvalPolicy: values.approvalPolicy });
     var turnId = "turn-" + this.turns.length;
     setImmediate(function () { self.emit("item/agentMessage/delta", { threadId: params.threadId, itemId: "m" + turnId, delta: "answer on " + params.threadId }); });
     setImmediate(function () { self.emit("turn/completed", { threadId: params.threadId, turn: { id: turnId, status: "completed" } }); });
@@ -214,6 +225,65 @@ var ROWS = [
     p.pick("set_codex_approval", "approval", "on-request");
     assert.deepEqual(await p.say("two"), TIGHT);
     await p.adapter.shutdown();
+  } },
+  { name: "page: web search reaches an open query and a continued one, and clearing it gives Codex its own again", run: async function () {
+    var p = await page();
+    var searched = function () { return current.turns[current.turns.length - 1].search; };
+    await p.say("one");
+    assert.equal(searched(), undefined);
+    p.pick("set_codex_websearch", "webSearch", "disabled");
+    await p.say("two");
+    assert.equal(searched(), "disabled");
+    p.pick("set_codex_websearch", "webSearch", "");
+    await p.say("three");
+    assert.equal(searched(), undefined);
+    await p.close();
+    p.pick("set_codex_websearch", "webSearch", "cached");
+    await p.say("four");
+    assert.equal(searched(), "cached");
+    await p.close();
+    p.pick("set_codex_websearch", "webSearch", "");
+    await p.say("five");
+    assert.equal(searched(), undefined);
+    await p.adapter.shutdown();
+  } },
+  { name: "web search: what is sent is never looser than Codex's own, and nothing is when the look fails", run: async function (adapter) {
+    var rows = [
+      // chosen, Codex's own, the look fails, sent
+      ["disabled", "live", false, "disabled"], ["disabled", null, true, "disabled"],
+      ["live", null, false, "live"], ["live", "live", false, "live"], ["live", "cached", false, undefined],
+      ["live", "disabled", false, undefined], ["cached", "live", false, "cached"], ["cached", "disabled", false, undefined],
+      ["cached", "indexed", false, undefined], ["live", null, true, undefined], [undefined, "live", false, undefined],
+    ];
+    await query(adapter, READ);
+    for (var row of rows) {
+      current.faults = { own: row[1], look: row[2] };
+      var q = await query(adapter, Object.assign({ webSearchMode: row[0] }, READ));
+      assert.equal((await q.turn()).search, row[3], row.join(" "));
+      q.handle.close();
+    }
+  } },
+  { name: "web search changed before a thread's first turn: a new thread has it, with the console's tools", run: async function (adapter) {
+    var answer = null;
+    var q = await query(adapter, FULL, { toolBridgeCredential: "credential", canUseTool: function () { return new Promise(function (resolve) { answer = resolve; }); } });
+    var turn = q.turn("run $deploy");
+    await until(function () { return answer; }, "the question");
+    q.handle.setAccess(Object.assign({ webSearchMode: "disabled" }, FULL));
+    answer({ behavior: "allow" });
+    assert.equal((await turn).search, "disabled");
+    assert.equal((await turn).thread, "thread-2");
+    var last = q.server.calls.filter(function (c) { return c.method === "thread/start"; }).pop();
+    assert.deepEqual(Object.keys(last.params.config).sort(), ["mcp_servers.clay-tools", "web_search"]);
+  } },
+  { name: "a fork's first turn runs with the values of its session, web search among them", run: async function (adapter) {
+    var values = Object.assign({ webSearchMode: "disabled" }, READ);
+    var first = await query(adapter, FULL);
+    await first.turn();
+    var fork = await adapter.forkSession("thread-1", { runtimeEnv: null });
+    var q = await query(adapter, values, { resumeSessionId: fork.sessionId });
+    var turn = await q.turn();
+    assert.deepEqual(ran(turn), TIGHT);
+    assert.equal(turn.search, "disabled");
   } },
   { name: "the approval policy alone, there and back", run: async function (adapter) {
     var q = await query(adapter, { approvalPolicy: "never", sandboxMode: "read-only" });

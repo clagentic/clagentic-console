@@ -97,7 +97,7 @@ var SETTINGS_SURFACES = [
     prefix: "ss", level: "server", label: "Server default", thinkingMsgType: "set_server_default_thinking",
     saved: CODEX_SAVED, codexMsgTypes: SERVER_CODEX_MSGS,
     shown: { approval: "Auto", sandbox: "Read Only", websearch: "Cached" },
-    first: { approval: "never", sandbox: "read-only", webSearch: "disabled" },
+    first: { approval: "never", sandbox: "read-only", webSearch: "" },
   },
   {
     prefix: "ps", level: "project", label: "Default for new sessions in this project", thinkingMsgType: "set_project_default_thinking",
@@ -114,14 +114,14 @@ var SETTINGS_SURFACES = [
   {
     name: "with nothing saved anywhere", prefix: "ps", level: "project", label: "Default for new sessions in this project", thinkingMsgType: "set_project_default_thinking",
     saved: { server: {}, project: {} }, codexMsgTypes: PROJECT_CODEX_MSGS,
-    shown: { approval: "Inherit (Ask)", sandbox: "Inherit (Workspace)", websearch: "Inherit (Live)" },
+    shown: { approval: "Inherit (Ask)", sandbox: "Inherit (Workspace)", websearch: "Inherit (Codex's own setting)" },
     first: { approval: "", sandbox: "", webSearch: "" },
   },
   {
     name: "with nothing saved", prefix: "ss", level: "server", label: "Server default", thinkingMsgType: "set_server_default_thinking",
     saved: { server: {}, project: {} }, codexMsgTypes: SERVER_CODEX_MSGS,
-    shown: { approval: "Ask", sandbox: "Workspace", websearch: "Live" },
-    first: { approval: "never", sandbox: "read-only", webSearch: "disabled" },
+    shown: { approval: "Ask", sandbox: "Workspace", websearch: "Codex's own setting" },
+    first: { approval: "never", sandbox: "read-only", webSearch: "" },
   },
 ];
 
@@ -279,7 +279,7 @@ test("the dated 1M identifier is written once in lib/, in the shared fallback co
 var CODEX_SESSION_ROWS = [
   { id: "approval", message: "set_codex_approval", key: "approval", storeKey: "codexApproval", value: "never", pick: 1, picked: "on-request" },
   { id: "sandbox", message: "set_codex_sandbox", key: "sandbox", storeKey: "codexSandbox", value: "read-only", pick: 2, picked: "danger-full-access" },
-  { id: "websearch", message: "set_codex_websearch", key: "webSearch", storeKey: "codexWebSearch", value: "cached", pick: 0, picked: "disabled" },
+  { id: "websearch", message: "set_codex_websearch", key: "webSearch", storeKey: "codexWebSearch", value: "cached", pick: 1, picked: "disabled" },
 ];
 
 test("the session popover states 'This session only' for effort, thinking and beta through the shared label helper", function () {
@@ -288,6 +288,7 @@ test("the session popover states 'This session only' for effort, thinking and be
     currentModels: [{ value: "claude-sonnet-4-6", displayName: "Sonnet", supportsEffort: true }],
     currentEffort: "medium", currentThinking: "adaptive", currentThinkingBudget: 10000, currentBetas: [],
     vendorCapabilities: { executionPolicy: true }, codexApproval: "on-request", codexSandbox: "workspace-write", codexWebSearch: "live",
+    savedDefaults: { server: { codexWebSearch: "live" }, project: { codexWebSearch: "disabled" } },
   };
   CODEX_SESSION_ROWS.forEach(function (row) { snap[row.storeKey] = row.value; });
   storeMod.createStore(snap);
@@ -302,6 +303,7 @@ test("the session popover states 'This session only' for effort, thinking and be
     var bar = byId["config-" + row.id + "-bar"];
     assert.equal(byId["config-" + row.id + "-scope"].textContent, "This session only");
     assert.equal(bar.children.filter(function (c) { return c.classList.contains("active"); }).map(function (c) { return c.dataset.val; })[0], row.value, row.id + " shows the viewed session's value");
+    if (row.id === "websearch") assert.equal(bar.children[0].textContent, "Default (Off)", "the first choice is named after the saved default");
     bar.children[row.pick].dispatch("click");
   });
   assert.deepEqual(sent, CODEX_SESSION_ROWS.map(function (row) { return Object.assign({ type: row.message }, { [row.key]: row.picked }); }));
