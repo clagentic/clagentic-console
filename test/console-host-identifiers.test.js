@@ -109,10 +109,12 @@ function loadSw(cacheNames) {
   var src = fs.readFileSync(path.join(REPO, "lib", "public", "sw.js"), "utf8").replace("__VERSION__", "9.9.9");
   var listeners = {};
   var deleted = [];
+  var told = [];
+  var page = { postMessage: function (m) { told.push(m.type); } };
   var self = {
     addEventListener: function (type, fn) { listeners[type] = fn; },
     skipWaiting: function () { return Promise.resolve(); },
-    clients: { claim: function () { return Promise.resolve(); }, matchAll: function () { return Promise.resolve([]); } },
+    clients: { claim: function () { return Promise.resolve(); }, matchAll: function () { return Promise.resolve([page]); } },
     location: { origin: "http://localhost" },
   };
   var kept = new Map();
@@ -146,7 +148,7 @@ function loadSw(cacheNames) {
     });
     return answer;
   }
-  return { ctx: ctx, listeners: listeners, deleted: deleted, get: get, net: net, kept: kept };
+  return { ctx: ctx, listeners: listeners, deleted: deleted, told: told, get: get, net: net, kept: kept };
 }
 
 var PUBLIC = path.join(REPO, "lib", "public");
@@ -222,6 +224,25 @@ test("activating deletes the old-named caches and keeps the current one", async 
   sw.listeners.activate({ waitUntil: function (p) { waited = p; } });
   await waited;
   assert.deepStrictEqual(sw.deleted.sort(), ["clagentic-offline-v1.0.0", "clagentic-offline-v9.9.9"]);
+});
+
+var OWN = "clagentic-console-offline-v9.9.9";
+var ACTIVATIONS = [
+  { name: "with no cache at all", caches: [], told: [] },
+  { name: "beside an older cache of the present naming", caches: [OWN, "clagentic-console-offline-v1.0.0"], told: ["sw-updated"] },
+  { name: "beside a cache of the earlier naming", caches: [OWN, "clagentic-offline-v1.0.0"], told: ["sw-updated"] },
+  { name: "with only its own cache", caches: [OWN], told: [] },
+];
+
+ACTIVATIONS.forEach(function (row) {
+  test("a worker activating " + row.name + " tells the open pages only if it replaced one", async function () {
+    var sw = loadSw(row.caches);
+    var waited;
+    sw.listeners.activate({ waitUntil: function (p) { waited = p; } });
+    await waited;
+    assert.deepStrictEqual(sw.told, row.told);
+    assert.deepStrictEqual(sw.deleted, row.caches.filter(function (n) { return n !== OWN; }));
+  });
 });
 
 test("the build id is stamped into the console-scoped cache name sw.js ships with", function () {
