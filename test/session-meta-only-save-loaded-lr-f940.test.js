@@ -191,3 +191,114 @@ test("lr-f940: after a full rewrite forced by a length mismatch, the NEXT metada
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+// A save never replaces an existing file from a memory that holds only the end
+// of the conversation: only the first line is written.
+
+function failOnce(method, sessionId) {
+  var real = fs[method];
+  fs[method] = function (first, second) {
+    var target = String(method === "renameSync" ? second : first);
+    if (target.indexOf(sessionId) === -1) return real.apply(fs, arguments);
+    fs[method] = real;
+    throw Object.assign(new Error("injected " + method + " failure"), { code: "EACCES" });
+  };
+  return function () { fs[method] = real; };
+}
+
+function unload(sm, sess) {
+  sm.loadSessionHistory(sess);
+  sm.forceEvictToLimit(0);
+  assert.equal(sess._historyLoaded, false);
+}
+
+// savedFirst: whether the file starts with a meta line. keeps: what the save
+// must leave of the old file ("tail": all but its first line; "all": every byte
+// with a meta line before it; "same": untouched).
+var PARTIAL_MEMORY = [
+  { name: "the counts differ", savedFirst: true, keeps: "tail", logs: /differ by 1 /,
+    arrange: function (sm, sess) { sess.history.push({ type: "delta", text: "never appended" }); } },
+  { name: "the file holds bytes that are no text", savedFirst: true, keeps: "tail",
+    arrange: function (sm, sess, file) {
+      fs.appendFileSync(file, Buffer.from([0xff, 0xfe, 0x0a]));
+      sess.history.push({ type: "delta", text: "never appended" });
+    } },
+  { name: "the first line is not a meta line", savedFirst: false, keeps: "all", arrange: function () {} },
+  { name: "the first line is not a meta line and the history is not loaded", savedFirst: false, keeps: "all",
+    arrange: function (sm, sess) { unload(sm, sess); } },
+  { name: "the file cannot be read", savedFirst: true, keeps: "same", logs: /injected readFileSync/,
+    arrange: function (sm, sess) { return failOnce("readFileSync", sess.cliSessionId); } },
+  { name: "the write in place fails", savedFirst: true, keeps: "same", logs: /injected renameSync/,
+    arrange: function (sm, sess) { return failOnce("renameSync", sess.cliSessionId); } },
+];
+
+function longSession(sm, id, savedFirst) {
+  var sess = sm.createSessionRaw({});
+  sess.cliSessionId = id;
+  if (savedFirst) sm.saveSessionFile(sess);
+  for (var i = 0; i < 1100; i++) sm.sendAndRecord(sess, { type: "delta", text: "entry-" + i });
+  assert.ok(sess._historyBaseIndex > 0, "the head must be left out of memory");
+  return sess;
+}
+
+PARTIAL_MEMORY.forEach(function (row, index) {
+  test("saving with only the end in memory keeps the file: " + row.name, async function () {
+    var tmpHome = makeTempHome();
+    var realError = console.error;
+    var logged = [];
+    var restore;
+    console.error = function () { logged.push(Array.prototype.join.call(arguments, " ")); };
+    try {
+      var sm = makeSessionManager(tmpHome);
+      var sess = longSession(sm, "sess-partial-" + index, row.savedFirst);
+      await new Promise(function (resolve) { setTimeout(resolve, 150); });
+      var file = findSessionFile(path.join(tmpHome, "console", "sessions"), sess.cliSessionId);
+      restore = row.arrange(sm, sess, file);
+      var before = restore ? null : fs.readFileSync(file);
+      sess.title = "renamed";
+      sm.saveSessionFile(sess);
+      if (restore) restore();
+
+      var after = fs.readFileSync(file);
+      var rest = after.subarray(after.indexOf(10) + 1);
+      if (row.keeps === "same") {
+        assert.equal(after.toString("utf8").trim().split("\n").length, 1101);
+        assert.equal(JSON.parse(after.toString("utf8").split("\n")[0]).title, "");
+      } else {
+        assert.equal(JSON.parse(after.subarray(0, after.indexOf(10)).toString("utf8")).title, "renamed");
+        var kept = row.keeps === "all" ? before : before.subarray(before.indexOf(10) + 1);
+        assert.ok(rest.equals(kept), "the entries in the file changed");
+      }
+      if (row.logs) {
+        var line = logged.find(function (l) { return row.logs.test(l); });
+        assert.ok(line && line.indexOf(sess.cliSessionId) !== -1, "logged with the session and the reason: " + logged.join("\n"));
+      }
+    } finally {
+      console.error = realError;
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+});
+
+test("a session with no file yet and its head left out is written once, then only its first line", function () {
+  var tmpHome = makeTempHome();
+  try {
+    var sm = makeSessionManager(tmpHome);
+    var sess = sm.createSessionRaw({});
+    for (var i = 0; i < 1100; i++) sm.sendAndRecord(sess, { type: "delta", text: "entry-" + i });
+    var held = sess.history.length;
+    sess.cliSessionId = "sess-first-save";
+    sm.saveSessionFile(sess);
+    var file = findSessionFile(path.join(tmpHome, "console", "sessions"), sess.cliSessionId);
+    assert.equal(fs.readFileSync(file, "utf8").trim().split("\n").length, held + 1);
+    for (var j = 0; j < 400; j++) sm.sendAndRecord(sess, { type: "delta", text: "more-" + j });
+    sess.title = "renamed";
+    sm.saveSessionFile(sess);
+    var lines = fs.readFileSync(file, "utf8").trim().split("\n");
+    assert.equal(lines.length, held + 401);
+    assert.equal(JSON.parse(lines[0]).title, "renamed");
+    assert.equal(new Set(lines).size, lines.length, "nothing is written twice");
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
