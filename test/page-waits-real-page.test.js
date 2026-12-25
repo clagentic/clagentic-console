@@ -117,3 +117,35 @@ RESTARTS.forEach(function (row) {
     assert.deepEqual(p.texts(), row.sent);
   });
 });
+
+// Attachments and typed text through the handler of session_switched.
+var NAMED_AGAIN = [
+  { name: "the same session again", id: 21, again: 21, pastes: ["a paste"] },
+  { name: "the same session again, with no lasting id yet", id: 25, again: 25, first: null, cli: null, pastes: ["a paste"] },
+  { name: "the same session again, its message held for the takeover question", id: 26, again: 26, takeover: true, pastes: ["a paste"] },
+  { name: "another session", id: 22, again: 23, pastes: undefined },
+  { name: "the number with another conversation", id: 24, again: 24, cli: "other", pastes: undefined },
+];
+NAMED_AGAIN.forEach(function (row) {
+  test("through the real page, what is attached when " + row.name + " is named", async function () {
+    var p = await boot();
+    await p.onOne();
+    var owner = row.takeover ? { needsOwner: true } : {};
+    p.named(row.id, Object.assign(row.first === null ? { cliSessionId: null } : {}, owner));
+    p.hears({ type: "queued_message_cancelled", messageId: "m" + row.id, result: "dropped", cause: "conversation_gone", sessionId: row.id, text: "words", pastes: ["a paste"], imageCount: 0 });
+    await pause();
+    if (row.takeover) p.write("asked about");
+    p.named(row.again, Object.assign(row.cli !== undefined ? { cliSessionId: row.cli } : {}, owner));
+    p.socket().sent.length = 0;
+    p.write("sent");
+    assert.deepEqual(p.socket().sent.filter(function (f) { return f.type === "message"; })[0].pastes, row.pastes);
+  });
+});
+
+test("through the real page, text typed before any session is named stays", async function () {
+  var p = await boot();
+  p.store.set({ activeSessionId: null });
+  p.field.value = "typed at the first load";
+  p.named(31);
+  assert.equal(p.field.value, "typed at the first load");
+});
