@@ -999,7 +999,7 @@ var HELD_ROWS = [
     name: "a text for a chosen person", text: "for one person", sends: "user_mention",
     arrange: async function (env) {
       var mention = await import(dom.moduleUrl("mention.js"));
-      mention.initMention({ inputEl: env.ctx.inputEl, allUsers: function () { return [{ id: "u2", displayName: "Bo" }]; } });
+      mention.initMention({ inputEl: env.ctx.inputEl, ws: env.ctx.ws, connected: true, allUsers: function () { return [{ id: "u2", displayName: "Bo" }]; } });
       // What the chip of a chosen person asks of the DOM.
       global.document.documentElement.classList = { contains: function () { return false; } };
       var make = global.document.createElement;

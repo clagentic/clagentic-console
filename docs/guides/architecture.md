@@ -1105,6 +1105,8 @@ The same events keep a per-project open-socket count (`lib/open-sockets.js`), re
 
 The browser keeps one WebSocket per tab (`lib/public/modules/app-connection.js`, tracked through `ws-ref.js`). `connect()` is single-flight: each call takes a new generation, cancels a pending reconnect timer and detaches the tracked socket, and an attempt still waiting for its ticket when a newer call starts neither opens nor registers a socket. Every handler of a socket checks that it is still the tracked one and returns otherwise, so a replaced socket never feeds `processMessage`. `resetClientState()` (reconnect, session switch, project switch) also calls `resetStreamState()` (`app-rendering.js`), so text buffered for drawing is dropped before the history replays and is never drawn in front of it.
 
+A page does not always know which session is on its screen: from a press that asks for another one, and from every new connection, until `session_switched` names it, chat messages, `!` commands, scheduled messages, mentions, loop messages and Stop stay on the page (`ws-ref.js`). A press that gets no word within the set time makes the connection anew, once; no set time runs on a new connection. Other controls, and a move the server makes without a press, are not held.
+
 ## Team View
 
 The icon-strip Team button opens `#team-view`, a main-panels view that takes the place of the chat pane (the same way project settings does) instead of a small popup in the `#info-panels` stack. It hosts sections; each section is one kind of agentic activity.

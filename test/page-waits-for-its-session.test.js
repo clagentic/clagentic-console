@@ -106,6 +106,8 @@ WAITS.forEach(function (row) {
     row.run(p, function (ms) { t.mock.timers.tick(ms); });
     assert.equal(p.wsRef.isWaiting(), row.waiting);
     if (row.anew !== undefined) assert.equal(p.anew, row.anew);
+    // Clears the set time while the mocked timers that hold it are still installed.
+    p.wsRef.waitForConnection();
   });
 });
 
