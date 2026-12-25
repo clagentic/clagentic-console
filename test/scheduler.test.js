@@ -278,6 +278,8 @@ var SET_ASIDE = [
   { name: "a name that is an object", id: "loop_name", line: '{"id":"loop_name","name":{},"enabled":false}' },
   { name: "a linked task that is no text", id: "loop_task", line: '{"id":"loop_task","source":"schedule","cron":"0 0 1 1 *","enabled":true,"linkedTaskId":{"toString":1,"valueOf":1}}' },
   { name: "an id that is no text", line: '{"id":{"toString":1,"valueOf":1},"cron":"0 0 1 1 *","enabled":true}' },
+  { name: "rounds that are an object", id: "loop_rounds", line: '{"id":"loop_rounds","cron":"0 0 1 1 *","enabled":true,"maxIterations":{"toString":1,"valueOf":1}}' },
+  { name: "rounds that are an array", id: "loop_array", line: '{"id":"loop_array","cron":"0 0 1 1 *","enabled":true,"maxIterations":[3]}' },
   { name: "a line that is no object", line: "7" },
   { name: "a line that is no JSON", line: "not json {" },
 ];
@@ -307,6 +309,7 @@ test("loop registry sets aside what it cannot use, keeps it as it stands and run
 // A stored cron and one that says the same within the fields.
 var RUNS_AS_BEFORE = [
   { name: "150 rounds", data: { cron: "0 3 * * *", maxIterations: 150 }, same: "0 3 * * *" },
+  { name: "rounds as a text", data: { cron: "0 3 * * *", maxIterations: "3" }, same: "0 3 * * *" },
   { name: "a cron text of 260 characters", data: { cron: "0 3 * * " + new Array(126).join("1,") + "1" }, same: "0 3 * * 1" },
   { name: "a day of the week outside the field", data: { cron: "0 9 * * 1,9" }, same: "0 9 * * 1" },
   { name: "a range that ends outside the field", data: { cron: "0-70 8 * * *" }, same: "0-59 8 * * *" },

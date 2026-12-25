@@ -361,6 +361,37 @@ test("a scheduled loop that fails to start leaves no schedule behind", async fun
   browser.ws.terminate();
 });
 
+// A queued start is taken up by a timer of its own, where an error ends the
+// console: a stored schedule that would raise one there is set aside.
+test("a queued start runs on beside a stored schedule with rounds of the wrong kind", async function (t) {
+  var said = t.mock.method(console, "error", function () {});
+  var loop = makeLoop("queued-kind", "simple", 1);
+  var due = { source: "schedule", enabled: true, date: "2999-01-01", time: "00:00", linkedTaskId: loop.id, skipIfRunning: false, runs: [] };
+  var lines = [
+    Object.assign({ id: "loop_first", name: "first", maxIterations: 1 }, due),
+    Object.assign({ id: "loop_odd", name: "odd", maxIterations: { toString: 1, valueOf: 1 } }, due),
+  ].map(function (record) { return JSON.stringify(record); });
+  var loops = path.join(require("../lib/config").CONFIG_DIR, "loops");
+  var file = path.join(loops, require("../lib/utils").encodeCwd(loop.dir) + ".jsonl");
+  fs.mkdirSync(loops, { recursive: true });
+  fs.writeFileSync(file, lines.join("\n") + "\n");
+  var context = load(loop.dir, "queued-kind");
+  var browser = await H.connect("queued-kind");
+
+  var clock = t.mock.method(Date, "now", function () { return new Date(2999, 0, 1, 0, 1).getTime(); });
+  context.polls.forEach(function (poll) { poll(); });
+  clock.mock.restore();
+  var turn = await until(function () { return context.turns[0]; }, "the first schedule's turn");
+  turn.onQueryComplete(turn);
+  await browser.waitFor(function (m) { return m.type === "loop_finished"; });
+  await harness.settle(1300);
+
+  assert.equal(context.turns.length, 1, "nothing was queued behind it");
+  assert.ok(fs.readFileSync(file, "utf8").split("\n").indexOf(lines[1]) !== -1, "kept as it stands");
+  assert.ok(said.mock.calls.some(function (c) { return /loop_odd.*maxIterations/.test(c.arguments[0]); }), "named in the log");
+  browser.ws.terminate();
+});
+
 var STOPPING_ROWS = [
   { name: "the aborted turn completes during the shutdown", slug: "stop-done", completes: true },
   { name: "the daemon exits before the turn completes", slug: "stop-gone", completes: false },
