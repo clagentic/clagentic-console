@@ -108,6 +108,7 @@ function fakeExecFileSync(cmd, args, options) {
   if (answered !== undefined) return answered;
   if (cmd === CODEX_STAND_IN) return "codex-cli 0.162.1\n";
   record(cmd, args, options);
+  if (W.stall && W.stall(cmd, args || [])) return stallSync(options);
   // A row that needs git's own behaviour runs it, as whoever runs the suite.
   if (W.realGit && cmd === "git") return real.execFileSync.apply(childProcess, arguments);
   // The process of an account that handles a loop's files is really run, as
@@ -183,6 +184,7 @@ function fakeSpawn(cmd, args, options) {
 function fakeExecFile(cmd, args, options, cb) {
   if (!W) return real.execFile.apply(childProcess, arguments);
   record(cmd, args, options);
+  if (W.stall && W.stall(cmd, args || [])) return stallLater(options, cb);
   setImmediate(function () { cb(null, W.output); });
   return fakeChild();
 }
@@ -3663,4 +3665,85 @@ test("a folder of a real second account, in a parent only root may change, is go
   } finally {
     fs.rmSync(parent, { recursive: true, force: true });
   }
+});
+
+// --- A process that does not end ------------------------------------------------------
+//
+// One table over the calls that wait for a process of a person. The call a row
+// names starts a stand-in instead: it stops itself and leaves a child of its own
+// holding the output, and both are let go after a few seconds, so that a call
+// that is not ended in time still returns, late. The limit the code gives is cut
+// to half a second; how the process is ended is the code's own.
+var STALL_CUT_MS = 500;
+var STALL_SLACK_MS = 1500;
+var STALL = path.join(SANDBOX, "stall");
+fs.writeFileSync(STALL, "#!/bin/sh\n( sleep 4; kill -CONT $$ ) >/dev/null 2>&1 &\nsleep 4 &\nkill -STOP $$\n", { mode: 0o755 });
+
+function stallOptions(options) {
+  var out = Object.assign({}, options, { env: { PATH: REAL_PATH } });
+  delete out.uid;
+  delete out.gid;
+  delete out.cwd;
+  if (out.timeout) out.timeout = STALL_CUT_MS;
+  return out;
+}
+
+function stalledCall(options) {
+  var seen = { limit: (options || {}).timeout, from: Date.now(), took: undefined };
+  W.stalled.push(seen);
+  return seen;
+}
+
+function stallSync(options) {
+  var seen = stalledCall(options);
+  try {
+    return real.execFileSync(STALL, [], stallOptions(options));
+  } finally {
+    seen.took = Date.now() - seen.from;
+  }
+}
+
+function stallLater(options, cb) {
+  var seen = stalledCall(options);
+  return real.execFile(STALL, [], stallOptions(options), function (e, stdout, stderr) {
+    seen.took = Date.now() - seen.from;
+    cb(e, stdout, stderr);
+  });
+}
+
+function initCall(osUsersOn) {
+  var bootstrap = require("../lib/project-bootstrap");
+  var dir = fs.mkdtempSync(path.join(SANDBOX, "stalled-init-"));
+  assert.throws(function () { bootstrap.initRepo({ osUsers: osUsersOn, wsUser: userOf(PLAIN), targetDir: dir }); },
+    /Git took longer than 15 seconds and was stopped \(git init\)/);
+}
+
+function isGit(word) {
+  return function (cmd, args) { return cmd === "git" && args.indexOf(word) !== -1; };
+}
+
+var STALL_ROWS = [
+  { id: "git init as the creator", stall: isGit("init"), drive: function () { initCall(true); } },
+  { id: "git init without os-users mode", stall: isGit("init"), drive: function () { initCall(false); } },
+];
+
+STALL_ROWS.forEach(function (row) {
+  test("a process that does not end holds nothing: " + row.id, async function () {
+    var lines = [];
+    var restore = collectLog(lines);
+    try {
+      W = newWorld({ accounts: [PLAIN], users: {}, stall: row.stall, stalled: [] });
+      W.users["u-" + PLAIN.name] = userOf(PLAIN);
+      await row.drive();
+      await until(function () { return W.stalled.every(function (seen) { return seen.took !== undefined; }); }, row.id, 20000);
+      assert.ok(W.stalled.length > 0, "the call was made");
+      W.stalled.forEach(function (seen) {
+        assert.ok(seen.limit > 0, "the call has a limit");
+        assert.ok(seen.took < STALL_CUT_MS + STALL_SLACK_MS, "came back after " + seen.took + " ms");
+      });
+    } finally {
+      restore();
+      W = null;
+    }
+  });
 });
