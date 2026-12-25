@@ -1099,6 +1099,11 @@
               <label class="settings-label">HTTPS</label>
               <span class="settings-value settings-badge" id="settings-tls">-</span>
             </div>
+            <div class="settings-field hidden" id="settings-ca">
+              <label class="settings-label">CA certificate, SHA-256 fingerprint</label>
+              <span class="settings-value settings-mono" id="settings-ca-fingerprint" style="display:block;width:24.5ch;"></span>
+              <div class="settings-hint">Compare on the host (the command line), or on a device that trusts this console already. <a href="/ca/download" download="clagentic-ca.pem" style="color:var(--accent);">Download certificate</a></div>
+            </div>
             <div class="settings-field-row">
               <label class="settings-label">Debug</label>
               <span class="settings-value settings-badge" id="settings-debug">-</span>

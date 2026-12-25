@@ -15,6 +15,7 @@ var { pathToFileURL } = require("url");
 var { JSDOM, VirtualConsole } = require("jsdom");
 var harness = require("./access-harness");
 var values = require("./helpers/outside-values");
+var trial = require("./helpers/trial-ca");
 
 var ROOT = path.join(__dirname, "..");
 var LIB = path.join(ROOT, "lib");
@@ -29,12 +30,11 @@ var onboarding = null;
 var unescaped = false;
 
 test.before(async function () {
-  var caDir = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-ca-"));
-  fs.writeFileSync(path.join(caDir, "ca.pem"), "stand-in");
+  var ca = trial.make("rootCA", trial.MKCERT_NAME);
   H = await harness.start({
     users: [{ key: "alice", username: "alice", role: "admin" }, { key: "bob", username: "bob" }],
     projects: [{ slug: "mine", visibility: "private", ownerKey: "alice" }],
-    serverOpts: { caPath: path.join(caDir, "ca.pem") },
+    serverOpts: { caCert: ca.pem },
     beforeServer: function () {
       // Lets one row stand for a value that reaches a page without escaping.
       var htmlText = require("../lib/html-text");

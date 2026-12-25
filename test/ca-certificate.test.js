@@ -12,6 +12,7 @@ var path = require("path");
 var http = require("http");
 var https = require("https");
 var { spawn } = require("child_process");
+var { JSDOM } = require("jsdom");
 var ready = require("./helpers/daemon-readiness");
 var trial = require("./helpers/trial-ca");
 
@@ -165,6 +166,12 @@ test("a daemon offers the CA on both ports, and the socket names openssl's finge
     assert.match(setup.body, /SHA-256 fingerprint/);
     assert.doesNotMatch(setup.body, FINGERPRINT);
   });
+});
+
+// A link without a colour is the browser's own blue, which cannot be read on a dark theme.
+test("the download link in the settings takes the theme's accent colour", function () {
+  var page = new JSDOM(fs.readFileSync(path.join(ROOT, "lib", "public", "index.html"), "utf8")).window.document;
+  assert.match(page.querySelector("#settings-ca a").getAttribute("style") || "", /(^|;)\s*color:\s*var\(--accent\)/);
 });
 
 test("a daemon whose saved CA did not issue its certificate starts and offers nothing", async function () {

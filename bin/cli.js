@@ -420,6 +420,8 @@ function exitDaemonNotAnswering(probe) {
       var url = protocol + "://" + ip + ":" + config.port;
       console.log("  " + sym.done + "  Daemon already running (PID " + config.pid + ")");
       console.log("  " + sym.done + "  " + url);
+      var running = await sendIPCCommand(socketPath(), { cmd: "get_status" });
+      if (running.caFingerprint) console.log("  " + sym.done + "  CA certificate SHA-256  " + running.caFingerprint);
       process.exit(0);
       return;
     }
