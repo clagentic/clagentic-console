@@ -12,13 +12,26 @@ var os = require("os");
 var path = require("path");
 var { EventEmitter } = require("events");
 
+// The console's data folder, set before lib/ is loaded: the tool server rows
+// write an mcp.json there.
+process.env.CLAGENTIC_CONSOLE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "codex-stop-home-"));
+var CONSOLE_DIR = path.join(process.env.CLAGENTIC_CONSOLE_HOME, "console");
+fs.mkdirSync(CONSOLE_DIR, { recursive: true });
+fs.writeFileSync(path.join(CONSOLE_DIR, "mcp.json"), JSON.stringify({ mcpServers: { stand: { command: "s" }, other: { command: "o" } } }));
+// The servers switched on for the project, what runs as a process starts, and
+// whether a new thread is given a looser sandbox than asked for.
+var switched = [];
+var onStart = null;
+var looseStart = false;
+
 var codexAppServerModule = require("../lib/yoke/codex-app-server");
 var servers = [];
 // What turn/interrupt does: "take", "refuse", "silent" or "completes".
 var interrupt = "take";
 var threadCount = 0;
 
-function FakeAppServer() {
+function FakeAppServer(executablePath, opts) {
+  this.opts = opts || {};
   this.resolution = { path: "/usr/local/bin/codex", version: "0.162.1", source: "path" };
   this.started = false;
   this.stopped = false;
@@ -32,7 +45,7 @@ function FakeAppServer() {
   this.proc = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null, kill: function () {} });
   servers.push(this);
 }
-FakeAppServer.prototype.start = function () { this.started = true; return Promise.resolve(); };
+FakeAppServer.prototype.start = function () { this.started = true; if (onStart) onStart(); return Promise.resolve(); };
 // The process takes a moment to go, and keeps its threads until it has.
 FakeAppServer.prototype.stop = function () {
   var self = this;
@@ -64,7 +77,7 @@ FakeAppServer.prototype.send = function (method, params, timeoutMs) {
   if (method === "thread/start") {
     var started = "thread-" + (++threadCount);
     this.loaded.add(started);
-    return Promise.resolve({ thread: { id: started } });
+    return Promise.resolve(looseStart ? { thread: { id: started }, sandbox: { type: "dangerFullAccess" } } : { thread: { id: started } });
   }
   if (method === "thread/resume") {
     var held = servers.some(function (s) { return s !== self && s.alive && s.loaded.has(params.threadId); });
@@ -123,7 +136,7 @@ function pause() { return new Promise(function (resolve) { setTimeout(resolve, 6
 async function world(stored) {
   servers.length = 0;
   var binary = { path: "/usr/local/bin/codex", fileId: "1", version: "0.162.1" };
-  var adapter = codexModule.createCodexAdapter({ cwd: tmp, slug: "p", stopTimeoutMs: 20, binaryProbe: {
+  var adapter = codexModule.createCodexAdapter({ cwd: tmp, slug: "p", stopTimeoutMs: 20, getEnabledMcpServers: function () { return switched.slice(); }, binaryProbe: {
     locate: function () { return binary.path; },
     fileId: function () { return binary.fileId; },
     resolve: function () { return { path: binary.path, version: binary.version }; },
@@ -669,6 +682,123 @@ rows.forEach(function (row) {
     } finally {
       await w.adapter.shutdown();
       console.warn = warn;
+    }
+  });
+});
+
+// ---------- A process that no longer has the project's tool servers ----------
+
+function hostServersOf(server) { return Object.keys((server.opts.config || {}).mcp_servers || {}); }
+function resumes(server) { return server.calls.filter(function (c) { return c.method === "thread/resume"; }); }
+
+// Two conversations on one process, both idle and their queries open.
+async function twoIdle(w) {
+  var a = await w.running("first");
+  a.server.complete(a.threadId, a.turnId);
+  await ended(a);
+  var b = await w.running("other");
+  b.server.complete(b.threadId, b.turnId);
+  await ended(b);
+  assert.equal(b.server, a.server);
+  return [a, b];
+}
+
+async function replaced(w, before, after) {
+  switched = before;
+  var pair = await twoIdle(w);
+  var a = pair[0], b = pair[1];
+  switched = after;
+  w.say(a, "after");
+  var first = await w.taken("after");
+  assert.notEqual(first.server, a.server);
+  assert.equal(a.server.stopped, true, "the outdated process ends");
+  assert.deepEqual(hostServersOf(first.server), after);
+  assert.equal(resumes(first.server)[0].params.threadId, a.threadId, "under the same thread");
+  first.server.complete(a.threadId, first.turnId(a));
+  await ended(a);
+  w.say(b, "next");
+  var second = await w.taken("next");
+  assert.equal(second.server, first.server);
+  second.server.complete(b.threadId, second.turnId(b));
+  await ended(b);
+  await pause();
+  assert.equal(w.texts().filter(function (t) { return t === "after" || t === "next"; }).length, 2, "each runs once");
+  assert.equal(count(a, "error") + count(b, "error"), 0, JSON.stringify(a.told.concat(b.told)));
+}
+
+var serverRows = [
+  { name: "one switched off, both conversations open and idle", run: function (w) { return replaced(w, ["stand"], []); } },
+  { name: "one switched on", run: function (w) { return replaced(w, [], ["stand"]); } },
+  { name: "a turn under way elsewhere is not cut, and the process ends after it", run: async function (w) {
+    switched = ["stand"];
+    var a = await w.running("first");
+    a.server.complete(a.threadId, a.turnId);
+    await ended(a);
+    var b = await w.running("other");
+    switched = [];
+    w.say(a, "after");
+    var run = await w.taken("after");
+    assert.equal(b.server.stopped, false, "not cut");
+    assert.equal(b.isProcessing, true);
+    b.server.complete(b.threadId, b.turnId);
+    await ended(b);
+    run.server.complete(a.threadId, run.turnId(a));
+    await ended(a);
+    await until(function () { return b.server.stopped; }, "the outdated process to be ended");
+    assert.equal(w.texts().filter(function (t) { return t === "after"; }).length, 1);
+    assert.equal(count(a, "error") + count(b, "error"), 0);
+  } },
+  { name: "two changes while the process starts still give a process with the latest set", run: async function (w) {
+    var changes = [["stand"], ["other", "stand"]];
+    switched = [];
+    onStart = function () { if (changes.length) switched = changes.shift(); };
+    var a = await w.running("first");
+    assert.deepEqual(hostServersOf(a.server), ["other", "stand"]);
+    assert.equal(count(a, "error"), 0, JSON.stringify(a.told));
+    a.server.complete(a.threadId, a.turnId);
+  } },
+  { name: "Read Only chosen just before the message is given to the new process with the thread", run: async function (w) {
+    switched = ["stand"];
+    var pair = await twoIdle(w);
+    var a = pair[0];
+    a.codexSandbox = "read-only";
+    switched = [];
+    w.say(a, "after");
+    var run = await w.taken("after");
+    assert.notEqual(run.server, a.server);
+    assert.equal(resumes(run.server)[0].params.sandbox, "read-only");
+  } },
+  { name: "a thread that was started and never used is started anew", run: async function (w) {
+    switched = ["stand"];
+    var a = w.create();
+    a.isProcessing = true;
+    looseStart = true;
+    await w.bridge.startQuery(a, "refused", null, null);
+    await ended(a);
+    looseStart = false;
+    var old = servers[servers.length - 1];
+    switched = [];
+    w.say(a, "after");
+    var run = await w.taken("after");
+    assert.notEqual(run.server, old);
+    assert.equal(resumes(run.server).length, 0, "not resumed");
+    assert.equal(w.texts().filter(function (t) { return t === "after"; }).length, 1);
+  } },
+];
+
+serverRows.forEach(function (row) {
+  test("a changed set of tool servers: " + row.name, async function () {
+    var warn = console.warn;
+    console.warn = function () {};
+    var w = await world(false);
+    try {
+      await row.run(w);
+    } finally {
+      await w.adapter.shutdown();
+      console.warn = warn;
+      switched = [];
+      onStart = null;
+      looseStart = false;
     }
   });
 });
