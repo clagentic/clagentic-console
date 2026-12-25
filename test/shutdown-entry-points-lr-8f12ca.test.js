@@ -369,7 +369,7 @@ function entryCase(name, expected, config, drive, opts) {
   var skip = o.standIn && !HAVE_PROC ? "needs /proc to find the claude child" : false;
   test(name, { timeout: o.standIn ? 90000 : 60000, skip: skip }, async function (t) {
     var standIn = o.standIn ? makeStandIn() : null;
-    var d = await bootDaemon(config, standIn ? standInEnv(standIn) : null);
+    var d = await bootDaemon(config, standIn ? standInEnv(standIn) : o.env || null);
     try {
       var started = Date.now();
       // A drive that first has to set up (open a socket, wait for the child)
@@ -403,6 +403,13 @@ function entryCase(name, expected, config, drive, opts) {
 entryCase("SIGTERM (systemd stop) reaches the announcer", EXIT_CLEAN, null, async function (d) {
   d.proc.kill("SIGTERM");
 });
+
+var RAISE = { NODE_OPTIONS: "--require " + path.join(__dirname, "fixtures", "throw-on-signal.js") };
+
+entryCase("an error that no web request caused shuts the console down", EXIT_CLEAN, null, async function (d) {
+  d.proc.kill("SIGHUP");
+  await d.waitForJournal(/\[daemon\] Uncaught exception/);
+}, { env: RAISE });
 
 entryCase("SIGINT reaches the announcer", EXIT_CLEAN, null, async function (d) {
   d.proc.kill("SIGINT");
