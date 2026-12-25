@@ -57,7 +57,7 @@ var HOME_FOLDER = path.join(SANDBOX, "home-stand-in");
 fs.mkdirSync(HOME_FOLDER);
 
 var GRANT = ["-R -m u:alice:rwX,d:u:alice:rwX"];
-var REVOKE = ["-R -x u:alice", "-R -d -x u:alice"];
+var REVOKE = ["-R -n -x u:alice", "-R -n -d -x u:alice"];
 
 // `w.linkOwners` and `w.folderOwners` map a path to the uid it reads as
 // belonging to: the first when it is looked at, the second when it is opened. A

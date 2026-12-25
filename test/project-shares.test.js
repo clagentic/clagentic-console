@@ -421,6 +421,18 @@ var ROWS = [
     assert.deepEqual(entered(Q, below(project)), []);
   } },
 
+  { name: "a person taken off a project: a file closed to the others stays closed", run: async function () {
+    var project = dir(path.join(base(), "project"), P);
+    var mine = file(path.join(project, "mine"), P, 0o664);
+    var shares = started();
+    await all(shares.grantProjectAccess(project, who(P, Q, R)));
+    // Made after the sharing, so it has their entries, which the mask closes.
+    var closed = file(path.join(project, "of-root"), null, 0o600);
+    assert.deepEqual(entered(Q, [closed]), [closed]);
+    assert.equal(shares.revokeProjectAccess(project, R).ok, true);
+    assert.deepEqual(canUse(Q, [closed, mine]), [false, true]);
+  } },
+
   { name: "a host that lets anybody link any file is named once", run: async function () {
     var realRead = fs.readFileSync;
     var shares = started();
