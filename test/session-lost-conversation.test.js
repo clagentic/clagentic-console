@@ -157,6 +157,7 @@ async function harness(row) {
     sendToSession: function (id, obj) { out.toSession.push(obj); },
     sendToSessionOthers: noop, clients: new Set(), opts: {}, usersModule: {},
     getSessionForWs: function () { return session; },
+    canViewSession: function () { return true; },
     getLinuxUserForSession: function () { return null; },
     ensureProjectAccessForSession: function () { return null; },
     getOsUserInfoForWs: noop, hydrateImageRefs: hydrate, imagesDir: imagesDir,
@@ -514,6 +515,7 @@ function commandFirst(history) { history[0].text = "/deploy prod"; history[0].pa
 function notStopped() { return [stopped()[0], { type: "error", text: "Failed to start query" }, { type: "done", code: 1 }]; }
 
 function bothBack(h) {
+  assert.equal(h.session.isProcessing, false, "not left processing");
   assert.deepEqual(back(h), ["corrected message", "waiting message"], "each once");
   assert.deepEqual(queuedNow(h), [], "none drawn as queued");
 }

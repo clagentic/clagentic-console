@@ -334,6 +334,7 @@ async function harness(sdkOver, sendEach) {
     sendToSessionOthers: function (w, id, obj) { out.toOthers.push(obj); },
     clients: clients, opts: {}, usersModule: {},
     getSessionForWs: function () { return session; },
+    canViewSession: function (from, s) { return !from._clagenticUser || require("../lib/users").canAccessSession(from._clagenticUser.id, s, { visibility: "public" }); },
     getLinuxUserForSession: function () { return null; },
     ensureProjectAccessForSession: function () { return null; },
     getOsUserInfoForWs: noop, hydrateImageRefs: function (m) { return m; }, saveImageFile: noop, imagesDir: tmpHome,
@@ -1521,18 +1522,33 @@ test("a message typed after the Stop stays queued, and a second Stop during its 
 
 // A text that comes back belongs to the person who wrote it. "a" writes, "b" has
 // the same shared session open.
-async function twoPeople() {
+async function twoPeople(sdkOver) {
   var pages = ["a", "b"].map(function (id) {
     var page = { id: id, got: [], readyState: 1, _clagenticUser: { id: id }, send: function (data) { page.got.push(JSON.parse(data)); } };
     return page;
   });
-  var h = await harness(undefined, function (fn) { pages.forEach(function (page) { fn(page); }); });
+  var h = await harness(sdkOver, function (fn) { pages.forEach(function (page) { fn(page); }); });
   h.session.ownerId = "a";
   pages.forEach(function (page) { page._clagenticActiveSession = h.session.localId; });
   h.a = pages[0];
   h.b = pages[1];
   return h;
 }
+function madePrivate(h) { h.session.sessionVisibility = "private"; }
+function removed(h) { h.b._clagenticEnded = true; }
+
+// "a" wrote it, "b" takes it back and may no longer read the session by the time the agent answers.
+async function takenBack(h, wantsText) {
+  h.sendFrom(h.a, { type: "message", text: "of a", messageId: ID_A });
+  h.sendFrom(h.b, { type: "cancel_queued_message", messageId: ID_A, wantsText: wantsText });
+  await settle();
+  assert.deepEqual(h.out.toSender.filter(function (m) { return m.text !== undefined; }), [], "b is sent no text");
+  assert.deepEqual(queuedChat.parked(h.session, h.a).map(function (p) { return p.text; }), wantsText ? ["of a"] : []);
+  var toA = handBacks(h.a).concat(h.out.toSession.filter(function (m) { return m.type === "queued_message_cancelled"; }));
+  if (wantsText) assert.deepEqual(handedBack(toA.map(function (m) { return { ws: h.a, obj: m }; }), h.a).map(function (m) { return m.text; }), ["of a"]);
+  else assert.deepEqual(toA.map(function (m) { return [m.messageId, m.result, m.text]; }), [[ID_A, "cancelled", undefined]]);
+}
+
 function handBacks(page) { return page.got.filter(function (m) { return m.type === "queued_message_cancelled"; }); }
 function shownTo(h, frames, page) { return handedBack(frames, page).map(function (m) { return [m.text, m.author]; }); }
 
@@ -1603,9 +1619,14 @@ function shownTo(h, frames, page) { return handedBack(frames, page).map(function
     assert.ok(frames.some(function (m) { return m.type === "queued_message_tracked" && m.text === "of a"; }), "drawn as queued");
     assert.deepEqual(frames.filter(function (m) { return "author" in m; }), []);
   } },
+  { name: "a session made private while the other person's Edit is answered", meanwhile: madePrivate, run: function (h) { return takenBack(h, true); } },
+  { name: "a person removed while their Edit is answered", meanwhile: removed, run: function (h) { return takenBack(h, true); } },
+  { name: "a person removed while their plain Cancel is answered: the author's page is told the item is gone", meanwhile: removed, run: function (h) { return takenBack(h, false); } },
 ].forEach(function (row) {
   test("returned text goes to its author: " + row.name, async function () {
-    var h = await twoPeople();
-    try { row.run(h); } finally { h.done(); }
+    var h = null;
+    // What happens to the other person while the agent answers a withdrawal.
+    h = await twoPeople(row.meanwhile && { cancelQueuedMessage: function () { row.meanwhile(h); return Promise.resolve(true); } });
+    try { await row.run(h); } finally { h.done(); }
   });
 });
