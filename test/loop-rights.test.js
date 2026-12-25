@@ -9,7 +9,8 @@ var fs = require("fs");
 var path = require("path");
 var harness = require("./access-harness");
 
-var server, engine, ctx, alice, bob, carol, erin, rootUser;
+var server, engine, betaEngine, ctx, alice, bob, carol, erin, rootUser;
+var removedProjects = [];
 
 function allowed() { return { scheduledTasks: true }; }
 
@@ -26,8 +27,9 @@ test.before(async function () {
     beforeServer: function () {
       var mod = require("../lib/project-loop");
       var attach = mod.attachLoop;
-      mod.attachLoop = function (c) { var made = attach(c); if (c.slug === "alpha") engine = made; return made; };
+      mod.attachLoop = function (c) { var made = attach(c); if (c.slug === "alpha" && !engine) engine = made; if (c.slug === "beta") betaEngine = made; return made; };
     },
+    serverOpts: { onRemoveProject: function (slug) { removedProjects.push(slug); return { ok: true }; } },
   });
   server.relay.forEachProject(function (c, slug) { if (slug === "alpha") ctx = c; });
   alice = await server.connect("alpha", "alice");
@@ -460,6 +462,7 @@ function bareEngine(osUsers, noRights) {
   });
   made.stopTimer();
   made.said = said;
+  made.repo = repo;
   return made;
 }
 
@@ -556,4 +559,174 @@ test("the choice to approve tools goes back when it is not taken", async functio
   } finally {
     globalThis.document = had;
   }
+});
+
+// --- Values that cannot be used, and records that are set aside ---------------
+
+// One value each that cannot be used, and the field the refusal names.
+var UNUSABLE = [
+  ["name", {}], ["task", 5], ["description", {}], ["prompt", 5], ["promptText", 5], ["judgeText", 5],
+  ["maxIterations", 0], ["maxIterations", 101], ["maxIterations", 2.5], ["maxIterations", "3"],
+  ["cron", 5], ["cron", "0 9 * *"], ["cron", "0 9 * * 8"], ["cron", "abc 9 * * *"], ["cron", "5-1 9 * * *"],
+  ["cron", "*/0 9 * * *"], ["cron", "0 9 */-2 * *"], ["cron", "0 9 30 2 *"], ["cron", "0 9 * * " + new Array(97).join("1,") + "1"],
+  ["date", "soon"], ["time", "later"],
+  ["recurrenceEnd", "x"], ["recurrenceEnd", { type: "never" }], ["recurrenceEnd", { type: "until", date: "soon" }],
+  ["recurrenceEnd", { type: "after", count: 0 }], ["intervalEnd", { type: "until", time: "x" }], ["intervalEnd", { type: "after", count: 1.5 }],
+];
+
+// The three requests that bring a record, with a sound one of each.
+var BRINGING = {
+  schedule_create: function () { return { data: { name: "more", cron: "0 4 * * *" } }; },
+  loop_registry_update: function (id) { return { id: id, data: { name: "renamed" } }; },
+  ralph_wizard_complete: function () { return { data: { name: "new", task: "t", mode: "own", promptText: "p", judgeText: "j" } }; },
+};
+
+function formAnswer(person, type, msg) {
+  person.inbox.length = 0;
+  person.send(Object.assign({ type: type, formId: "f" }, msg));
+  return person.waitFor(function (m) { return m.type === "loop_form_result"; }, 1500);
+}
+
+test("a value that cannot be used is refused where it comes in", async function (t) {
+  for (var type of Object.keys(BRINGING)) {
+    for (var row of UNUSABLE) {
+      await t.test(type + " " + row[0] + " " + JSON.stringify(row[1]).slice(0, 30), async function () {
+        var id = seed();
+        setState({});
+        var msg = BRINGING[type](id);
+        msg.data[row[0]] = row[1];
+        var before = snapshot(id);
+        var answer = await formAnswer(alice, type, msg);
+        assert.equal(answer.ok, false);
+        assert.ok(answer.text.indexOf(row[0]) !== -1, answer.text);
+        await harness.settle(20);
+        assert.equal(snapshot(id), before, "nothing changed");
+      });
+    }
+  }
+});
+
+// What the page's form makes, and a cron that says the same within the fields.
+var FROM_THE_FORM = [
+  { data: { cron: "0,30 * * * *", intervalEnd: { type: "after", count: 5 } } },
+  { data: { cron: "0 1,9,17 * * *", intervalEnd: { type: "until", time: "18:00" } } },
+  { data: { cron: "0 9 29-35 * 1" }, same: "0 9 29,30,31 * 1" },
+  { data: { cron: "0 9 29 2 *", date: "2028-02-29", time: "09:00" } },
+  { data: { cron: "0 9 */45 * *" }, same: "0 9 1 * *" },
+  { data: { cron: "0 9 31 */2 *", maxIterations: 100 } },
+  { data: { cron: "*/1 * * * *", recurrenceEnd: { type: "until", date: "2999-02-29" }, maxIterations: 1 } },
+  { data: { cron: "0 9 * * 1-5", recurrenceEnd: { type: "after", count: 10 }, description: "" } },
+  { data: { date: "2999-02-28", time: "09:00", cron: null, recurrenceEnd: null, intervalEnd: null } },
+];
+
+test("what the form makes is taken, with the same next run", async function (t) {
+  var next = require("../lib/scheduler").nextRunTime;
+  for (var row of FROM_THE_FORM) {
+    await t.test(JSON.stringify(row.data).slice(0, 60), async function () {
+      var id = seed();
+      setState({});
+      var answer = await formAnswer(alice, "schedule_create", { data: Object.assign({ name: "of the form" }, row.data) });
+      assert.equal(answer.ok, true, answer.text);
+      var made = engine.loopRegistry.getAll().filter(function (r) { return r.id !== id; })[0];
+      var cron = row.same || row.data.cron;
+      assert.equal(made.nextRunAt, cron ? next(cron, made.createdAt) : new Date(2999, 1, 28, 9, 0).getTime());
+    });
+  }
+});
+
+test("a change is asked only about the values that differ from the stored ones", async function () {
+  var id = seed();
+  setState({});
+  var long = "0 3 * * " + new Array(126).join("1,") + "1";
+  engine.loopRegistry.updateRecord(id, { cron: long, maxIterations: 150 });
+  var answer = await formAnswer(alice, "loop_registry_update", { id: id, data: { name: "renamed", cron: long, maxIterations: 150 } });
+  assert.equal(answer.ok, true, answer.text);
+  assert.equal(recordOf(id).name, "renamed");
+});
+
+function registryFileOf(dir) {
+  return path.join(require("../lib/config").CONFIG_DIR, "loops", require("../lib/utils").encodeCwd(dir) + ".jsonl");
+}
+
+// Alice's two sound schedules and one that is set aside, read as at a start.
+function seedSetAside(engineOf, dir, personId) {
+  var line = JSON.stringify({ id: "loop_aside", name: "aside", source: "schedule", enabled: true, cron: "0 9 30 2 *", date: 5, personId: personId });
+  var sound = ["one", "two"].map(function (name) {
+    return JSON.stringify({ id: "loop_" + name, name: name, source: "schedule", enabled: true, cron: "0 3 * * *", maxIterations: 150, personId: personId, runs: [] });
+  });
+  fs.writeFileSync(registryFileOf(dir), sound.concat(line).join("\n") + "\n");
+  engineOf.loopRegistry.load();
+  return line;
+}
+
+function fileHas(dir, line) {
+  return fs.readFileSync(registryFileOf(dir), "utf8").split("\n").indexOf(line) !== -1;
+}
+
+// Reading `file` fails until the returned function is called.
+function unreadable(t, file) {
+  var read = fs.readFileSync;
+  var denied = t.mock.method(fs, "readFileSync", function (p) {
+    if (p === file) throw Object.assign(new Error("denied"), { code: "EACCES" });
+    return read.apply(fs, arguments);
+  });
+  return function () { denied.mock.restore(); };
+}
+
+test("with schedules that cannot be read, who makes one is told and no folder is made", function (t) {
+  t.mock.method(console, "error", function () {});
+  var made = bareEngine(false);
+  var file = registryFileOf(made.repo);
+  fs.writeFileSync(file, "kept\n");
+  var restore = unreadable(t, file);
+  made.loopRegistry.load();
+  for (var type of ["schedule_create", "ralph_wizard_complete"]) {
+    made.said.length = 0;
+    made.handleLoopMessage({ readyState: 1 }, Object.assign({ type: type, formId: "f" }, BRINGING[type]()));
+    var answer = made.said.filter(function (m) { return m.type === "loop_form_result"; })[0];
+    assert.equal(answer.ok, false, type);
+    assert.match(answer.text, /cannot be saved now/);
+  }
+  restore();
+  assert.equal(fs.readFileSync(file, "utf8"), "kept\n");
+  assert.ok(!fs.existsSync(path.join(made.repo, ".claude", "loops")));
+});
+
+function namesIn(engineOf) {
+  return engineOf.loopRegistry.getAll().filter(function (r) { return r.name === "one" || r.name === "two"; })
+    .map(function (r) { return [r.name, r.cron, r.maxIterations]; });
+}
+
+test("a move leaves a set-aside schedule, and a refused one takes nothing and keeps the project", async function (t) {
+  t.mock.method(console, "error", function () {});
+  setState({});
+  var line = seedSetAside(engine, server.dirs.alpha, server.people.alice.id);
+  var before = namesIn(engine);
+  var restore = unreadable(t, registryFileOf(server.dirs.beta));
+  betaEngine.loopRegistry.load();
+
+  async function answerTo(msg, type) {
+    rootUser.inbox.length = 0;
+    rootUser.send(msg);
+    return rootUser.waitFor(function (m) { return m.type === type; }, 1500);
+  }
+  var one = { type: "schedule_move", recordId: "loop_one", fromSlug: "alpha", toSlug: "beta" };
+  var all = { type: "remove_project", slug: "alpha", moveTasksTo: "beta" };
+  var aside = { type: "schedule_move", recordId: "loop_aside", fromSlug: "alpha", toSlug: "beta" };
+  for (var msg of [one, all]) {
+    var refused = await answerTo(msg, msg.type + "_result");
+    assert.equal(refused.ok, false, msg.type);
+    assert.match(refused.error, /cannot be saved now/);
+    assert.deepEqual(namesIn(engine), before, "nothing is taken away");
+  }
+  assert.deepEqual(removedProjects, []);
+  restore();
+  betaEngine.loopRegistry.load();
+
+  assert.equal((await answerTo(aside, "schedule_move_result")).ok, false);
+  assert.equal((await answerTo(all, "remove_project_result")).ok, true);
+  assert.deepEqual(removedProjects, ["alpha"]);
+  assert.deepEqual(namesIn(betaEngine), before, "there once, with their values");
+  assert.deepEqual(namesIn(engine), []);
+  assert.ok(fileHas(server.dirs.alpha, line));
 });
