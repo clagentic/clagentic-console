@@ -3,13 +3,6 @@
    ========================================================================== */
 
 
-/* --- Twemoji COLR Font (cross-platform consistent emoji via font, no JS parsing) --- */
-@font-face {
-  font-family: 'Twemoji';
-  src: url('https://cdn.jsdelivr.net/npm/twemoji-colr-font@15.0.3/twemoji.woff2') format('woff2');
-  font-display: swap;
-}
-
 /* --- Global utility --- */
 .hidden { display: none !important; }
 

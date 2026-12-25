@@ -431,7 +431,7 @@ test("the scan names the file and the line of what is added to a source", functi
 
 // --- file icons ---
 
-test("the file icons come from the console itself, and the policy names no other source for them", async function () {
+test("the file icons come from the console itself, and the policy names no outside source for scripts, styles or fonts", async function () {
   var served = await H.request("GET", "/p/mine/modules/fileicons.js", "alice");
   var named = /import\("([^"]+)"\)/.exec(served.body);
   assert.ok(named, "the module loads the icons");
@@ -443,5 +443,10 @@ test("the file icons come from the console itself, and the policy names no other
   var icons = await import(pathToFileURL(path.join(dir, "icons.mjs")).href);
   assert.match(icons.getIcon("a.js").svg, /^<svg /);
   var page = await H.request("GET", "/p/mine/", "alice");
-  assert.ok(page.headers["content-security-policy"].indexOf("esm.sh") === -1, "the policy names esm.sh");
+  var outside = function (name) {
+    return directive(page.headers, name).filter(function (word) { return word.indexOf(".") !== -1 && word.indexOf("'sha256-") !== 0; });
+  };
+  ["script-src", "style-src", "font-src"].forEach(function (name) { assert.deepEqual(outside(name), [], name); });
+  // The two the home page's weather asks by script.
+  assert.deepEqual(outside("connect-src"), ["https://api.open-meteo.com", "https://ipapi.co"], "connect-src");
 });
