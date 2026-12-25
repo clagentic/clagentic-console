@@ -31,8 +31,8 @@ var MEM = UIDS["share-mem"];
 var ADM = UIDS["share-adm"];
 var NEWBIE = UIDS["clay-newbie"];
 
-function standIns(record, home) {
-  var bin = folder(["daemon", "bin"]);
+function standIns(record, home, name0) {
+  var bin = folder([name0, "bin"]);
   var real = function (n) { return childProcess.execFileSync("sh", ["-c", "command -v " + n], { encoding: "utf8" }).trim(); };
   var made = path.join(bin, "made");
   var whenMade = function (name) { return name === "clay-newbie" ? "[ -e '" + made + "' ] || exit 2; " : ""; };
@@ -40,7 +40,7 @@ function standIns(record, home) {
   var id = ["case \"$*\" in"];
   Object.keys(UIDS).forEach(function (name) {
     var uid = UIDS[name];
-    var itsHome = name === "share-own" ? home : folder(["daemon", "homes", name]);
+    var itsHome = name === "share-own" ? home : folder([name0, "homes", name]);
     fs.chownSync(itsHome, uid, uid);
     getent.push("  " + name + "|" + uid + ") " + whenMade(name) + "echo '" + [name, "x", uid, uid, "", itsHome, "/bin/sh"].join(":") + "'; exit 0;;");
     id.push("  '" + name + "'|'-u " + name + "'|'-G " + name + "') " + whenMade(name) + "echo " + uid + "; exit 0;;");
@@ -66,6 +66,10 @@ var PROJECTS = [
   { slug: "team" },
   { slug: "handed" },
   { slug: "open", visibility: "public" },
+  { slug: "bare-hand", visibility: null },
+  { slug: "bare-public", visibility: null },
+  { slug: "bare-private", visibility: null },
+  { slug: "bare-new", visibility: null },
 ];
 
 // The runs that give access, one per account, and the removals, which are the
@@ -132,12 +136,33 @@ var ROWS = [
     await c.api("adm", "PUT", "/api/admin/projects/handed/owner", { userId: "mem" });
     return c.dir("handed");
   } },
+  { name: "a project stored without a visibility, handed over", runs: takes("share-own").concat(gives([OWN, MEM], ["share-mem"])), act: async function (c) {
+    await c.api("adm", "PUT", "/api/admin/projects/bare-hand/owner", { userId: "mem" });
+    return c.dir("bare-hand");
+  } },
+  { name: "a project stored without a visibility, made public", runs: gives([OWN, MEM, ADM], ["share-own", "share-mem", "share-adm"]), act: async function (c) {
+    await c.setVisibility("bare-public", "public");
+    return c.dir("bare-public");
+  } },
+  { name: "a project stored without a visibility, made private by hand", runs: takes("share-mem"), act: async function (c) {
+    await c.setVisibility("bare-private", "private");
+    return c.dir("bare-private");
+  } },
   { name: "a new account, in a public project",
     runs: gives([OWN, MEM, ADM, NEWBIE], ["share-own", "share-mem", "share-adm", "clay-newbie"]),
     act: async function (c) {
       await c.api("adm", "POST", "/api/admin/users", { username: "newbie" });
       return c.dir("open");
     } },
+  { name: "a new account is given nothing in a project stored without a visibility", runs: [], keep: true,
+    act: async function (c) { return c.dir("bare-new"); } },
+];
+
+// The same for an account that is made when the console starts.
+var STARTED = [
+  { name: "an account made at the start is given the public project", dir: "open",
+    runs: gives([OWN, NEWBIE], ["share-own", "clay-newbie"]) },
+  { name: "and nothing in a project stored without a visibility", dir: "bare-new", runs: [] },
 ];
 
 test("os-users mode: what each act on a project runs", { skip: SKIP, timeout: 120000 }, async function (t) {
@@ -149,13 +174,14 @@ test("os-users mode: what each act on a project runs", { skip: SKIP, timeout: 12
     projects: PROJECTS,
     owner: { uid: OWN, gid: OWN },
     settings: { osUsers: true },
-    standIns: function (home) { return standIns(record, home); },
+    standIns: function (home) { return standIns(record, home, "daemon"); },
   });
   t.after(function () { return c.stop(); });
 
   for (var row of ROWS) {
     await t.test(row.name, async function () {
-      fs.writeFileSync(record, "");
+      // `keep`: the row looks at what the one before it ran.
+      if (!row.keep) fs.writeFileSync(record, "");
       var dir = await row.act(c);
       var expected = row.runs.slice().sort();
       try {
@@ -167,5 +193,24 @@ test("os-users mode: what each act on a project runs", { skip: SKIP, timeout: 12
       await new Promise(function (resolve) { setTimeout(resolve, 300); });
       assert.deepEqual(ran(record, dir), expected);
     });
+  }
+});
+
+test("os-users mode: what an account made at the start is given", { skip: SKIP, timeout: 120000 }, async function (t) {
+  var record = path.join(SANDBOX, "start-runs");
+  fs.writeFileSync(record, "");
+  fs.chmodSync(record, 0o666);
+  var c = await consoles.startConsole("start", {
+    people: [person("own", "user", "share-own"), person("newbie", "user")],
+    projects: [{ slug: "bare-new", visibility: null }, { slug: "open", visibility: "public" }],
+    owner: { uid: OWN, gid: OWN },
+    settings: { osUsers: true },
+    standIns: function (home) { return standIns(record, home, "start"); },
+  });
+  t.after(function () { return c.stop(); });
+  await until("the start-up check", function () { return /Startup OS users check complete/.test(c.log()); });
+  await new Promise(function (resolve) { setTimeout(resolve, 1000); });
+  for (var row of STARTED) {
+    await t.test(row.name, function () { assert.deepEqual(ran(record, c.dir(row.dir)), row.runs.slice().sort()); });
   }
 });

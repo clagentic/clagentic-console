@@ -184,6 +184,14 @@ function filesOfRoot(dir) {
   }
 }
 
+// An entry of a person without access, on the folder, on a file in it and as
+// the default for what is made there.
+function entryOfMem(dir) {
+  fs.writeFileSync(path.join(dir, "inside"), "x\n");
+  fs.chownSync(path.join(dir, "inside"), OWN, OWN);
+  childProcess.execFileSync(path.join(SANDBOX, "main", "bin", "setfacl.py"), ["-R", "-m", "u:fa-mem:rwX,d:u:fa-mem:rwX", dir]);
+}
+
 function newRepo(dir) {
   childProcess.execFileSync("git", ["init", "-q", dir]);
   childProcess.execFileSync("chown", ["-R", OWN + ":" + OWN, dir]);
@@ -207,6 +215,7 @@ var PROJECTS = [
   { slug: "two", allowedUsers: ["mem", "car"] },
   { slug: "open", visibility: "public" },
   { slug: "alone" },
+  { slug: "left", visibility: null, before: entryOfMem },
 ];
 
 // A session that starts in `slug` for "mem".
@@ -440,6 +449,17 @@ var ROWS = [
     fs.symlinkSync(dir, link);
     fs.lchownSync(link, OWN, OWN);
     await nested(c, dir, link);
+  } },
+
+  { name: "a project stored without a visibility, made private by hand: an entry from before is gone", run: async function (c) {
+    function held() {
+      return [c.dir("left"), path.join(c.dir("left"), "inside")].filter(function (file) {
+        return childProcess.execFileSync(path.join(c.bin, "getfacl"), [file], { encoding: "utf8" }).indexOf("user:" + MEM + ":") !== -1;
+      });
+    }
+    assert.equal(held().length, 2);
+    assert.deepEqual(await c.setVisibility("left", "private"), { ok: true });
+    assert.deepEqual(held(), []);
   } },
 
   { name: "who can still open the files of a project that is removed", run: async function (c) {
