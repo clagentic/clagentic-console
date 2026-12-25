@@ -302,3 +302,60 @@ test("a session with no file yet and its head left out is written once, then onl
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+function textsIn(file) {
+  return fs.readFileSync(file, "utf8").trim().split("\n").slice(1).map(function (l) { return JSON.parse(l).text; });
+}
+
+function deltas(prefix, count) {
+  return Array.from({ length: count }, function (_, i) { return { type: "delta", text: prefix + i }; });
+}
+
+test("a whole write that fails keeps the whole history in memory until a save writes it", function () {
+  var tmpHome = makeTempHome();
+  var realError = console.error;
+  console.error = function () {};
+  try {
+    var sm = makeSessionManager(tmpHome);
+    var sess = sm.createSessionRaw({});
+    sess.cliSessionId = "sess-failed-whole";
+    sess.history = deltas("copied-", 1200);
+    var restore = failOnce("renameSync", sess.cliSessionId);
+    sm.saveSessionFile(sess);
+    restore();
+    sm.retrimHistory(sess);
+    deltas("more-", 5).forEach(function (entry) { sm.sendAndRecord(sess, entry); });
+    sm.saveSessionFile(sess);
+    var file = findSessionFile(path.join(tmpHome, "console", "sessions"), sess.cliSessionId);
+    var expected = deltas("copied-", 1200).concat(deltas("more-", 5)).map(function (e) { return e.text; });
+    assert.deepEqual(textsIn(file), expected);
+    sm.sendAndRecord(sess, { type: "delta", text: "after" });
+    assert.ok(sess.history.length <= sm.HISTORY_INMEM_MAX, "memory is within the window again, was " + sess.history.length);
+  } finally {
+    console.error = realError;
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test("a changed conversation id leaves the buffered entry in the old file and writes memory's end to the new one", function () {
+  var tmpHome = makeTempHome();
+  try {
+    var sm = makeSessionManager(tmpHome);
+    var processor = require("../lib/sdk-message-processor").attachMessageProcessor({
+      sm: sm, send: function () {}, slug: "test-slug", cwd: tmpHome,
+      pushModule: null, getNotificationsModule: function () { return null; },
+      adapter: { vendor: "claude" }, onProcessingChanged: function () {}, opts: {},
+    });
+    var sess = longSession(sm, "sess-old-id", true);
+    sm.sendAndRecord(sess, { type: "delta", text: "just-recorded" });
+    var held = sess.history.map(function (e) { return e.text; });
+    processor.processSDKMessage(sess, { sessionId: "sess-new-id" });
+    var base = path.join(tmpHome, "console", "sessions");
+    assert.deepEqual(textsIn(findSessionFile(base, "sess-new-id")), held);
+    var old = textsIn(findSessionFile(base, "sess-old-id"));
+    assert.equal(old.length, 1101);
+    assert.equal(old[1100], "just-recorded");
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
