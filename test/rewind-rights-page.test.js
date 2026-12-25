@@ -57,6 +57,12 @@ var sent = [];
 var notes = [];
 var messages = null;
 var enter = null;
+var page = null;
+
+// The notices shown since the last call.
+function toasts() {
+  return Array.prototype.map.call(doc.querySelectorAll(".overlay-text"), function (el) { el.remove(); return el.textContent; });
+}
 
 test.before(async function () {
   installPage();
@@ -71,10 +77,11 @@ test.before(async function () {
   messages = doc.getElementById("messages");
   var ws = m.ws = { readyState: 1, send: function (text) { sent.push(JSON.parse(text)); } };
   function note(text) { notes.push(text); }
-  m.rewind.initRewind({
+  page = {
     $: function (id) { return doc.getElementById(id); },
     ws: ws, connected: true, processing: false, messagesEl: messages, addSystemMessage: note,
-  });
+  };
+  m.rewind.initRewind(page);
   m.mention.initMention({ messagesEl: messages });
   var inputEl = doc.getElementById("input");
   // A session switch hands the composer back.
@@ -124,7 +131,7 @@ function title(el) { return el.getAttribute("title") || el.getAttribute("data-ti
 
 function isOff(el) { return el.getAttribute("aria-disabled") === "true"; }
 
-// What a press sends, what the conversation is told, and whether the press
+// What a press sends, what the conversation and the notices say, and whether it
 // reaches the list's other handlers, where a fork is asked for.
 function press(btn) {
   var reached = 0;
@@ -132,14 +139,15 @@ function press(btn) {
   messages.addEventListener("click", other);
   sent.length = 0;
   notes.length = 0;
+  toasts();
   btn.click();
   messages.removeEventListener("click", other);
-  var seen = { sent: sent.slice(), notes: notes.slice(), reached: reached };
+  var seen = { sent: sent.slice(), notes: notes.slice(), toasts: toasts(), reached: reached };
   m.rewind.onRewindError();
   return seen;
 }
 
-var NOTHING = function (reason) { return { sent: [], notes: [reason], reached: 0 }; };
+var NOTHING = function (reason) { return { sent: [], notes: [], toasts: [reason], reached: 0 }; };
 
 function assertControls(on, reason, label) {
   assert.equal(buttons().length, 3, label);
@@ -222,10 +230,12 @@ test("/rewind, the rewind mode and an open confirmation are off too", function (
   assert.deepEqual(notes, [REASON]);
   assert.equal(app.classList.contains("rewind-mode"), false);
   sent.length = 0;
+  toasts();
   buttons()[0].click();
   assert.deepEqual(sent, []);
 
-  assert.deepEqual(notes, [REASON, REASON], "one for the command, one for the press");
+  assert.deepEqual(notes, [REASON], "one line for the command");
+  assert.deepEqual(toasts(), [REASON], "a notice for the press");
 
   show(2);
   enter("/rewind");
@@ -261,8 +271,8 @@ var PRESSES = [
   { name: "fork, an agent that cannot fork", action: FORK, fork: false, shown: 1, expect: NOTHING("A cannot fork.") },
   { name: "rewind, an agent that cannot rewind", action: REWIND, rewind: false, shown: 2, expect: NOTHING("A cannot rewind.") },
   { name: "rewind of another person's session", action: REWIND, shown: 1, expect: NOTHING(REASON) },
-  { name: "rewind of their own session", action: REWIND, shown: 2, expect: { sent: [PREVIEW], notes: [], reached: 1 } },
-  { name: "fork of another person's session", action: FORK, shown: 1, expect: { sent: [], notes: [], reached: 1 } },
+  { name: "rewind of their own session", action: REWIND, shown: 2, expect: { sent: [PREVIEW], notes: [], toasts: [], reached: 1 } },
+  { name: "fork of another person's session", action: FORK, shown: 1, expect: { sent: [], notes: [], toasts: [], reached: 1 } },
 ];
 
 test("a press does the action, or says why not and does nothing", async function (t) {
@@ -281,6 +291,35 @@ test("a press does the action, or says why not and does nothing", async function
     });
   }
   agent(true);
+});
+
+var NOT_NOW = [
+  { name: "while a turn runs", processing: true, uuid: "u1", says: "Cannot rewind while processing. Stop the current operation first." },
+  { name: "with no point to go back to", processing: false, uuid: "", says: "No rewind point found for this turn." },
+  { name: "while one is being done", processing: false, uuid: "u1", executing: true, says: "Rewind already in progress." },
+];
+
+test("a rewind that is not possible just now says so where the reader is", async function (t) {
+  m.store.set({ myUserId: "u-bob" });
+  sessions({ 2: "u-bob" });
+  show(2);
+  for (var row of NOT_NOW) {
+    await t.test(row.name, function () {
+      drawMessages();
+      var btn = messages.querySelector(REWIND);
+      btn.closest(".msg-user").dataset.uuid = row.uuid;
+      if (row.executing) {
+        press(btn);
+        m.rewind.showRewindModal({ uuid: "u1", preview: { filesChanged: [] } });
+        doc.getElementById("rewind-confirm").click();
+      }
+      page.processing = row.processing;
+      var seen = press(btn);
+      assert.deepEqual([seen.sent, seen.notes, seen.toasts], [[], [], [row.says]]);
+      page.processing = false;
+      m.rewind.onRewindComplete();
+    });
+  }
 });
 
 var NOT_THE_OWNERS = "Only the person this session belongs to can fork it.";
@@ -319,7 +358,7 @@ test("the fork control is right at once when the server says whether they may fo
         forks().forEach(function (btn) {
           assert.equal(isOff(btn), !!refusal, label);
           assert.equal(title(btn), refusal ? "Fork (unavailable): " + refusal : "Fork", label);
-          assert.deepEqual(press(btn), refusal ? NOTHING(refusal) : { sent: [], notes: [], reached: 1 }, label);
+          assert.deepEqual(press(btn), refusal ? NOTHING(refusal) : { sent: [], notes: [], toasts: [], reached: 1 }, label);
         });
       });
     });
@@ -338,9 +377,9 @@ test("a press does what holds at that moment", function () {
   var fork = messages.querySelector(FORK);
   permissions(true);
   agent(true, true);
-  assert.deepEqual(press(rewind), { sent: [PREVIEW], notes: [], reached: 1 }, "rewind given");
+  assert.deepEqual(press(rewind), { sent: [PREVIEW], notes: [], toasts: [], reached: 1 }, "rewind given");
   assert.equal(isOff(fork), false, "the fork looks usable");
-  assert.deepEqual(press(fork), { sent: [], notes: [], reached: 1 }, "fork given");
+  assert.deepEqual(press(fork), { sent: [], notes: [], toasts: [], reached: 1 }, "fork given");
   permissions(false);
   agent(true, false);
   assert.deepEqual(press(rewind), NOTHING(REASON), "rewind taken away");
