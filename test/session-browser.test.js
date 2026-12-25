@@ -387,3 +387,21 @@ test("the Codex bridge leaves to Codex only the tool servers this machine runs i
     await harness.settle(100);
   }
 });
+
+test("the schema of a reported tool is compiled once, however often it is listed and called", async function (t) {
+  var alice = await browser(H, "pub", "alice", "alice");
+  var compiled = t.mock.method(require("ajv/dist/2020").prototype, "compile");
+  var tools = [];
+  for (var i = 0; i < 50; i++) {
+    tools.push({ name: "small" + i, inputSchema: { type: "object", properties: { ["f" + i]: { type: "string" } } } });
+  }
+  alice.send({ type: "mcp_servers_available", hostConnected: true, servers: [{ name: "srv", tools: tools }] });
+  await harness.settle(120);
+  var credential = (await codexTurn(H, "pub", openSession(H, "pub", "alice", "codex"))).credential;
+  for (var list = 0; list < 3; list++) await bridgeNames(H, "pub", credential);
+  var res = await bridge(H, "pub", credential, { action: "call_tool", server: "srv", tool: "small0", args: {} });
+  assert.equal(text(res.body.result), "tool of alice");
+  assert.equal(compiled.mock.callCount(), 50);
+  alice.ws.close();
+  await harness.settle(100);
+});

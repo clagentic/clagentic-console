@@ -647,3 +647,17 @@ test("a large sound schema is offered: the limit is for checking, not for compil
   }
   assert.doesNotThrow(function () { prepareTool(z, objectSchema(properties), function () {}); });
 });
+
+test("the compiled checks are kept by the schema's text, the oldest going first past the bound", async function (t) {
+  var compiled = t.mock.method(require("ajv/dist/2020").prototype, "compile");
+  function schema(i) { return objectSchema({ ["kept" + i]: { type: "string" } }, ["kept" + i]); }
+  function prepare(i) { return prepareTool(z, schema(i), function () { return { content: [] }; }); }
+  for (var i = 0; i < 600; i++) prepare(i);
+  assert.equal(compiled.mock.callCount(), 600);
+  var last = prepare(599);
+  assert.equal(compiled.mock.callCount(), 600, "a kept one is not compiled again");
+  assert.equal((await last.handler({}, {})).isError, true, "and still checks");
+  assert.equal((await last.handler({ kept599: "x" }, {})).isError, undefined);
+  prepare(0);
+  assert.equal(compiled.mock.callCount(), 601, "the oldest had gone");
+});
