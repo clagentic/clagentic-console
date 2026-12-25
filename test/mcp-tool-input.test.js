@@ -164,18 +164,17 @@ test("a tool declared with no input schema takes no parameters and is not wrappe
   assert.equal(prepared.handler, handler);
 });
 
-test("a schema neither library can read throws instead of registering a looser tool", function () {
+test("a schema the validator cannot compile throws instead of registering a looser tool", function () {
   [
     objectSchema({ field: { type: "mystery" } }),
     objectSchema({ field: { type: "string", pattern: "(" } }),
     objectSchema({ field: { $ref: "#/$defs/Missing" } }),
-    objectSchema({ field: { not: { type: "string" } } }),
     "not an object",
     [],
   ].forEach(function (schema) {
     assert.throws(function () { prepareTool(z, schema, function () {}); });
   });
-  assert.throws(function () { prepareTool({}, objectSchema({ a: { type: "string" } }), function () {}); }, /no fromJSONSchema/);
+  assert.throws(function () { prepareTool({}, objectSchema({ a: { type: "string" } }), function () {}); }, /no object\/unknown/);
 });
 
 test("worker rebuild: a tool whose schema cannot be read is skipped with a diagnostic, the others are registered and validate", async function () {
@@ -211,7 +210,7 @@ test("worker rebuild: a tool whose schema cannot be read is skipped with a diagn
   assert.equal(reported[0].source, "mcp", "the source the diagnostics panel shows");
   assert.match(reported[0].message, /files\/broken/);
   var list = registered[0];
-  assert.equal(list.inputSchema.safeParse({ ids: ["a"] }).success, false, "the described shape rejects strings in an array of numbers");
+  assert.equal((await list.handler({ ids: ["a"] }, {})).isError, true, "strings in an array of numbers are refused after the rebuild");
   assert.equal((await list.handler({ ids: [1] }, {})).isError, undefined);
   assert.equal((await registered[1].handler({ home: { city: "B", zip: "1" } }, {})).isError, true, "exact validation after the worker rebuild");
 });
@@ -421,4 +420,230 @@ test("R18 project bridge: same cases through project-mcp.js", async function () 
   var closed = await forwarded("closed", { a: "y", extra: 1 });
   assert.equal(closed.result.isError, true);
   assert.equal(closed.arguments, undefined, "a rejected call never reaches the extension");
+});
+
+// The model is told the tool's own schema; ajv alone decides, under its limit.
+
+var OWN = {
+  type: "object",
+  $defs: { Tag: { type: "string", pattern: "^#" } },
+  properties: {
+    code: { type: "string", pattern: "^[a-z]+$" },
+    tag: { $ref: "#/$defs/Tag" },
+    map: { type: "object", patternProperties: { "^x-": { type: "number" } }, additionalProperties: false },
+    pick: { oneOf: [{ type: "string", pattern: "^a" }, { type: "string", pattern: "b$" }] },
+    never: { not: { type: "string", pattern: "^x" } },
+    pattern: { type: "string" },
+  },
+  required: ["code"],
+};
+
+test("the listing is the schema's own, and only the handler refuses", async function () {
+  var seen = [];
+  var handler = function (args) { seen.push(args); return { content: [] }; };
+  var prepared = prepareTool(z, OWN, handler);
+  var listed = mcpToolSchema.convertToolInputSchema(z.toJSONSchema, { inputSchema: prepared.inputSchema }).schema;
+  [["type", "object"], ["properties", OWN.properties], ["required", OWN.required], ["$defs", OWN.$defs]].forEach(function (row) {
+    assert.deepEqual(listed[row[0]], row[1], row[0]);
+  });
+  var fits = { code: "abc", tag: "#t", map: { "x-a": 1 }, pick: "ac", never: "y", pattern: "p" };
+  assert.equal(prepared.inputSchema.safeParse(fits).success, true);
+  assert.equal((await prepared.handler(prepared.inputSchema.safeParse(fits).data, {})).isError, undefined);
+  assert.deepEqual(seen, [fits], "reaches the tool unchanged");
+  var bad = prepared.inputSchema.safeParse({ code: "ABC", never: "xx" });
+  assert.equal(bad.success, true, "not checked before the handler");
+  assert.equal((await prepared.handler(bad.data, {})).isError, true);
+  assert.equal(seen.length, 1);
+  // The same schema object prepared a second time lists the same.
+  var again = prepareTool(z, OWN, handler).inputSchema;
+  assert.deepEqual(z.toJSONSchema(again), z.toJSONSchema(prepared.inputSchema));
+});
+
+test("a worker is handed the same listing, and its rebuilt tool lists it again", function () {
+  var sdk = require("@anthropic-ai/claude-agent-sdk");
+  var prepared = prepareTool(z, OWN, function () {});
+  var server = sdk.createSdkMcpServer({ name: "s", tools: [sdk.tool("t", "d", prepared.inputSchema, prepared.handler)] });
+  var descriptors = require("../lib/sdk-bridge").extractMcpDescriptors({ s: server });
+  var rebuilt = workerMcp.buildMcpServersFromDescriptors(descriptors, sdk, { loadZod: function () { return z; }, createHandler: function () { return function () {}; } });
+  var relisted = mcpToolSchema.listServerTools("s", rebuilt.s, z.toJSONSchema);
+  [descriptors[0].tools[0], relisted[0]].forEach(function (tool) {
+    assert.deepEqual([tool.inputSchema.properties, tool.inputSchema.required, tool.inputSchema.$defs], [OWN.properties, OWN.required, OWN.$defs]);
+  });
+});
+
+test("a schema a client would refuse a whole list over is listed in a form it takes", function () {
+  var listTools = require("@modelcontextprotocol/sdk/types.js").ListToolsResultSchema;
+  [
+    { type: "string" },
+    { type: ["object", "null"], properties: { a: { type: "string" } } },
+    { type: "object", properties: { a: true, b: false } },
+  ].forEach(function (schema) {
+    var listed = z.toJSONSchema(prepareTool(z, schema, function () {}).inputSchema);
+    assert.equal(listTools.safeParse({ tools: [{ name: "t", inputSchema: listed }] }).success, true, JSON.stringify(schema));
+  });
+});
+
+test("a pattern that backtracks without end is cut off, and refused at once after", function () {
+  var run = require("node:child_process").spawnSync(process.execPath,
+    [require("path").join(__dirname, "helpers", "mcp-slow-pattern.js")], { encoding: "utf8", timeout: 30000 });
+  var out = /RESULT:(.*)/.exec(run.stdout || "");
+  assert.ok(out, "the call was not answered: " + (run.signal || run.stderr));
+  var rows = JSON.parse(out[1]);
+  assert.deepEqual(rows.map(function (r) { return r.path; }), ["claude", "codex", "worker"]);
+  rows.forEach(function (r) {
+    assert.match(r.first, /could not be checked in time/, r.path);
+    assert.match(r.second, /could not be checked in time/, r.path);
+    assert.ok(r.firstMs < 2000, r.path + " answered after " + r.firstMs);
+    assert.ok(r.secondMs < 150, r.path + " refused after " + r.secondMs);
+    assert.equal(r.timerFired, true, r.path);
+    assert.equal(r.toolCalls, 0, r.path);
+  });
+});
+
+// What the model sends wrong is answered, by ajv for a tool recreated from a
+// schema and by the tool's own zod schema for one of the console's.
+
+async function askServer(server, args) {
+  var out = [];
+  var transport = { start: async function () {}, close: async function () {}, send: async function (m) { out.push(m); } };
+  await server.instance.connect(transport);
+  async function ask(id, method, params) {
+    transport.onmessage({ jsonrpc: "2.0", id: id, method: method, params: params });
+    for (var i = 0; i < 400 && !out.some(function (m) { return m.id === id; }); i++) await new Promise(function (r) { setTimeout(r, 5); });
+    return out.find(function (m) { return m.id === id; });
+  }
+  await ask(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "c", version: "1" } });
+  return (await ask(2, "tools/call", { name: "t", arguments: args })).result;
+}
+
+test("a missing field or a wrong kind is answered with an error the model can read", async function () {
+  var sdk = require("@anthropic-ai/claude-agent-sdk");
+  var schema = objectSchema({ n: { type: "integer" } }, ["n"]);
+  var tool = { name: "t", description: "d", inputSchema: schema };
+  var sent = 0;
+  var mcp = attachMcp({
+    send: function () {},
+    sendTo: function () { sent++; },
+    slug: "p",
+    browser: { forSession: function () { return { ws: {}, servers: { browser: { name: "browser", enabled: true, tools: [tool] } } }; } },
+    getEnabledMcpServers: function () { return ["browser", "host"]; },
+    setEnabledMcpServers: function () {},
+    localMcp: {
+      isReady: function () { return true; },
+      getConfiguredNames: function () { return ["host"]; },
+      getAvailableServers: function () { return [{ name: "host", ready: true, running: true, tools: [tool] }]; },
+      callTool: function () { sent++; return Promise.resolve({ content: [] }); },
+    },
+  });
+  var zod = require("zod");
+  var rows = {
+    "a browser's server": function () { return mcp.getMcpServers({}).browser; },
+    "a host's server": function () { return mcp.getMcpServers({}).host; },
+    "the console's own": function () {
+      return sdk.createSdkMcpServer({ name: "own", tools: [sdk.tool("t", "d", { n: zod.number() }, async function () { sent++; return { content: [] }; })] });
+    },
+    "the console's own, in a worker": function () {
+      var own = sdk.createSdkMcpServer({ name: "own", tools: [sdk.tool("t", "d", { n: zod.number() }, async function () {})] });
+      var handed = require("../lib/sdk-bridge").extractMcpDescriptors({ own: own });
+      return workerMcp.buildMcpServersFromDescriptors(handed, sdk,
+        { loadZod: function () { return z; }, createHandler: function () { return function () { sent++; return { content: [] }; }; } }).own;
+    },
+  };
+  for (var name of Object.keys(rows)) {
+    for (var args of [{}, { n: "three" }]) {
+      var result = await askServer(rows[name](), args);
+      assert.equal(result.isError, true, name);
+      assert.match(result.content[0].text, /Invalid arguments|validation/i, name);
+    }
+  }
+  assert.equal(sent, 0, "no tool was called");
+});
+
+// What a model was told for this schema before zod stopped checking it, as
+// recorded then. zod had added bounds to every integer and "additionalProperties"
+// to every nested object, which the tool never declared.
+test("the listing is the earlier one without what zod added to it", function () {
+  var schema = objectSchema({
+    filter: {
+      type: "object",
+      properties: { name: { type: "string", minLength: 1 }, mode: { type: "string", enum: ["a", "b"] }, count: { type: "integer" } },
+      required: ["name"],
+    },
+    code: { type: "string", pattern: "^[a-z]+$" },
+  }, ["filter"]);
+  var earlier = {
+    filter: {
+      type: "object",
+      properties: { name: { type: "string", minLength: 1 }, mode: { type: "string", enum: ["a", "b"] },
+        count: { type: "integer", minimum: Number.MIN_SAFE_INTEGER, maximum: Number.MAX_SAFE_INTEGER } },
+      required: ["name"],
+      additionalProperties: {},
+    },
+    code: { type: "string", pattern: "^[a-z]+$" },
+  };
+  delete earlier.filter.additionalProperties;
+  delete earlier.filter.properties.count.minimum;
+  delete earlier.filter.properties.count.maximum;
+  var listed = z.toJSONSchema(prepareTool(z, schema, function () {}).inputSchema);
+  assert.deepEqual([listed.properties, listed.required], [earlier, ["filter"]]);
+});
+
+test("worker rebuild: a server is kept by any name", function () {
+  var sdk = require("@anthropic-ai/claude-agent-sdk");
+  var servers = workerMcp.buildMcpServersFromDescriptors(["__proto__", "constructor", "plain"].map(function (name) {
+    return { serverName: name, tools: [{ name: "t", inputSchema: objectSchema({}) }] };
+  }), sdk, { loadZod: function () { return z; }, createHandler: function () { return function () {}; } });
+  assert.equal(Object.getPrototypeOf(servers), null);
+  assert.deepEqual(Object.keys(servers), ["__proto__", "constructor", "plain"]);
+});
+
+// $async makes ajv answer with a promise. A schema that has it is checked like
+// any other, or the tool is left out.
+test("a schema marked $async refuses a wrong kind, or the tool is left out", async function () {
+  var kind = { type: "object", properties: { n: { type: "integer" } }, required: ["n"] };
+  var async = { $async: true, type: "integer" };
+  var rows = {
+    "at the root": Object.assign({ $async: true }, kind),
+    "in a definition": objectSchema({ n: { $ref: "#/$defs/N" } }, ["n"]),
+    "inline": objectSchema({ n: async }, ["n"]),
+  };
+  rows["in a definition"].$defs = { N: async };
+  var sdk = { tool: function (name, description, inputSchema, handler) { return handler; }, createSdkMcpServer: function (def) { return def; } };
+  var wrong = [];
+  var originalError = console.error;
+  console.error = function () {};
+  try {
+    for (var where of Object.keys(rows)) {
+      var ran = 0;
+      var run = function () { ran++; return { content: [] }; };
+      var ways = {
+        "in the console": function () { return prepareTool(z, rows[where], run).handler; },
+        "in a worker": function () {
+          var built = workerMcp.buildMcpServersFromDescriptors([{ serverName: "s", tools: [{ name: "t", inputSchema: rows[where] }] }], sdk,
+            { loadZod: function () { return z; }, createHandler: function () { return run; } });
+          return built && built.s.tools[0];
+        },
+      };
+      for (var way of Object.keys(ways)) {
+        var handler = null;
+        try { handler = ways[way](); } catch (e) { continue; } // left out
+        if (!handler) continue;
+        var result = await handler({ n: "no number" }, {});
+        if (!result.isError || ran !== 0) wrong.push(where + ", " + way);
+        ran = 0;
+      }
+    }
+  } finally {
+    console.error = originalError;
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test("a large sound schema is offered: the limit is for checking, not for compiling", function () {
+  var properties = {};
+  for (var i = 0; i < 200; i++) {
+    properties["f" + i] = { type: "object", required: ["a"], properties: { a: { type: "string", pattern: "^[a-z]+$" },
+      b: { anyOf: [{ type: "integer", minimum: 1 }, { type: "null" }] }, c: { type: "array", items: { type: "string", enum: ["x", "y"] } } } };
+  }
+  assert.doesNotThrow(function () { prepareTool(z, objectSchema(properties), function () {}); });
 });

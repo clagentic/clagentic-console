@@ -118,3 +118,39 @@ test("browser setup steps: the command shown is the command copied", async funct
     assert.equal(copied[copied.length - 1], row.shown, row.name);
   }
 });
+
+// The MCP Servers panel: a host server's row says which server each agent gets.
+test("MCP servers panel: a row says which server each agent gets", async function () {
+  var mcp = await load("mcp-ui.js");
+  if (!doc.getElementById("mcp-btn")) {
+    var button = doc.body.appendChild(doc.createElement("button"));
+    button.id = "mcp-btn";
+    mcp.initMcp();
+  }
+  var host = function (name, over) {
+    return Object.assign({ name: name, source: "local", toolCount: 1, extensionEnabled: true, projectEnabled: true }, over || {});
+  };
+  var rows = [
+    { name: "both servers, the host's runs", server: host("s", { browserServerLeftOut: true }),
+      text: /console host's server serves Claude and Codex.*browser's server.*not used/ },
+    { name: "both, the host's not started", server: host("s", { browserServerLeftOut: true, hostDown: "not started" }),
+      text: /Claude uses your browser's server.*not started.*Codex uses the console host's server/ },
+    { name: "no browser server, the host's not started", server: host("s", { hostDown: "not started" }),
+      text: /console host's server is not started, so Claude does not get it/ },
+    { name: "both, switched off", server: host("s", { browserServerLeftOut: true, projectEnabled: false }), text: /off for both/ },
+  ];
+  mcp.handleMcpServersState({ servers: [rows[0].server], hostConnected: false });
+  doc.getElementById("mcp-btn").click();
+  for (var row of rows) {
+    for (var on of [true, false]) {
+      var server = Object.assign({}, row.server, row.name === "both, switched off" ? {} : { projectEnabled: on });
+      // With no server switched on the console's note names it, as for a
+      // project that has used Codex.
+      mcp.handleMcpServersState({ servers: [server], hostConnected: false, codexUnswitched: on ? [] : ["s"] });
+      var content = doc.getElementById("mcp-content");
+      assert.equal(content.querySelectorAll(".mcp-server-row input").length, 1, row.name + ": the switch");
+      assert.ok(content.querySelectorAll(".mcp-step").length > 0, row.name + ": the steps below");
+      if (on) assert.match(content.querySelector(".mcp-server-meta").textContent, row.text, row.name);
+    }
+  }
+});
