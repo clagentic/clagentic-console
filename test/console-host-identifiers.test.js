@@ -126,28 +126,43 @@ function loadSw(cacheNames) {
         put: function (request, response) { kept.set(request.url, response); },
       });
     },
-    match: function (request) { return Promise.resolve(kept.get(request.url)); },
+    match: function (request) {
+      return Promise.resolve(kept.get(typeof request === "string" ? self.location.origin + request : request.url));
+    },
   };
   function fetch() {
     if (!net.up) return Promise.reject(new TypeError("no network"));
+    if (net.status) return Promise.resolve(new Response("restarting", { status: net.status }));
     return Promise.resolve({ ok: true, clone: function () { return "the kept copy"; } });
   }
-  var ctx = vm.createContext({ self: self, importScripts: function () {}, caches: caches, fetch: fetch, URL: URL, Promise: Promise, console: console });
+  var ctx = vm.createContext({ self: self, importScripts: function () {}, caches: caches, fetch: fetch, Response: Response, URL: URL, Promise: Promise, console: console });
   vm.runInContext(src, ctx);
   // What the worker answers a GET with, or undefined when it leaves the request alone.
   function get(address) {
     var answer;
     listeners.fetch({
-      request: { method: "GET", url: self.location.origin + address },
+      request: { method: "GET", url: self.location.origin + address, mode: "navigate" },
       respondWith: function (p) { answer = p; },
     });
     return answer;
   }
-  return { ctx: ctx, listeners: listeners, deleted: deleted, get: get, net: net };
+  return { ctx: ctx, listeners: listeners, deleted: deleted, get: get, net: net, kept: kept };
 }
 
 var PUBLIC = path.join(REPO, "lib", "public");
 var BASES = ["", "/p/project"];
+
+// status null: the console is not reachable at all. copies maps an address to
+// the body of its kept copy.
+function whileAway(address, status, copies, body) {
+  return async function (sw) {
+    sw.net.status = status;
+    sw.net.up = status !== null;
+    Object.keys(copies).forEach(function (k) { sw.kept.set("http://localhost" + k, new Response(copies[k])); });
+    assert.match(await (await sw.get(address)).text(), body);
+    assert.strictEqual(sw.kept.size, Object.keys(copies).length, "nothing of it is kept");
+  };
+}
 
 var FETCHES = [
   {
@@ -185,6 +200,11 @@ var FETCHES = [
       assert.strictEqual(await sw.get("/modules/ws-ref.js"), "the kept copy");
     },
   },
+  { name: "a 503 for a page gives its kept copy", run: whileAway("/p/x/", 503, { "/p/x/": "kept page" }, /^kept page$/) },
+  { name: "a 503 for a page without a copy gives the kept start page", run: whileAway("/p/y/", 503, { "/index.html": "start page" }, /^start page$/) },
+  { name: "a 503 with nothing kept says that it waits for the server", run: whileAway("/p/y/", 503, {}, /Waiting for server/) },
+  { name: "the root is never answered from its own copy", run: whileAway("/", null, { "/": "no projects", "/index.html": "start page" }, /^start page$/) },
+  { name: "the root with only its own copy waits for the server", run: whileAway("/", null, { "/": "no projects" }, /Waiting for server/) },
 ];
 
 FETCHES.forEach(function (row) {
