@@ -2512,7 +2512,8 @@ LOOP_PERSON_ROWS.push({ id: "without os-users mode nothing is asked and nothing 
   assert.equal(h.started[0].text, "changed on disk");
   h.engine.loopRegistry.getAll().forEach(function (r) { assert.ok(!("textPrint" in r)); });
   var saved = await savedWhen(h.repo, function (s) { return s.active === true; });
-  ["promptText", "judgeText", "approveTools"].forEach(function (k) { assert.ok(!(k in saved), k); });
+  ["promptText", "judgeText"].forEach(function (k) { assert.ok(!(k in saved), k); });
+  assert.equal(saved.approveTools, true, "the answer to approving tools is kept in every mode");
   assert.deepEqual(filesCalls(), [], "no process handles the files");
   put("PROMPT.md", "changed again")(path.dirname(loopPath(h, "x")));
   var next = loopHarness(h.repo, false, true);
