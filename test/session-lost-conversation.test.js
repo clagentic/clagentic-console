@@ -15,6 +15,7 @@ var missingConversation = require("../lib/yoke/adapters/claude-missing-conversat
 var OLD_ID = "old-conversation";
 var PLAIN = /Clagentic: Console cannot continue this session, because the agent no longer has its conversation/;
 var PASTE = "a pasted block";
+var ID_W = "66666666-6666-4666-8666-666666666666";
 var ID_S = "77777777-7777-4777-8777-777777777777";
 
 function missingText(id) { return "No conversation found with session ID: " + id; }
@@ -51,10 +52,12 @@ function standIn(row, out) {
         row.second(start.newId, { deliver: deliver, failed: failed });
       } else {
         send({ type: "system", subtype: "init", session_id: start.newId });
-        start.pushed.forEach(function () { send({ type: "result", subtype: "success", session_id: start.newId, total_cost_usd: 1 }); });
+        // As Claude does, each frame names the message it has taken.
+        start.pushed.forEach(function (p) { send({ type: "result", subtype: "success", session_id: start.newId, total_cost_usd: 1, user_message_uuid: p.messageId }); });
       }
       deliver({ done: true });
     }
+    if (row.onCreate && !start.resume) row.onCreate(out);
     return Promise.resolve({
       [Symbol.asyncIterator]: function () {
         return {
@@ -71,8 +74,10 @@ function standIn(row, out) {
       },
       pushMessage: function (text, images, initiator, messageId) {
         start.pushed.push({ text: text, images: (images || []).map(function (i) { return i.data; }), initiator: initiator, messageId: messageId });
+        if (row.onPush && start.resume && start.pushed.length === 1) row.onPush(out);
         setImmediate(answer);
       },
+      cancelQueuedMessage: function () { return Promise.resolve(true); },
       endInput: function () {},
       close: function () { if (start.resume && row.onClose) row.onClose(out); deliver({ done: true }); },
       rewindFiles: function () { return new Promise(function (resolve, reject) { setImmediate(answer); setTimeout(function () { reject(new Error("Claude Code process exited with code 1")); }, 20); }); },
@@ -146,7 +151,7 @@ async function harness(row) {
   var saved = 0;
   var handler = require("../lib/project-user-message").attachUserMessage({
     cwd: tmpHome, slug: "p", osUsers: false, sm: sm, sdk: bridge, nm: {}, tm: {},
-    send: noop, sendTo: noop,
+    send: noop, sendTo: function (to, obj) { out.replies.push(obj); },
     sendToSession: function (id, obj) { out.toSession.push(obj); },
     sendToSessionOthers: noop, clients: new Set(), opts: {}, usersModule: {},
     getSessionForWs: function () { return session; },
@@ -174,6 +179,7 @@ async function harness(row) {
         return { id: s.cliSessionId, messages: s.history.filter(function (h) { return h.type === "user_message"; }).length };
       });
     },
+    cancel: function (id) { handler.handleUserMessage(people[0] || {}, { type: "cancel_queued_message", messageId: id }); },
     send: function (msg) { handler.handleUserMessage(people[0] || {}, Object.assign({ type: "message" }, msg)); },
     entries: function (type) { return session.history.filter(function (h) { return h.type === type; }); },
     returned: function () { return out.toSession.filter(function (m) { return m.type === "queued_message_cancelled"; }); },
@@ -370,7 +376,7 @@ test("a message that waited for the start goes along, after the one that started
   var h = await harness({ history: stopped() });
   try {
     h.send({ text: "corrected message" });
-    h.send({ text: "waiting message" });
+    h.send({ text: "waiting message", messageId: ID_W });
     await settle();
     assert.deepEqual(h.out.starts[1].pushed.map(function (p) { return p.text; }), [together("corrected message"), "waiting message"]);
   } finally { h.done(); }
@@ -481,13 +487,80 @@ test("both query handles name the missing conversation on a thrown error", async
 });
 
 // Every message of a session that is started anew ends exactly one way.
+function pushedTexts(h) { return h.out.starts[h.out.starts.length - 1].pushed.map(function (p) { return p.text; }); }
+function recorded(h, id) { return h.entries("user_message").filter(function (e) { return e.messageId === id; }).length; }
+function delivered(h, id) { return h.out.toSession.filter(function (m) { return m.type === "message_delivered" && m.messageId === id; }).length; }
+function back(h) { return h.returned().filter(function (m) { return m.result === "dropped"; }).map(function (m) { return m.text; }).sort(); }
+function queuedNow(h) { return require("../lib/queued-chat").pending(h.session); }
+function lines(h, pattern) { return h.entries("info").filter(function (e) { return pattern.test(e.text); }); }
+
+function takenOnce(h, id, text) {
+  assert.equal(pushedTexts(h).filter(function (t) { return t.indexOf(text) !== -1; }).length, 1, "given once");
+  assert.deepEqual(back(h), [], "not told that it was not sent");
+  assert.equal(recorded(h, id), 1, "written once");
+  assert.equal(delivered(h, id), 1, "drawn as delivered");
+}
+
+function corrected(h) { h.send({ text: "corrected message" }); h.send({ text: "waiting message", messageId: ID_W }); }
+
+function bothBack(h) {
+  assert.deepEqual(back(h), ["corrected message", "waiting message"], "each once");
+  assert.deepEqual(queuedNow(h), [], "none drawn as queued");
+}
+
 [
+  { name: "a message sent while the first start is under way", run: corrected,
+    check: function (h) { takenOnce(h, ID_W, "waiting message"); } },
+  { name: "a message the first agent process was handed before it answered", run: function (h) { h.send({ text: "corrected message" }); },
+    onPush: function (h) { h.send({ text: "waiting message", messageId: ID_W }); },
+    check: function (h) { takenOnce(h, ID_W, "waiting message"); } },
+  { name: "the turn's own message had waited for a stopped start", run: function (h) {
+      h.send({ text: "stopped before the agent" });
+      h.bridge.stopTurn(h.session, true);
+      h.send({ text: "waiting message", messageId: ID_W });
+    },
+    check: function (h) { takenOnce(h, ID_W, "waiting message"); } },
+  { name: "the second start fails", run: corrected, second: function (id, q) { q.failed(id); }, check: bothBack },
+  { name: "the second start is refused before an agent is asked", run: corrected,
+    onClose: function (out) { out.session.settingsFile = "/nonexistent/settings.json"; }, check: bothBack },
+  { name: "the second start is stopped while it is made", run: corrected,
+    onCreate: function (h) { h.bridge.stopTurn(h.session, true); },
+    check: function (h) { assert.deepEqual(back(h), ["waiting message"]); assert.deepEqual(queuedNow(h), []); } },
+  { name: "the session is ended while the second start is made", run: corrected,
+    onCreate: function (h) { require("../lib/session-end").endLiveSession({ session: h.session, sm: h.sm, slug: "p", source: "user" }); },
+    check: function (h) { assert.deepEqual(back(h), ["waiting message"]); assert.deepEqual(queuedNow(h), []); } },
+  { name: "the session is deleted while the second start is made", run: corrected,
+    onCreate: function (h) { h.sm.deleteSession(h.session.localId); },
+    check: function (h) { assert.deepEqual(pushedTexts(h), []); assert.equal(fs.existsSync(h.sessionFile), false); } },
+  { name: "the waiting message is withdrawn while the second start is made", run: corrected,
+    onCreate: function (h) { h.cancel(ID_W); },
+    check: function (h) {
+      assert.deepEqual(pushedTexts(h), [together("corrected message")]);
+      assert.deepEqual(h.out.replies.map(function (m) { return m.result; }).filter(Boolean), ["cancelled"]);
+      assert.equal(recorded(h, ID_W), 0);
+    } },
   { name: "a shared session that cannot go on gives the text back to its author alone", people: ["a", "b"], history: answeredBy({ type: "delta", text: "hello" }),
     run: function (h) { h.send({ text: "mine", pastes: [PASTE], images: [{ mediaType: "image/png", data: "aGk=" }], messageId: ID_S }); },
     check: function (h) {
       function returnedTo(page) { return page.got.filter(function (m) { return m.type === "queued_message_cancelled"; }); }
       assert.deepEqual(returnedTo(h.people[0]).map(function (m) { return [m.result, m.text, m.images.length, m.author]; }), [["dropped", "mine", 1, undefined]]);
       assert.deepEqual(returnedTo(h.people[1]), [{ type: "queued_message_cancelled", messageId: ID_S, result: "cancelled" }]);
+    } },
+  { name: "the turn's own message is taken back and nothing else waits: the turn ends and nothing is started", run: function (h) {
+      h.send({ text: "stopped before the agent" });
+      h.bridge.stopTurn(h.session, true);
+      h.send({ text: "waiting message", messageId: ID_W });
+    },
+    onPush: function (h) {
+      h.session.onQueryComplete = function () { h.out.completed++; };
+      h.cancel(ID_W);
+    },
+    check: function (h) {
+      assert.equal(h.out.starts.filter(function (s) { return s.newId; }).length, 0);
+      assert.equal(h.session.isProcessing, false);
+      assert.equal(h.entries("done").slice(-1)[0].code, 0);
+      assert.equal(h.out.completed, 1, "what waits for the turn goes on");
+      assert.deepEqual(h.entries("error"), []);
     } },
 ].forEach(function (row) {
   test("each message ends one way: " + row.name, async function () {
