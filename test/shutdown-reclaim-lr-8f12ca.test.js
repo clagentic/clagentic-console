@@ -313,3 +313,17 @@ test("a session marked resumable at shutdown is resumed by injected input with i
   assert.equal(reloaded.pendingAutoResumeReason, "daemon_restart");
   assert.deepEqual(reloaded.pendingAutoResumeAgents, ["Review the diff"]);
 });
+
+// The project list is empty from the start of a shutdown, so none of these may
+// be answered from it: a redirect or the "no projects" page sends an open page away.
+test("from the start of a shutdown, page and project questions answer that the console is stopping or restarting", async function () {
+  startFeedAgain();
+  freshProject("p-away");
+  var down = H.relay.destroyAll();
+  for (var ask of ["/", "/p/p-away/", "/p/p-away/app.js", "/info"]) {
+    var answer = await H.request("GET", ask);
+    assert.equal(answer.status, 503, ask);
+    assert.equal(answer.body, "Clagentic: Console is stopping or restarting. Reload this page in a moment.", ask);
+  }
+  await down;
+});
