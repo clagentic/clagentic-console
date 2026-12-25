@@ -1,0 +1,113 @@
+"use strict";
+// The wait through the page as it boots: app.js's module graph over the browser
+// stand-in, so that a press goes through the socket's wrapped send, a new
+// connection through connect() and the server's word through the handler of
+// session_switched. It has a file of its own because the whole page needs other
+// globals than the module tests beside it.
+
+var test = require("node:test");
+var assert = require("node:assert/strict");
+var path = require("path");
+var { pathToFileURL } = require("url");
+var { installBrowserGlobals } = require("./browser-stub");
+
+var PUBLIC = path.join(__dirname, "..", "lib", "public");
+function load(file) { return import(pathToFileURL(path.join(PUBLIC, file)).href); }
+function pause() { return new Promise(function (resolve) { setTimeout(resolve, 20); }); }
+
+var page = null;
+async function boot() {
+  if (page) return page;
+  var els = {}, sockets = [], backing = {};
+  installBrowserGlobals({ label: "page-waits-probe", els: els });
+  global.sessionStorage = {
+    getItem: function (k) { return Object.prototype.hasOwnProperty.call(backing, k) ? backing[k] : null; },
+    setItem: function (k, v) { backing[k] = String(v); },
+    removeItem: function (k) { delete backing[k]; },
+  };
+  global.WebSocket = function () {
+    var sock = { readyState: 0, sent: [], onopen: null, onclose: null, onmessage: null,
+      send: function (data) { sock.sent.push(JSON.parse(data)); }, close: function () { sock.readyState = 3; } };
+    sockets.push(sock);
+    return sock;
+  };
+  await load("app.js");
+  var store = (await load("modules/store.js")).store;
+  var input = await load("modules/input.js");
+  var projects = await load("modules/app-projects.js");
+  var p = { store: store, els: els, projects: projects };
+  p.socket = function () { return sockets[sockets.length - 1]; };
+  // The handshake of the socket connect() made last.
+  p.open = async function () {
+    await pause();
+    p.socket().readyState = 1;
+    p.socket().onopen();
+  };
+  p.hears = function (msg) { p.socket().onmessage({ data: JSON.stringify(msg) }); };
+  p.named = function (id, more) {
+    p.hears(Object.assign({ type: "session_switched", id: id, cliSessionId: "cli-" + id, capabilities: {} }, more));
+    p.hears({ type: "history_done" });
+  };
+  p.press = function (frame) { p.socket().send(JSON.stringify(frame)); };
+  p.field = els.input || global.document.getElementById("input");
+  p.write = function (text) { p.field.value = text; input.sendMessage(); };
+  p.texts = function () { return p.socket().sent.filter(function (f) { return /^(message|shell)$/.test(f.type); }).map(function (f) { return f.text || f.command; }); };
+  // A page on session 1, free.
+  p.onOne = async function () {
+    p.named(1);
+    p.field.value = "";
+    p.socket().sent.length = 0;
+  };
+  await p.open();
+  page = p;
+  return p;
+}
+
+var PRESSES = [
+  { name: "a switch", frame: { type: "switch_session", id: 2 }, answer: 2 },
+  { name: "a new session", frame: { type: "new_session" }, answer: 3 },
+  { name: "a resume", frame: { type: "resume_session", cliSessionId: "c" }, answer: 4 },
+  { name: "a fork", frame: { type: "fork_session", uuid: "u" }, answer: 5 },
+  { name: "a delete of the session on screen", frame: { type: "delete_session", id: 1 }, answer: 2 },
+  { name: "a new connection", run: async function (p) { p.socket().readyState = 3; p.socket().onclose({}); await new Promise(function (r) { setTimeout(r, 200); }); await p.open(); }, answer: 1 },
+  { name: "a change of project, before its socket is there", run: async function (p) { p.projects.switchProject("other-" + Date.now()); }, after: function (p) { return p.open(); }, answer: 1 },
+];
+
+PRESSES.forEach(function (row) {
+  test("through the real page, " + row.name + " holds what is written until the session is named", async function () {
+    var p = await boot();
+    await p.onOne();
+    if (row.frame) p.press(row.frame);
+    else await row.run(p);
+    var before = p.texts().length;
+    p.write("held");
+    assert.equal(p.texts().length, before, "nothing left the page");
+    assert.equal(p.field.value, "held");
+    if (row.after) await row.after(p);
+    p.named(row.answer);
+    p.write("free");
+    assert.deepEqual(p.texts().slice(-1), ["free"]);
+  });
+});
+
+// The queue of the page goes by the conversation the server names.
+var RESTARTS = [
+  { name: "another conversation has the number", id: 11, cli: "other", sent: [] },
+  { name: "the same conversation has it", id: 12, cli: "cli-12", sent: ["queued"] },
+];
+
+RESTARTS.forEach(function (row) {
+  test("through the real page, after a new connection where " + row.name, async function () {
+    var p = await boot();
+    await p.onOne();
+    p.named(row.id, { isProcessing: true });
+    p.write("!queued");
+    assert.deepEqual(p.texts(), []);
+    p.socket().readyState = 3;
+    p.socket().onclose({});
+    await new Promise(function (r) { setTimeout(r, 200); });
+    await p.open();
+    p.named(row.id, { cliSessionId: row.cli });
+    assert.deepEqual(p.texts(), row.sent);
+  });
+});

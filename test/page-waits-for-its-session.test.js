@@ -159,3 +159,18 @@ test("every kind a page can send is in exactly one of the three lists", function
   assert.deepEqual(named.filter(function (type, i) { return named.indexOf(type) !== i; }), [], "in two lists");
   assert.deepEqual(named.filter(function (type) { return sent.indexOf(type) === -1; }), [], "unknown to the schema");
 });
+
+var ANSWERS = [
+  { name: "a refused press before an answered one does not keep the page waiting", run: function (p) { p.press(NEW); p.press(TO_2); p.named(2); }, waiting: false },
+  { name: "one answer does not count for two presses of the same session", run: function (p) { p.press({ type: "switch_session", id: 5 }); p.press({ type: "switch_session", id: 6 }); p.press({ type: "switch_session", id: 5 }); p.named(5); }, waiting: true },
+];
+
+ANSWERS.forEach(function (row) {
+  test(row.name, async function (t) {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    var p = await page();
+    row.run(p);
+    assert.equal(p.wsRef.isWaiting(), row.waiting);
+    p.wsRef.waitForConnection();
+  });
+});

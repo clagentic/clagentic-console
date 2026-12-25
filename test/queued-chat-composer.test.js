@@ -1097,3 +1097,77 @@ test("cancelling a queued message is not held while waiting", async function () 
   assert.equal(frames(env, "cancel_queued_message").length, 1);
   named(env, env.sid);
 });
+
+// A queued entry is sent only into the conversation it was typed for. A restart
+// can give the session on screen's number to another conversation.
+var reloads = 0;
+async function queuedFor(id) {
+  var env = await setup(CAN_CANCEL);
+  env.store.set({ cliSessionId: id, processing: true });
+  els.messages._children = [];
+  type(env, "!queued");
+  type(env, "chat behind it");
+  env.sent.length = 0;
+  return env;
+}
+// The session is shown again with the history rebuilt, and the turn is over.
+function shownAgain(env, us, cliSessionId) {
+  els.messages._children = [];
+  env.store.set({ cliSessionId: cliSessionId });
+  us.handleSessionShown(new FakeElement("textarea"));
+  us.handleHistoryReplayed();
+  env.store.set({ processing: false });
+}
+function newSocket(env) { env.ctx.ws = { readyState: 1, send: function (b) { env.sent.push(JSON.parse(b)); } }; }
+function shells(env) { return frames(env, "shell").map(function (f) { return f.command; }); }
+
+var QUEUE_ROWS = [
+  { name: "the same number, another conversation", made: "one", arrange: newSocket, shown: "two", sent: [] },
+  { name: "the same conversation on a new connection", made: "one", arrange: newSocket, shown: "one", sent: ["queued"] },
+  { name: "another conversation id on the same connection, as after a rewind of a thread", made: "one", shown: "rewound", sent: [] },
+  { name: "typed before the session had an id, which it then gets on the same connection", made: null, shown: "one", sent: ["queued"] },
+  { name: "typed before the session had an id, then a new connection", made: null, arrange: newSocket, shown: null, sent: [] },
+  { name: "typed before the session had an id, then a new connection that names one", made: null, arrange: newSocket, shown: "one", sent: [] },
+];
+
+QUEUE_ROWS.forEach(function (row) {
+  test("a queued ! entry: " + row.name, async function () {
+    var env = await queuedFor(row.made);
+    if (row.arrange) row.arrange(env);
+    shownAgain(env, env.us, row.shown);
+    assert.deepEqual(shells(env), row.sent);
+    assert.deepEqual(chat(env), [], "nothing behind it goes first");
+    if (row.sent.length) return;
+    assert.deepEqual(queuedTexts(), ["!queued", "chat behind it"], "held and shown");
+    queuedEls().forEach(function (el) { assert.ok(btn(el, "shell-queued-edit") && btn(el, "shell-queued-cancel"), "Edit and Cancel"); });
+    btn(queuedEls()[1], "shell-queued-edit").click();
+    assert.equal(env.ctx.inputEl.value, "chat behind it");
+    btn(queuedEls()[0], "shell-queued-cancel").click();
+    assert.deepEqual(queuedTexts(), []);
+  });
+});
+
+var RELOAD_ROWS = [
+  { name: "another conversation under the number", made: "one", shown: "two", sent: [] },
+  { name: "the same conversation", made: "one", shown: "one", sent: ["queued"] },
+  { name: "typed before the session had an id", made: null, shown: null, sent: [] },
+  { name: "stored without the field", made: "one", strip: true, shown: "one", sent: [] },
+];
+
+RELOAD_ROWS.forEach(function (row) {
+  test("a reload keeps what a queued ! entry was typed for: " + row.name, async function () {
+    var env = await queuedFor(row.made);
+    var saved = global.window.sessionStorage;
+    if (row.strip) {
+      var key = "clagentic-console-shell-queue";
+      saved.setItem(key, saved.getItem(key).replace(/,"cli":"one"/g, ""));
+    }
+    newSocket(env);
+    var fresh = await import(dom.moduleUrl("user-shell.js") + "?lasting=" + (++reloads));
+    var sent = [];
+    fresh.registerSocketProbe(function () { return env.ctx.ws; });
+    fresh.registerChatSender(function (entry) { sent.push(entry.command || entry.text); return true; });
+    shownAgain(env, fresh, row.shown);
+    assert.deepEqual(sent.slice(0, 1), row.sent);
+  });
+});
