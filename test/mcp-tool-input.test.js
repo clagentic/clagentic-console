@@ -422,3 +422,45 @@ test("R18 project bridge: same cases through project-mcp.js", async function () 
   assert.equal(closed.result.isError, true);
   assert.equal(closed.arguments, undefined, "a rejected call never reaches the extension");
 });
+
+// A schema's pattern is run by ajv only, under a time limit.
+
+test("a pattern is words for the model, not a check of its own", async function () {
+  var schema = objectSchema({
+    code: { type: "string", pattern: "^[a-z]+$" },
+    map: { type: "object", patternProperties: { "^x-": { type: "number" } }, additionalProperties: false },
+    pick: { oneOf: [{ type: "string", pattern: "^a" }, { type: "string", pattern: "b$" }] },
+    pattern: { type: "string", description: "a property of that name" },
+    patternProperties: { type: "string" },
+  }, ["code"]);
+  var seen = [];
+  var prepared = prepareTool(z, schema, function (args) { seen.push(args); return { content: [] }; });
+  var listed = mcpToolSchema.convertToolInputSchema(z.toJSONSchema, { inputSchema: prepared.inputSchema }).schema;
+  assert.ok(JSON.stringify(listed).indexOf("^[a-z]+$") !== -1, "the model reads the pattern");
+  assert.ok(JSON.stringify(listed).indexOf("^x-") !== -1);
+  assert.ok(listed.properties.pattern && listed.properties.patternProperties, "properties of those names stay");
+  var fits = { code: "abc", map: { "x-a": 1 }, pick: "ac", pattern: "p", patternProperties: "q" };
+  assert.equal(prepared.inputSchema.safeParse(fits).success, true);
+  await prepared.handler(prepared.inputSchema.safeParse(fits).data, {});
+  assert.deepEqual(seen, [fits], "reaches the tool unchanged");
+  var bad = prepared.inputSchema.safeParse({ code: "ABC" });
+  assert.equal(bad.success, true, "not checked before the handler");
+  assert.match((await prepared.handler(bad.data, {})).content[0].text, /Invalid arguments: .*pattern/);
+});
+
+test("a pattern that backtracks without end is cut off, and refused at once after", function () {
+  var run = require("node:child_process").spawnSync(process.execPath,
+    [require("path").join(__dirname, "helpers", "mcp-slow-pattern.js")], { encoding: "utf8", timeout: 30000 });
+  var out = /RESULT:(.*)/.exec(run.stdout || "");
+  assert.ok(out, "the call was not answered: " + (run.signal || run.stderr));
+  var rows = JSON.parse(out[1]);
+  assert.deepEqual(rows.map(function (r) { return r.path; }), ["claude", "codex"]);
+  rows.forEach(function (r) {
+    assert.match(r.first, /could not be checked in time/, r.path);
+    assert.match(r.second, /could not be checked in time/, r.path);
+    assert.ok(r.firstMs < 2000, r.path + " answered after " + r.firstMs);
+    assert.ok(r.secondMs < 150, r.path + " refused after " + r.secondMs);
+    assert.equal(r.timerFired, true, r.path);
+    assert.equal(r.toolCalls, 0, r.path);
+  });
+});
