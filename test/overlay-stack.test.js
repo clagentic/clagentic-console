@@ -13,6 +13,7 @@ var path = require("path");
 
 var dom = require("./fake-dom-prompt-cards");
 var cssRules = require("./fixtures/css-rules");
+var html = require("./helpers/html-dom");
 
 var CSS_DIR = path.join(__dirname, "..", "lib", "public", "css");
 function css(name) { return fs.readFileSync(path.join(CSS_DIR, name), "utf8"); }
@@ -2583,4 +2584,78 @@ test("C3b panel over a dialog: a page opener reached by keyboard focus opens not
     while (m.historyMod.hasOverlayState()) m.historyMod.popOverlayState();
     while (m.historyMod.consumeOwnPopstate()) { /* delivered */ }
   }
+});
+
+// ---------------------------------------------------------------------------
+// Sign-out: the page leaves only when the console says the session has ended
+// ---------------------------------------------------------------------------
+
+var SIGN_OUT_SENTENCE = "Sign-out did not go through. Try again in a moment.";
+
+// Each place with a sign-out button, over markup parsed so that its ids are found.
+async function signOutPage(t, place) {
+  await browser(t);
+  var byId = function (node, id) {
+    if (node.id === id || node.getAttribute("id") === id) return node;
+    return node._children.reduce(function (hit, c) { return hit || byId(c, id); }, null);
+  };
+  var bySelector = dom.FakeElement.prototype.querySelector;
+  t.mock.method(dom.FakeElement.prototype, "querySelector", function (sel) {
+    return sel[0] === "#" ? byId(this, sel.slice(1)) : bySelector.call(this, sel);
+  });
+  var doc = global.document;
+  doc.createElement = function (tag) { return new html.HtmlElement(tag); };
+  doc.getElementById = function (id) { return byId(doc.body, id); };
+  var page = { left: 0, location: { pathname: "/p/test/", reload: function () { page.left++; } } };
+  Object.defineProperty(page.location, "href", { set: function () { page.left++; } });
+  global.location = global.window.location = page.location;
+
+  if (place === "settings") {
+    var settings = doc.createElement("div");
+    settings.id = "user-settings";
+    settings.innerHTML = '<div class="us-modal-nav"></div><button id="us-logout-btn">Log out</button>';
+    var opener = doc.createElement("button");
+    opener.id = "user-settings-btn";
+    doc.body.appendChild(settings);
+    doc.body.appendChild(opener);
+    (await import(dom.moduleUrl("user-settings.js"))).initUserSettings({});
+    page.button = doc.getElementById("us-logout-btn");
+    page.said = function () { return doc.body.textContent; };
+  } else {
+    (await import(dom.moduleUrl("app-misc.js"))).showForceChangePinOverlay();
+    page.button = doc.getElementById("fcp-logout");
+    page.said = function () { return doc.getElementById("fcp-err").textContent; };
+  }
+  return page;
+}
+
+// status null: no answer at all.
+var SIGN_OUT_ROWS = [
+  { answer: "503", status: 503, leaves: false },
+  { answer: "another refusal", status: 500, leaves: false },
+  { answer: "nothing", status: null, leaves: false },
+  { answer: "success", status: 200, leaves: true },
+];
+
+["settings", "PIN window"].forEach(function (place) {
+  SIGN_OUT_ROWS.forEach(function (row) {
+    test("sign-out in the " + place + ", answered with " + row.answer, async function (t) {
+      var page = await signOutPage(t, place);
+      var asked = 0;
+      global.fetch = function (url) {
+        if (url !== "/auth/logout") return new Promise(function () {});
+        asked++;
+        if (row.status === null) return Promise.reject(new TypeError("offline"));
+        return Promise.resolve(new Response("{}", { status: row.status }));
+      };
+      var settle = function () { return new Promise(function (r) { setImmediate(r); }); };
+      page.button.click();
+      await settle();
+      assert.equal(page.left, row.leaves ? 1 : 0, "leaves the page");
+      assert.equal(page.said().indexOf(SIGN_OUT_SENTENCE) !== -1, !row.leaves, "says that it did not go through");
+      page.button.click();
+      await settle();
+      assert.equal(asked, 2, "the button works again");
+    });
+  });
 });
