@@ -36,7 +36,20 @@ var ARGS = { text: "a".repeat(40) + "!" };
   }).getMcpServers({ localId: 1 }).slow;
   var tool = require("../../lib/mcp-tool-schema").findRegisteredTool(proxy, "probe");
 
+  // And the tool a worker rebuilds from what it is handed.
+  var sdk = require("@anthropic-ai/claude-agent-sdk");
+  var z = require("zod");
+  var workerCalls = 0;
+  var handed = require("../../lib/sdk-bridge").extractMcpDescriptors({ slow: sdk.createSdkMcpServer({ name: "slow",
+    tools: [sdk.tool("probe", "d", tool.inputSchema, tool.handler)] }) });
+  var rebuilt = require("../../lib/yoke/adapters/worker-mcp-servers").buildMcpServersFromDescriptors(handed, sdk,
+    { loadZod: function () { return z; }, createHandler: function () { return function () { workerCalls++; return {}; }; } });
+  var there = require("../../lib/mcp-tool-schema").findRegisteredTool(rebuilt.slow, "probe");
+
   var calls = {
+    worker: async function () {
+      return JSON.stringify(await there.handler(there.inputSchema.parse(ARGS), {}));
+    },
     claude: async function () {
       var parsed = tool.inputSchema.safeParse(ARGS);
       return parsed.success ? JSON.stringify(await tool.handler(parsed.data, {})) : "rejected before the handler";
@@ -47,7 +60,7 @@ var ARGS = { text: "a".repeat(40) + "!" };
     },
   };
   var rows = [];
-  for (var path of ["claude", "codex"]) {
+  for (var path of ["claude", "codex", "worker"]) {
     var fired = false;
     setTimeout(function () { fired = true; }, 10);
     var from = Date.now();
@@ -57,7 +70,7 @@ var ARGS = { text: "a".repeat(40) + "!" };
     from = Date.now();
     var second = await calls[path]();
     rows.push({ path: path, first: first, second: second, firstMs: firstMs, secondMs: Date.now() - from, timerFired: fired,
-      toolCalls: (path === "claude" ? mine : c.inbox).filter(function (m) { return m.type === "mcp_tool_call"; }).length });
+      toolCalls: workerCalls + (path === "codex" ? c.inbox : mine).filter(function (m) { return m.type === "mcp_tool_call"; }).length });
   }
   process.stdout.write("\nRESULT:" + JSON.stringify(rows) + "\n");
   await H.stop();

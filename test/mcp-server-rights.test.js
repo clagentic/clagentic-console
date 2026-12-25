@@ -308,6 +308,28 @@ test("a worktree project has its parent's switches: Codex, the panel and who may
 });
 
 
+test("Codex's bridge lists a tool's own schema", async function () {
+  enabled.alpha = ["listed"];
+  var schema = {
+    type: "object",
+    $defs: { Tag: { type: "string", pattern: "^#" } },
+    properties: { code: { type: "string", pattern: "^[a-z]+$" }, tag: { $ref: "#/$defs/Tag" } },
+    required: ["code"],
+  };
+  var c = await open("admin");
+  await stateAfter(c, { type: "mcp_servers_available", servers: [{ name: "listed", tools: [{ name: "t", description: "d", inputSchema: schema }] }] });
+  var cred = require("../lib/mcp-bridge-credential");
+  var header = {};
+  header[cred.HEADER_NAME] = cred.credentialFor("alpha", codexSession("alpha"));
+  var answer = await H.request("POST", "/p/alpha/api/mcp-bridge", null, { action: "list_tools" }, header);
+  var found = /\{"server":"listed".*/.exec(answer.body);
+  assert.ok(found, answer.body);
+  var tools = JSON.parse(answer.body);
+  var tool = (tools.result || tools.tools || tools).filter(function (x) { return x.server === "listed"; })[0];
+  assert.deepEqual([tool.inputSchema.properties, tool.inputSchema.required, tool.inputSchema.$defs], [schema.properties, schema.required, schema.$defs]);
+  c.ws.close();
+});
+
 // ---------- mcp.json ----------
 
 var MCP_JSON = function () { return path.join(process.env.CLAGENTIC_CONSOLE_HOME, "console", "mcp.json"); };
