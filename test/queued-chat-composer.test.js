@@ -787,9 +787,8 @@ var ENDINGS = [
   { name: "the server refuses", act: function (env) { click(".confirm-ok"); env.answer("session_takeover_refused", { text: "This session is not available." }); }, note: /not available/, yes: true },
   { name: "there is no connection for the yes", act: function (env) { env.ctx.ws.readyState = 3; click(".confirm-ok"); }, says: "Not connected: your message was not sent." },
   {
-    title: "a message into a session of nobody is said not to be sent when another person's typing has replaced it and the session gets an owner",
+    title: "a message into a session of nobody is kept from another person's typing and said not to be sent when the session gets an owner",
     act: function (env) { env.input.handleInputSync("their words"); env.answer("session_has_owner", { mine: false }); },
-    composer: "their words",
     says: OWNED_NOW_SAID,
   },
 ];
@@ -799,7 +798,7 @@ ENDINGS.forEach(function (row) {
     var env = await nobodysSession(false);
     assert.match(inPage(".confirm-text").textContent, /belongs to nobody[\s\S]*your browser and your tool servers[\s\S]*- nightly report/);
     row.act(env);
-    assert.equal(env.ctx.inputEl.value, row.composer || "carry on");
+    assert.equal(env.ctx.inputEl.value, "carry on");
     assert.deepEqual(env.shown, []);
     assert.equal(chat(env).length, 1, "nothing more was sent");
     assert.equal(frames(env, "take_over_session").length, row.yes ? 1 : 0);

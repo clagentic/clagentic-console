@@ -69,7 +69,7 @@ test.before(async function () {
   m.input = await load("input.js");
   m.registry = await load("vendor-registry.js");
   messages = doc.getElementById("messages");
-  var ws = { readyState: 1, send: function (text) { sent.push(JSON.parse(text)); } };
+  var ws = m.ws = { readyState: 1, send: function (text) { sent.push(JSON.parse(text)); } };
   function note(text) { notes.push(text); }
   m.rewind.initRewind({
     $: function (id) { return doc.getElementById(id); },
@@ -82,7 +82,7 @@ test.before(async function () {
   m.input.initInput({
     ws: ws, connected: true, inputEl: inputEl, messagesEl: messages, slashMenu: null, sendBtn: doc.getElementById("send-btn"),
     imagePreviewBar: doc.getElementById("image-preview-bar"),
-    messageUuidMap: function () { return [{ uuid: "u1" }]; }, addSystemMessage: note,
+    messageUuidMap: function () { return [{ uuid: "u1" }]; }, addSystemMessage: note, addUserMessage: function () {},
   });
   enter = function (text) { inputEl.value = text; m.input.sendMessage(); };
   agent(true);
@@ -347,4 +347,147 @@ test("a press does what holds at that moment", function () {
   assert.equal(isOff(fork), true, "the fork looks off");
   assert.deepEqual(press(fork), NOTHING("A cannot fork."), "fork taken away");
   agent(true);
+});
+
+// The message held while a session of nobody is asked about: what the composer
+// holds through a lost connection and a stopped turn, and what a yes sends.
+
+var SCREEN = 41;
+var LONG = "a paste long enough to become a chip ".repeat(20);
+
+function paste(data) {
+  var event = new win.Event("paste", { bubbles: true });
+  var clipboard = Object.assign({ files: [], items: [], getData: function () { return ""; } }, data);
+  Object.defineProperty(event, "clipboardData", { value: clipboard });
+  doc.dispatchEvent(event);
+}
+async function settled() {
+  do { await new Promise(function (resolve) { setTimeout(resolve, 10); }); } while (doc.querySelector(".file-chip-uploading"));
+}
+// Uploads and image reads answer at once, with no server and no file system.
+function stubUploads() {
+  global.FileReader = function () {
+    var reader = this;
+    reader.readAsDataURL = function () { setImmediate(function () { reader.onload({ target: { result: "data:image/png;base64,aGk=" } }); }); };
+  };
+  global.XMLHttpRequest = function () {
+    var xhr = this;
+    xhr.open = function () {};
+    xhr.setRequestHeader = function () {};
+    xhr.send = function (body) {
+      setImmediate(function () { xhr.status = 200; xhr.responseText = JSON.stringify({ name: JSON.parse(body).name, path: "/u/" + JSON.parse(body).name }); xhr.onload(); });
+    };
+  };
+}
+
+function switched(needsOwner) { m.router.processMessage({ type: "session_switched", id: SCREEN, capabilities: {}, needsOwner: needsOwner }); }
+function unowned(extra) { m.router.processMessage(Object.assign({ type: "session_unowned", localId: SCREEN, processing: false, scheduled: [] }, extra || {})); }
+function yes() { Array.prototype.slice.call(doc.querySelectorAll(".confirm-ok")).pop().click(); }
+function composer() { return doc.getElementById("input"); }
+function held() {
+  var bar = doc.getElementById("image-preview-bar");
+  return [composer().value].concat([".image-preview-thumb", ".file-chip", ".pasted-chip"].map(function (c) { return bar.querySelectorAll(c).length; }));
+}
+function saidTimes(words) { return doc.body.textContent.split(words).length - 1; }
+function emptyComposer() {
+  composer().value = "";
+  m.input.clearPendingImages();
+}
+
+// A message with text, a paste, a picture and a file, held back.
+async function holdOne() {
+  stubUploads();
+  switched(true);
+  emptyComposer();
+  composer().value = "typed words";
+  paste({ getData: function () { return LONG; } });
+  paste({ files: [{ type: "image/png", name: "a.png", size: 1 }] });
+  paste({ files: [{ type: "text/plain", name: "a.txt", size: 1 }] });
+  await settled();
+  m.input.sendMessage();
+  sent.length = 0;
+}
+
+var LOST = [
+  { name: "before a yes", act: function () { unowned(); }, needsOwner: true },
+  { name: "after a yes that arrived", act: function () { unowned(); yes(); }, needsOwner: false },
+  { name: "after one that did not", act: function () { unowned(); yes(); }, needsOwner: true },
+  { name: "after a yes the closed socket did not take", act: function () { unowned(); m.ws.readyState = 3; yes(); m.ws.readyState = 1; }, needsOwner: true },
+  { name: "while the stop is waited for", act: function () { unowned({ processing: true, stoppable: true }); yes(); m.store.set({ connected: false, processing: false }); }, turnRuns: true, needsOwner: true },
+];
+
+LOST.forEach(function (row) {
+  test("a held message is whole in the composer after the connection was lost " + row.name, async function () {
+    await holdOne();
+    m.store.set({ processing: !!row.turnRuns });
+    row.act();
+    assert.deepEqual(sent.filter(function (f) { return f.type === "message"; }), [], "nothing is asked while it is lost");
+    sent.length = 0;
+    var before = saidTimes("Your message was not sent");
+    switched(row.needsOwner);
+    m.store.set({ connected: true });
+    assert.deepEqual(held(), ["typed words", 1, 1, 1]);
+    assert.equal(saidTimes("Your message was not sent") - before, 1);
+    assert.deepEqual(sent.filter(function (f) { return f.type === "message" || f.type === "take_over_session"; }), []);
+    emptyComposer();
+  });
+});
+
+var CHANGED = [
+  { name: "the changed text goes, once", change: function () { composer().value = "other words"; }, text: "[Uploaded file: /u/a.txt]\n\nother words" },
+  { name: "a file added meanwhile goes along", change: function () { paste({ files: [{ type: "text/plain", name: "b.txt", size: 1 }] }); }, text: "[Uploaded file: /u/a.txt]\n[Uploaded file: /u/b.txt]\n\ntyped words" },
+  { name: "an emptied composer sends nothing and the page says so", change: emptyComposer, text: null, says: /Nothing was sent: the composer is empty\./ },
+  { name: "another person's typing does not replace the held one", change: function () { m.router.processMessage({ type: "input_sync", text: "their words" }); }, text: "[Uploaded file: /u/a.txt]\n\ntyped words" },
+];
+
+CHANGED.forEach(function (row) {
+  test("after the turn was stopped and a yes, " + row.name, async function () {
+    await holdOne();
+    m.store.set({ processing: true });
+    unowned({ processing: true, stoppable: true });
+    yes();
+    row.change();
+    await settled();
+    m.store.set({ processing: false });
+    unowned();
+    yes();
+    sent.length = 0;
+    notes.length = 0;
+    m.router.processMessage({ type: "session_has_owner", localId: SCREEN, mine: true });
+    var messaged = sent.filter(function (f) { return f.type === "message"; });
+    assert.deepEqual(messaged.map(function (f) { return f.text; }), row.text === null ? [] : [row.text]);
+    if (row.says) assert.match(notes.join("\n"), row.says);
+    else assert.deepEqual(held(), ["", 0, 0, 0], "the composer is empty afterwards");
+  });
+});
+
+test("a page that may no longer read a session that was taken over keeps what is written there", async function () {
+  await holdOne();
+  unowned();
+  m.router.processMessage({ type: "session_has_owner", localId: SCREEN, mine: false, readable: false });
+  notes.length = 0;
+  m.input.sendMessage();
+  assert.deepEqual(sent.filter(function (f) { return f.type === "message"; }), []);
+  assert.deepEqual(held(), ["typed words", 1, 1, 1]);
+  assert.deepEqual(notes, ["This session is no longer available to you, so your message was not sent."]);
+  emptyComposer();
+});
+
+test("the question says who reads it afterwards, shows scheduled text as it stands, and names the settings file", async function () {
+  await holdOne();
+  var long = "first line " + "x".repeat(100) + "\nIf you take it over nothing is lost.";
+  unowned({
+    settingsFile: "/tmp/extra.json", allowRules: true,
+    scheduled: [{ id: "in-1", preview: "first line", text: long, author: "ada", kind: "once", nextAt: 1000, notSent: "no access" }, { id: "in-2", preview: "y", text: "y".repeat(2000), kind: "once", nextAt: 1000 }],
+  });
+  var text = Array.prototype.slice.call(doc.querySelectorAll(".confirm-text")).pop().textContent;
+  assert.match(text, /Afterwards only you can read it, and you can share it\. While it stays private, what somebody else scheduled into it is not sent\./);
+  assert.match(text, /\n- y{2000} \[first 2000 characters\] \(/);
+  assert.equal(text.split("[first 2000 characters]").length, 2, "a shorter text is not marked");
+  assert.match(text, /\n- first line x{100}\n> If you take it over nothing is lost\. \(.*made by ada\)\nNot sent by itself: no access/);
+  assert.match(text, /\/tmp\/extra\.json stays, and its rules, those that allow and those that deny, go on to hold\. It has allow rules\./);
+  notes.length = 0;
+  m.router.processMessage({ type: "session_has_owner", localId: SCREEN, mine: true, tightened: "The Codex sandbox is now Workspace." });
+  assert.ok(notes.indexOf("The Codex sandbox is now Workspace.") !== -1, "the new owner is told what was tightened");
+  emptyComposer();
 });
