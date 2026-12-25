@@ -1011,10 +1011,12 @@ async function judged(t, row) {
   alice.send({ type: "loop_registry_rerun", id: id });
   await harness.settle(150);
   run[0].onQueryComplete(run[0]);
-  run[1].ownerId = server.people.alice.id;
-  run[1].sessionVisibility = row.visibility;
+  // Without os-users mode a run leaves its sessions without an owner.
+  assert.equal(run[1].ownerId, null);
+  if (row.owned) run[1].ownerId = server.people.alice.id;
+  if (row.owned) run[1].sessionVisibility = row.visibility;
   run[1].history.push({ type: "delta", text: row.answer });
-  [alice, bob].forEach(function (p) { p.inbox.length = 0; });
+  [alice, bob, rootUser].forEach(function (p) { p.inbox.length = 0; });
   run[1].onQueryComplete(run[1]);
   engine.stopLoop();
   // After a fail the stop is seen when the next iteration would have begun.
@@ -1022,21 +1024,25 @@ async function judged(t, row) {
 }
 
 var ELSEWHERE = "The judge's reason is in its session, for those who may read it.";
+var SECRET = "the word is kestrel";
+// Alice is the loop's person and no administrator; root is one.
 var VERDICTS = [
-  { name: "a pass in a private session", visibility: "private", answer: "PASS: the word is kestrel", verdict: "pass", bob: ELSEWHERE },
-  { name: "a fail in a private session", visibility: "private", answer: "FAIL: the word is kestrel", verdict: "fail", bob: ELSEWHERE },
-  { name: "a fail in a session the project reads", visibility: "shared", answer: "FAIL: the word is kestrel", verdict: "fail", bob: "the word is kestrel" },
+  { name: "a pass in a private session", owned: true, visibility: "private", verdict: "pass", bob: ELSEWHERE, root: ELSEWHERE },
+  { name: "a fail in a private session", owned: true, visibility: "private", verdict: "fail", bob: ELSEWHERE, root: ELSEWHERE },
+  { name: "a fail in a session the project reads", owned: true, visibility: "shared", verdict: "fail", bob: SECRET, root: SECRET },
+  { name: "a fail in a session without an owner, as a run leaves it", owned: false, verdict: "fail", bob: ELSEWHERE, root: SECRET },
 ];
 
-test("the judge's reason goes to who may read its session, and the ending carries none", async function (t) {
+test("the judge's reason goes to the loop's person and who may read its session, and the ending carries none", async function (t) {
   for (var row of VERDICTS) {
     await t.test(row.name, async function (t) {
+      row.answer = row.verdict.toUpperCase() + ": " + SECRET;
       await judged(t, row);
-      var reasons = [alice, bob].map(function (p) {
+      var reasons = [alice, bob, rootUser].map(function (p) {
         return p.inbox.filter(function (m) { return m.type === "loop_verdict"; }).map(function (m) { return [m.verdict, m.summary]; });
       });
-      assert.deepEqual(reasons, [[[row.verdict, "the word is kestrel"]], [[row.verdict, row.bob]]]);
-      [alice, bob].forEach(function (p) {
+      assert.deepEqual(reasons, [SECRET, row.bob, row.root].map(function (said) { return [[row.verdict, said]]; }));
+      [alice, bob, rootUser].forEach(function (p) {
         var ends = p.inbox.filter(function (m) { return m.type === "loop_finished"; });
         assert.equal(ends.length, 1);
         assert.equal(ends[0].results.length, 1);
