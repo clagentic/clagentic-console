@@ -255,6 +255,7 @@ PARTIAL_MEMORY.forEach(function (row, index) {
       var sess = longSession(sm, "sess-partial-" + index, row.savedFirst);
       await new Promise(function (resolve) { setTimeout(resolve, 150); });
       var file = findSessionFile(path.join(tmpHome, "console", "sessions"), sess.cliSessionId);
+      var original = fs.readFileSync(file);
       restore = row.arrange(sm, sess, file);
       var before = restore ? null : fs.readFileSync(file);
       sess.title = "renamed";
@@ -265,8 +266,7 @@ PARTIAL_MEMORY.forEach(function (row, index) {
       var after = fs.readFileSync(file);
       var rest = after.subarray(after.indexOf(10) + 1);
       if (row.keeps === "same") {
-        assert.equal(after.toString("utf8").trim().split("\n").length, 1101);
-        assert.equal(JSON.parse(after.toString("utf8").split("\n")[0]).title, "");
+        assert.ok(after.equals(original), "the file changed");
       } else {
         assert.equal(JSON.parse(after.subarray(0, after.indexOf(10)).toString("utf8")).title, "renamed");
         var kept = row.keeps === "all" ? before : before.subarray(before.indexOf(10) + 1);
@@ -534,8 +534,9 @@ function say(sm, sess, text) {
       sm.saveSessionFile(sess);
       await wait();
       var file = findSessionFile(path.join(tmpHome, "console", "sessions"), "sess-after-login");
-      var lines = fs.readFileSync(file, "utf8").trim().split("\n").slice(1);
-      assert.equal(new Set(lines).size, lines.length, "an entry stands twice");
+      var texts = textsIn(file);
+      assert.deepEqual(texts, sess.history.map(function (e) { return e.text; }), "the new file holds what memory holds");
+      assert.equal(texts.filter(function (t) { return t === "the next message"; }).length, 1);
     } finally {
       console.error = realError;
       console.log = realLog;
@@ -568,3 +569,51 @@ function longSessionOf(sm, id, count) {
   deltas("entry-", count).forEach(function (entry) { sm.sendAndRecord(sess, entry); });
   return sess;
 }
+
+// A file whose first line is history, holding fewer entries than the window: it
+// is kept when memory holds fewer entries than it does, or it cannot be read.
+
+[
+  { name: "the session is not loaded", keeps: [],
+    arrange: function (sm, sess) { unload(sm, sess); } },
+  { name: "the session was opened while it had no id", keeps: ["written without an id"],
+    arrange: function (sm, sess) {
+      var id = sess.cliSessionId;
+      sess.cliSessionId = null;
+      unload(sm, sess);
+      sm.loadSessionHistory(sess);
+      say(sm, sess, "written without an id");
+      sess.cliSessionId = id;
+    } },
+  { name: "the file cannot be read", keeps: [],
+    arrange: function (sm, sess) { return failOnce("readFileSync", sess.cliSessionId); } },
+].forEach(function (row) {
+  test("a short file without a meta line is kept: " + row.name, async function () {
+    var tmpHome = makeTempHome();
+    var realError = console.error;
+    console.error = function () {};
+    try {
+      var sm = makeSessionManager(tmpHome);
+      var sess = sm.createSessionRaw({});
+      sess.cliSessionId = "sess-headless";
+      deltas("entry-", 3).forEach(function (entry) { sm.sendAndRecord(sess, entry); });
+      await wait();
+      var file = findSessionFile(path.join(tmpHome, "console", "sessions"), "sess-headless");
+      var original = fs.readFileSync(file);
+      var restore = row.arrange(sm, sess);
+      sess.title = "renamed";
+      sm.saveSessionFile(sess);
+      if (restore) restore();
+      await wait();
+
+      var after = fs.readFileSync(file);
+      var kept = restore ? after : after.subarray(after.indexOf(10) + 1);
+      assert.ok(kept.subarray(0, original.length).equals(original), "the entries in the file changed");
+      assert.deepEqual(labelsOf(kept.subarray(original.length).toString("utf8").split("\n").filter(Boolean).map(function (l) { return JSON.parse(l); })), row.keeps);
+      if (!restore) assert.equal(JSON.parse(after.toString("utf8").split("\n")[0]).title, "renamed");
+    } finally {
+      console.error = realError;
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+});
