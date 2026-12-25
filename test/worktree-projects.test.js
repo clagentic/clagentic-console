@@ -282,6 +282,19 @@ var LATER = [
     projects: [],
   },
   {
+    name: "a worktree whose folder cannot be looked at stays if it is a project, and is not made one",
+    build: function (dir) {
+      var repo = addTwo(repository(path.join(dir, "repo")));
+      // A link to itself: nothing behind it can be looked at.
+      function shut(name) {
+        fs.rmSync(path.join(repo, name), { recursive: true });
+        fs.symlinkSync(path.join(repo, name), path.join(repo, name));
+      }
+      return { parent: repo, then: function () { shut("one"); addWorktree(repo, "fresh"); shut("fresh"); } };
+    },
+    projects: ["repo/one", "repo/two"],
+  },
+  {
     name: "one worktree that is gone is removed",
     build: function (dir) {
       var repo = addTwo(repository(path.join(dir, "repo")));
