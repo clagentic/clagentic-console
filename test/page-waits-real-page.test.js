@@ -7,6 +7,8 @@
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
+var fs = require("fs");
+var os = require("os");
 var path = require("path");
 var { pathToFileURL } = require("url");
 var { installBrowserGlobals } = require("./browser-stub");
@@ -266,6 +268,61 @@ test("through the real page, a change of project keeps the text refused during t
   await p.open();
   p.named(97);
   assert.equal(p.field.value, "held");
+});
+
+// The session_id frame as the server sends it: recorded through a real session
+// manager, which puts the record's history index on the wire copy.
+function serverSessionId(records, cliSessionId) {
+  ["../lib/config", "../lib/sessions", "../lib/utils"].forEach(function (m) { delete require.cache[require.resolve(m)]; });
+  var home = fs.mkdtempSync(path.join(os.tmpdir(), "session-id-frame-"));
+  var previous = process.env.CLAGENTIC_CONSOLE_HOME;
+  process.env.CLAGENTIC_CONSOLE_HOME = home;
+  var sessions;
+  try {
+    sessions = require("../lib/sessions");
+  } finally {
+    if (previous === undefined) delete process.env.CLAGENTIC_CONSOLE_HOME;
+    else process.env.CLAGENTIC_CONSOLE_HOME = previous;
+  }
+  var wire = [];
+  var viewer = { readyState: 1, send: function (data) { wire.push(JSON.parse(data)); } };
+  var sm = sessions.createSessionManager({ cwd: home, send: function () {}, sendTo: function () {}, sendEach: function (fn) { fn(viewer); } });
+  var session = sm.createSessionRaw({});
+  viewer._clagenticActiveSession = session.localId;
+  for (var i = 0; i < records; i++) sm.sendAndRecord(session, { type: "user_message", text: "q" + i });
+  session.cliSessionId = cliSessionId;
+  sm.sendAndRecord(session, { type: "session_id", cliSessionId: cliSessionId });
+  var frame = wire.filter(function (f) { return f.type === "session_id"; })[0];
+  assert.equal(frame._hidx, records, "the frame carries the index the server puts on it");
+  return frame;
+}
+
+var IDS = [
+  { name: "a fork's replay holds its source's record", id: 101, on: "fork", records: 1, way: "replay", expect: "fork" },
+  { name: "a fork's older page holds its source's record", id: 102, on: "fork", records: 1, way: "older page", expect: "fork" },
+  { name: "a new session is given its id", id: 103, on: null, records: 0, way: "live", expect: "from-server" },
+  { name: "a lost conversation is given a new id", id: 104, on: null, records: 3, way: "live", expect: "from-server" },
+  { name: "a rewound conversation is given a new id", id: 105, on: "old", records: 2, way: "live", expect: "from-server" },
+  { name: "a new id arrives while an older page is asked for", id: 106, on: "old", records: 2, way: "live", loading: true, expect: "from-server" },
+];
+IDS.forEach(function (row) {
+  test("through the real page, the conversation's id when " + row.name, async function () {
+    var frame = serverSessionId(row.records, row.expect === "fork" ? "source" : row.expect);
+    var p = await boot();
+    await p.onOne();
+    p.named(row.id, { cliSessionId: row.on });
+    if (row.loading) p.store.set({ loadingMore: true });
+    if (row.way === "replay") {
+      p.hears({ type: "history_meta", total: 2, from: 1 });
+      p.hears(frame);
+      p.hears({ type: "history_done" });
+    } else if (row.way === "older page") {
+      p.hears({ type: "history_prepend", items: [frame], meta: { from: 0, hasMore: false } });
+    } else {
+      p.hears(frame);
+    }
+    assert.equal(p.store.get("cliSessionId"), row.expect);
+  });
 });
 
 // Attachments and typed text through the handler of session_switched.
