@@ -310,7 +310,8 @@ WORKTREE_PATHS.forEach(function (row) {
   test("a running worktree of " + row.of + ": the project's owner adds its path", async function () {
     var answer = await ask("bob", "lobby", { type: "add_project", path: row.dir() });
     assert.equal(answer.ok, true, JSON.stringify(answer));
-    assert.equal(registered(row.dir()), true);
+    // The config is written after the answer.
+    await until(function () { return registered(row.dir()); }, "the project in the config");
   });
 });
 
