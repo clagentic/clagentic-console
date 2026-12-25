@@ -1770,6 +1770,8 @@
 .cursor-share-btn.off:hover {
   opacity: 0.7;
 }
+.cursor-share-btn.offline, .cursor-share-btn.offline:hover,
+.settings-toggle-row input:disabled + .toggle-track { opacity: 0.3; cursor: default; }
 
 #layout.sidebar-collapsed #user-island .user-island-info,
 #layout.sidebar-collapsed #user-island .user-island-actions {

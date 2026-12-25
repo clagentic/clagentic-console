@@ -151,6 +151,8 @@ var ORIGINAL_CASE_LABELS = [
   "loop_text_confirm", "loop_form_result",
   // The question before a session without an owner is taken over, and its answers.
   "session_unowned", "session_has_owner", "session_takeover_refused",
+  // A setting of the person changed, told to that person's pages.
+  "person_setting",
 ];
 
 var REGISTRY_FILES = [
