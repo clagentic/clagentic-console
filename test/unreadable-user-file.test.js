@@ -121,3 +121,78 @@ test("the log says it once until the file can be read again", { timeout: 30000 }
   await withBrokenFile(function () { return H.request("GET", "/api/profile", "admin"); });
   assert.equal(said(), 2);
 });
+
+// --- The settings of external sign-in ----------------------------------------
+// Cut off, or there and unreadable (a folder in its place, which stops root too).
+
+var UNAVAILABLE = /Sign-in is not available because its settings cannot be read/;
+var PIN = "123456";
+
+function signInSettings() { return path.join(H.home, "console", "external-signin.json"); }
+
+var BROKEN = [
+  { name: "cut off", put: function () { fs.writeFileSync(signInSettings(), '{"enabled": tru'); } },
+  { name: "unreadable", put: function () { fs.mkdirSync(signInSettings()); } },
+  { name: "cut off, after external sign-in alone was on", put: function () {
+    fs.writeFileSync(signInSettings(), '{"enabled": true, "localFallback": false');
+  } },
+];
+
+test("nobody gets a login while the sign-in settings cannot be read, and a login stays one", { timeout: 30000 }, async function () {
+  console.error = function () { logged.push(Array.prototype.join.call(arguments, " ")); };
+  var users = require("../lib/users");
+  var data = users.loadUsers();
+  data.users[0].pinHash = users.hashPin(PIN);
+  data.users[0].email = "a@b.test";
+  data.setupCode = "setup-code";
+  users.saveUsers(data);
+  var invite = users.createInvite(H.people.admin.id, "new@b.test");
+  var attempts = [
+    ["POST", "/auth/login", { username: "owner-admin", pin: PIN }],
+    ["POST", "/auth/request-otp", { email: "a@b.test" }],
+    ["POST", "/auth/verify-otp", { email: "a@b.test", code: "000000" }],
+    ["POST", "/auth/register", { inviteCode: invite.code, username: "newcomer", pin: PIN }],
+    ["POST", "/auth/setup", { setupCode: "setup-code", username: "second", pin: PIN }],
+    ["GET", "/auth/external/start"],
+  ];
+  var tokens = fs.readFileSync(tokensFile, "utf8");
+  var stored = fs.readFileSync(usersFile, "utf8");
+  for (var broken of BROKEN) {
+    broken.put();
+    try {
+      for (var attempt of attempts) {
+        var res = await H.request(attempt[0], attempt[1], null, attempt[2]);
+        assert.equal(res.status, 500, broken.name + " " + attempt[1] + " " + res.body);
+        assert.equal(res.headers["set-cookie"], undefined, attempt[1]);
+      }
+      assert.equal((await H.request("GET", "/api/profile", "admin")).status, 200, broken.name);
+    } finally {
+      fs.rmSync(signInSettings(), { recursive: true, force: true });
+    }
+  }
+  assert.equal(fs.readFileSync(tokensFile, "utf8"), tokens);
+  assert.equal(fs.readFileSync(usersFile, "utf8"), stored);
+});
+
+test("the start page says that sign-in is not available, and the log names the file once", { timeout: 30000 }, async function () {
+  console.error = function () { logged.push(Array.prototype.join.call(arguments, " ")); };
+  for (var broken of BROKEN) {
+    assert.equal((await H.request("GET", "/", null)).status, 200);
+    logged.length = 0;
+    broken.put();
+    try {
+      for (var url of ["/", "/", "/p/alpha/"]) {
+        var res = await H.request("GET", url, null);
+        assert.equal(res.status, 200, broken.name);
+        assert.match(res.body, UNAVAILABLE, broken.name);
+        assert.match(res.body, /in the log of the console/, broken.name);
+        assert.doesNotMatch(res.body, /external-signin/, broken.name);
+      }
+    } finally {
+      fs.rmSync(signInSettings(), { recursive: true, force: true });
+    }
+    assert.equal(logged.length, 1, broken.name + "\n" + logged.join("\n"));
+    assert.match(logged[0], /^\[server-auth\] external-signin\.json cannot be read/);
+    assert.doesNotMatch(logged[0], /enabled|localFallback|tru/);
+  }
+});

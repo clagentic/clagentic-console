@@ -956,6 +956,8 @@ An admin sets it in Settings, Security ("Expire unanswered prompts after (minute
 
 A throw in a web request's handler does not shut the daemon down: `serveRequests` (`lib/request-body.js`) catches it for both web servers. When a request's body is complete, the body readers also catch what their check of who may send it throws, and `readJsonObjectBody` and `readBinaryBody` what the route's function throws; what a route runs after `readCappedBody` or `parseJsonBody` is left to that route's own error handling. A request caught with no answer begun gets a 500, one already being answered has its connection closed. The log gets one line with the method, the error's name or code and the place in the code, without the message, the address, headers or body. An error that no web request caused shuts the daemon down.
 
+While `external-signin.json` is there and cannot be read, nobody can sign in and who is signed in stays so. The sign-in page says that sign-in is not available and points the administrator to the log, which names the file.
+
 ## Session Storage
 
 Sessions live at `~/.clagentic/sessions/{encoded-cwd}/{cliSessionId}.jsonl`, one JSONL line per event:
