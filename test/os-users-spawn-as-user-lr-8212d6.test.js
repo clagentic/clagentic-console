@@ -1590,6 +1590,8 @@ function loopHarness(repo, osUsersOn, restarted) {
   fs.writeFileSync(path.join(dir, "JUDGE.md"), "It is done when it is done.");
   h.engine.loopState.loopId = "loop-git";
   h.engine.loopState.loopFilesId = "loop-git";
+  // A prepared loop: only one of these is started or discarded by hand.
+  h.engine.loopState.phase = "approval";
   return h;
 }
 
@@ -2716,12 +2718,10 @@ function assertAs(calls, acct) {
   { id: "they start it", msg: { type: "loop_start", maxIterations: 1, settings: { model: "m" } } },
   { id: "they run it again", msg: { type: "loop_registry_rerun", id: "loop_rec" } },
   { id: "they schedule it", msg: { type: "schedule_create", data: { name: "s", taskId: "loop_rec", cron: "0 0 1 1 *" } } },
-  // Only a loop that is being prepared can be discarded.
-  { id: "they cancel it", phase: "approval", msg: { type: "ralph_wizard_cancel" } },
+  { id: "they cancel it", msg: { type: "ralph_wizard_cancel" } },
 ].forEach(function (row) {
   LOOP_PERSON_ROWS.push({ id: "a person's files are handled by a process of their account when " + row.id, drive: function () {
     var h = loopCase(U_GROUPED);
-    if (row.phase) h.engine.loopState.phase = row.phase;
     var from = filesCalls().length;
     var send = personSocket(h, GROUPED);
     var touched = consoleTouches(h.repo, function () { send(row.msg); });

@@ -253,6 +253,8 @@ test("a finished scheduled loop leaves no schedule behind for a later loop to re
   run.browser.ws.terminate();
   await harness.settle(200);
   await run.context.ctx.destroy(RESTART);
+  // Only a prepared loop is started by hand: the same one, prepared again.
+  fs.writeFileSync(statePath(loop.dir), JSON.stringify(Object.assign(savedState(loop.dir), { phase: "approval" })));
 
   var next = await reload(loop, "done-then-hand-again");
   next.browser.send({ type: "loop_start", maxIterations: 1 });
@@ -446,6 +448,8 @@ var APPROVE_ROWS = [
   { name: "off, the schedules unreadable at a restart", slug: "ap-unread", on: false, unreadable: true, asks: true },
   { name: "off, switched on before a restart", slug: "ap-there", on: false, change: true, stored: function () {}, asks: false },
   { name: "off, its record removed while it runs", slug: "ap-removed", on: false, remove: true, asks: true },
+  { name: "switched off, its record removed before any next session", slug: "ap-rm-now", on: true, change: false, atOnce: true, remove: true, asks: true },
+  { name: "switched off, its record set aside before any next session", slug: "ap-off-now", on: true, change: false, atOnce: true, stored: setAside, asks: true },
   { name: "switched off while it runs, its record set aside at a restart", slug: "ap-off", on: true, change: false, stored: setAside, asks: true },
   { name: "on, its record set aside at a restart", slug: "ap-on", on: true, stored: setAside, asks: false },
   {
@@ -469,7 +473,8 @@ test("a loop set to ask goes on asking when its record is missing", async functi
       assert.equal(run.turn.loop.approveTools, row.on, "the first session");
       if (row.change !== undefined) {
         run.browser.send({ type: "loop_registry_update", id: run.recordId, data: { approveToolsAutomatically: row.change } });
-        await run.browser.waitFor(function (m) { return m.type === "loop_form_result"; });
+        // Not the answer to the schedule's own form, which came before it.
+        await run.browser.waitFor(function (m) { return m.type === "loop_form_result" && m.request === "loop_registry_update"; });
       }
       var next;
       if (row.remove) {
@@ -481,7 +486,7 @@ test("a loop set to ask goes on asking when its record is missing", async functi
         await run.context.ctx.destroy(RESTART);
       } else {
         // A change while the loop runs counts for its next session, which saves it.
-        if (row.change !== undefined) {
+        if (row.change !== undefined && !row.atOnce) {
           run.turn.onQueryComplete(run.turn);
           await until(function () { return run.context.turns[1]; }, "the next iteration");
         }
@@ -504,14 +509,23 @@ test("a loop set to ask goes on asking when its record is missing", async functi
   }
 });
 
-test("a loop that never had a record approves tools when it is started", async function () {
-  var loop = makeLoop("ap-none", "simple", 1);
-  var context = load(loop.dir, "ap-none");
-  var browser = await H.connect("ap-none");
-  await browser.waitFor(function (m) { return m.type === "ralph_phase"; });
-  browser.send({ type: "loop_start", maxIterations: 1 });
-  var turn = await until(function () { return context.turns[0]; }, "the loop started by hand");
-  assert.equal(turn.loop.approveTools, true);
-  turn.onQueryComplete(turn);
-  browser.ws.terminate();
+var NO_RECORD_ROWS = [
+  { name: "approves tools when no choice comes with the start", slug: "ap-none", approves: true },
+  { name: "goes by the choice that came with the start", slug: "ap-chosen", choice: false, approves: false },
+];
+
+test("a loop with no record, when it is started", async function (t) {
+  for (var row of NO_RECORD_ROWS) {
+    await t.test(row.name, async function () {
+      var loop = makeLoop(row.slug, "simple", 1);
+      var context = load(loop.dir, row.slug);
+      var browser = await H.connect(row.slug);
+      await browser.waitFor(function (m) { return m.type === "ralph_phase"; });
+      browser.send({ type: "loop_start", maxIterations: 1, approveToolsAutomatically: row.choice });
+      var turn = await until(function () { return context.turns[0]; }, "the loop started by hand");
+      assert.equal(turn.loop.approveTools, row.approves);
+      turn.onQueryComplete(turn);
+      browser.ws.terminate();
+    });
+  }
 });

@@ -147,43 +147,106 @@ test("the new-loop form waits for its answer", async function (t) {
   }
 });
 
-// The page's discard and start name the draft that was on screen when the person
-// asked, whatever is there by the time they answer.
-var NAMING = [
-  { name: "a discard from the preview", press: "ralph-preview-delete", sends: "ralph_wizard_cancel", answers: true },
-  { name: "a start from the preview", press: "ralph-preview-run", sends: "loop_start" },
-];
-
-test("the page names the draft it discards or starts, and leaves the bar to the server", async function (t) {
+// The page's discard and start: which draft they name, whose choice and settings
+// a start carries, and what the bar keeps. The bar is drawn with markup the fake
+// document does not parse, so its buttons are stand-ins handed out by name.
+test("the page's loop bars and preview", async function (t) {
   await dom.setupToolsEnv(t);
   global.location = { pathname: "/p/test/", hash: "" };
   global.requestAnimationFrame = function (fn) { fn(); return 0; };
-  global.document.querySelectorAll = function () { return []; };
+  global.fetch = function () { return Promise.resolve({ json: function () { return { dirty: false }; } }); };
   var element = byId();
+  var tabs = ["prompt", "model"].map(function (name) {
+    var tab = make("button", null, "ralph-tab");
+    tab.setAttribute("data-tab", name);
+    return tab;
+  });
+  global.document.querySelectorAll = function (sel) { return /ralph-tab/.test(sel) ? tabs : []; };
   var sent = [];
   (await import(dom.moduleUrl("ws-ref.js"))).setWs({ readyState: 1, send: function (body) { sent.push(JSON.parse(body)); } });
   var store = (await import(dom.moduleUrl("store.js"))).store;
   var mod = await import(dom.moduleUrl("app-loop-ui.js"));
   mod.initLoopUi();
   var bar = element("ralph-sticky");
-  for (var row of NAMING) {
+  var buttons = {};
+  bar.querySelector = function (sel) { return buttons[sel] || (buttons[sel] = make("button")); };
+
+  function shows(id) { store.set({ wizardData: { loopId: id }, ralphCraftingSource: "ralph", ralphFilesReady: { bothReady: true }, ralphPreviewContent: { prompt: "p", judge: "j" } }); }
+  function openPreview(id) { shows(id); mod.openRalphPreviewModal(); }
+  function chooseToAsk() {
+    click(tabs[1]);
+    element("rp-approve-tools").checked = false;
+    element("rp-approve-tools").onchange();
+  }
+  // The stand-ins are handed out anew for the draw, as new markup would be.
+  function drawBar(draw, id) {
+    shows(id);
+    store.set({ ralphPhase: draw });
+    buttons = {};
+    if (draw === "crafting") mod.showRalphCraftingBar(true);
+    else mod.showRalphApprovalBar(true);
+  }
+  function yes() { click(global.document.body.querySelectorAll(".confirm-delete")[0]); }
+  async function settled() { for (var turn = 0; turn < 10; turn++) await Promise.resolve(); }
+  function carried() { return sent.map(function (m) { return [m.type, m.loopId, m.approveToolsAutomatically]; }); }
+
+  var ROWS = [
+    { name: "a discard from the preview names the draft it was opened for", does: function () {
+      openPreview("loop_a"); shows("loop_b"); click(element("ralph-preview-delete")); yes();
+    }, sends: [["ralph_wizard_cancel", "loop_a", undefined]] },
+    { name: "a start from the preview names the draft it was opened for", does: function () {
+      openPreview("loop_c"); shows("loop_d"); click(element("ralph-preview-run"));
+    }, sends: [["loop_start", "loop_c", true]] },
+    { name: "the choice stays when the same draft's preview is opened again", does: function () {
+      openPreview("loop_e"); chooseToAsk(); openPreview("loop_e"); click(element("ralph-preview-run"));
+    }, sends: [["loop_start", "loop_e", false]] },
+    { name: "another draft's preview starts with its own choice", does: function () {
+      openPreview("loop_f"); chooseToAsk(); openPreview("loop_g"); click(element("ralph-preview-run"));
+    }, sends: [["loop_start", "loop_g", true]] },
+    { name: "a start from the bar of another draft carries no choice", does: async function () {
+      openPreview("loop_h"); chooseToAsk(); drawBar("approval", "loop_i"); click(buttons[".ralph-sticky-start"]);
+    }, sends: [["loop_start", "loop_i", undefined]] },
+    { name: "a discard from the bar names the draft seen when it was pressed", does: function () {
+      drawBar("approval", "loop_j"); click(buttons[".ralph-sticky-dismiss"]); shows("loop_k"); yes();
+    }, sends: [["ralph_wizard_cancel", "loop_j", undefined]] },
+    { name: "a cancel from the crafting bar names the draft on screen", does: function () {
+      drawBar("crafting", "loop_l"); click(buttons[".ralph-sticky-cancel"]);
+    }, sends: [["ralph_cancel_crafting", "loop_l", undefined]] },
+  ];
+  // Drawn once, so that no row's first look at a loop draws the bars anew.
+  shows("loop_first");
+  for (var row of ROWS) {
     await t.test(row.name, async function () {
       sent.length = 0;
-      bar.innerHTML = "the bar";
       bar.className = "";
-      store.set({ wizardData: { loopId: "loop_seen" } });
-      var looked;
-      global.fetch = function () {
-        looked = Promise.resolve({ json: function () { return { dirty: false }; } });
-        return looked;
-      };
-      click(element(row.press));
-      store.set({ wizardData: { loopId: "loop_later" } });
-      if (row.answers) click(global.document.body.querySelectorAll(".confirm-delete")[0]);
-      for (var turn = 0; turn < 10; turn++) await Promise.resolve();
-      assert.deepEqual(sent.map(function (m) { return [m.type, m.loopId]; }), [[row.sends, "loop_seen"]]);
-      assert.equal(bar.innerHTML, "the bar");
-      assert.equal(bar.classList.contains("hidden"), false);
+      await row.does();
+      await settled();
+      assert.deepEqual(carried(), row.sends);
+      assert.equal(bar.classList.contains("hidden"), false, "the bar is left to the server");
     });
   }
+
+  await t.test("a hidden bar keeps no mark of a ready loop", function () {
+    drawBar("approval", "loop_m");
+    bar.classList.add("ralph-ready");
+    store.set({ ralphPhase: "idle" });
+    mod.updateRalphBars();
+    assert.equal(bar.classList.contains("hidden"), true);
+    assert.equal(bar.classList.contains("ralph-ready"), false);
+  });
+
+  var wizard = await import(dom.moduleUrl("app-loop-wizard.js"));
+  wizard.initLoopWizard();
+  await t.test("the wizard leaves the id of the draft on screen", async function () {
+    shows("loop_n");
+    wizard.openRalphWizard("ralph");
+    await settled();
+    assert.equal(store.get("wizardData").loopId, "loop_n", "when it opens");
+    element("ralph-task").value = "typed task";
+    store.set({ connected: true });
+    var next = element("ralph-wizard-next");
+    for (var i = 0; i < 4; i++) click(next);
+    assert.equal(store.get("wizardData").loopId, "loop_n", "when its data are collected");
+    wizard.closeRalphWizard();
+  });
 });

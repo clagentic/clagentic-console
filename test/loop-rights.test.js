@@ -760,14 +760,14 @@ function answered(person, msg) {
 
 // What a discard or a start may mean, by the state it arrives in.
 var NOT_THE_DRAFT = [
-  { name: "a schedule of another's task is running", state: function (task, mine) { return { active: true, phase: "executing", loopId: mine, loopFilesId: task, personId: idOf("bob") }; } },
+  { name: "a schedule of another's task is running", running: true, state: function (task, mine) { return { active: true, phase: "executing", loopId: mine, loopFilesId: task, personId: idOf("bob") }; } },
   { name: "a schedule of another's task has run last", state: function (task, mine) { return { phase: "done", loopId: mine, loopFilesId: task, personId: idOf("bob") }; } },
   { name: "the draft named is another than the one there", named: "loop_seen", state: function (task, mine) { return { phase: "approval", loopId: mine, personId: idOf("bob"), wizardData: { name: "b" } }; } },
 ];
 
 test("a discard touches nothing but the draft it means", async function (t) {
   for (var row of NOT_THE_DRAFT) {
-    for (var type of DISCARDS.concat(row.named ? ["loop_start"] : [])) {
+    for (var type of DISCARDS.concat(row.running ? [] : ["loop_start"])) {
       await t.test(type + ": " + row.name, async function () {
         var task = seed();
         var mine = scheduleOf(task, "bob");
@@ -936,5 +936,60 @@ test("before a text is saved the page names whose schedules use it", async funct
   } finally {
     globalThis.window = had;
     store.set({ myUserId: null });
+  }
+});
+
+test("discarding a ready draft ends the turn of its own agent", async function (t) {
+  seed();
+  setState({});
+  var id = await typedLoop(bob);
+  var own = ctx.sm.createSessionRaw({ ownerId: idOf("bob") });
+  engine.loopState.craftingSessionId = own.localId;
+  var stopped = t.mock.method(ctx.sdk, "stopTurn", function () {});
+  await answered(bob, { type: "ralph_wizard_cancel", loopId: id });
+  assert.deepEqual(stopped.mock.calls.map(function (c) { return c.arguments[0]; }), [own]);
+});
+
+// A draft half written at a stop of the console, and another loop that is
+// complete in its folder: what is taken up at the start is that loop alone.
+var BESIDE_A_HALF_WRITTEN = [
+  { name: "one user", users: false },
+  { name: "several people, the complete loop somebody else's task", users: true, record: "alice" },
+  { name: "several people, the complete loop without a record", users: true },
+];
+
+test("a loop taken up at a start takes nothing of the draft before", async function (t) {
+  for (var row of BESIDE_A_HALF_WRITTEN) {
+    await t.test(row.name, function () {
+      var config = require("../lib/config").CONFIG_DIR;
+      var loops = path.join(config, "loops");
+      var made = bareEngine(false, false, function (repo) {
+        var dir = path.join(repo, ".claude", "loops", "loop_taken");
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, "PROMPT.md"), "p\n");
+        fs.writeFileSync(path.join(dir, "LOOP.json"), JSON.stringify({ loopMode: "simple" }));
+        fs.mkdirSync(loops, { recursive: true });
+        if (row.record) fs.writeFileSync(path.join(loops, require("../lib/utils").encodeCwd(repo) + ".jsonl"),
+          JSON.stringify({ id: "loop_taken", name: "done task", personId: idOf(row.record), runs: [] }) + "\n");
+        fs.writeFileSync(path.join(loops, require("../lib/utils").resolveEncodedFile(loops, repo, ".json") + ".json"), JSON.stringify({
+          phase: "crafting", loopId: "loop_half", personId: row.users ? idOf("bob") : null,
+          wizardData: { name: "half written", task: "t", cron: "0 3 * * *", source: "ralph", loopId: "loop_half" },
+        }));
+      });
+      var ws = row.users ? { readyState: 1, _clagenticUser: { id: idOf("bob"), username: "bob" } } : { readyState: 1 };
+      made.said.length = 0;
+      made.sendConnectionState(ws);
+      var phase = made.said.filter(function (m) { return m.type === "ralph_phase"; })[0];
+      assert.equal(phase.phase, "approval");
+      assert.equal(phase.source, null, "no bar of a loop being prepared");
+      assert.deepEqual(phase.wizardData, { name: row.record ? "done task" : null, loopMode: "simple", loopId: "loop_taken" });
+      assert.equal(made.loopState.personId, null);
+      var folder = path.join(made.repo, ".claude", "loops", "loop_taken");
+      made.handleLoopMessage(ws, { type: "ralph_wizard_cancel", loopId: "loop_half" });
+      assert.ok(fs.existsSync(folder), "a discard of the old draft removes nothing");
+      if (!row.users) return;
+      made.handleLoopMessage(ws, { type: "ralph_wizard_cancel", loopId: "loop_taken" });
+      assert.ok(fs.existsSync(folder), "and the loop is not the other draft's maker's");
+    });
   }
 });
