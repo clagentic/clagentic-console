@@ -2620,12 +2620,14 @@ async function signOutPage(t, place) {
     doc.body.appendChild(opener);
     (await import(dom.moduleUrl("user-settings.js"))).initUserSettings({});
     page.button = doc.getElementById("us-logout-btn");
-    page.said = function () { return doc.body.textContent; };
   } else {
     (await import(dom.moduleUrl("app-misc.js"))).showForceChangePinOverlay();
     page.button = doc.getElementById("fcp-logout");
-    page.said = function () { return doc.getElementById("fcp-err").textContent; };
   }
+  // A toast is what shows over the reconnecting cover; a window's own line does not.
+  page.said = function () {
+    return [].map.call(doc.body.querySelectorAll(".overlay-toast"), function (n) { return n.textContent; }).join(" ");
+  };
   return page;
 }
 
