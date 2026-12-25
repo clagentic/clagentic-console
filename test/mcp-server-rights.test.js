@@ -379,6 +379,26 @@ test("a server added to mcp.json after the host's were started is listed too", a
   c.ws.close();
 });
 
+test("five pages and one report of a browser read mcp.json at most twice", async function () {
+  var pages = [];
+  for (var i = 0; i < 5; i++) pages.push(await open("admin"));
+  await harness.settle();
+  var read = fs.readFileSync;
+  var reads = 0;
+  fs.readFileSync = function (file) {
+    if (file === MCP_JSON()) reads++;
+    return read.apply(this, arguments);
+  };
+  try {
+    await stateAfter(pages[0], { type: "mcp_servers_available", servers: [{ name: "browser", tools: [BROWSER_TOOL] }] });
+    await harness.settle();
+  } finally {
+    fs.readFileSync = read;
+  }
+  pages.forEach(function (p) { p.ws.close(); });
+  assert.ok(reads <= 2, "read " + reads + " times");
+});
+
 test("Codex's bridge leaves out only the names Codex itself is given", async function (t) {
   enabled.alpha = ["stand"];
   var c = await open("admin");
