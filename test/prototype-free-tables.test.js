@@ -24,7 +24,6 @@ var TABLES = {
   "lib/sdk-workflow-discovery.js": ["resultMap"],
   "lib/sdk-skill-discovery.js": ["byName"],
   "lib/sdk-slash-enrichment.js": ["byName"],
-  "lib/project.js": ["localMcpNames"],
   "lib/yoke/mcp-bridge-server.js": ["serverNames"],
   "lib/yoke/adapters/codex.js": ["seen", "skillMetaMap", "seenSkillNames"],
   "lib/user-presence.js": ["store"],
