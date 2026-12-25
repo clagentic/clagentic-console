@@ -392,6 +392,12 @@ var UNFIT = [
   { name: "a field missing", args: {} },
   { name: "a field of a wrong kind", args: { tabId: "seven" } },
   { name: "no arguments at all", args: undefined },
+  { name: "a required field that is null", args: { tabId: null } },
+];
+
+var NULLED = [
+  { tool: "browser_read_page", args: { tabId: 7, selector: null }, sends: "tab_page_text" },
+  { tool: "browser_dom", args: { tabId: 7, selector: null, depth: null }, sends: "tab_evaluate" },
 ];
 
 test("a call of a browser tool that does not fit its parameters ends in an error and sends nothing", async function (t) {
@@ -410,6 +416,14 @@ test("a call of a browser tool that does not fit its parameters ends in an error
     });
   }
   assert.equal(text((await call({ tabId: 7 })).body.result), "page of alice");
+  for (var fit of NULLED) {
+    await t.test("an optional field that is null, " + fit.tool, async function () {
+      var before = alice.commands.length;
+      var res = await bridge(H, "pub", credential, { action: "call_tool", server: "clay-browser", tool: fit.tool, args: fit.args });
+      assert.equal(res.body.result && res.body.result.isError, undefined);
+      assert.deepEqual(alice.commands.slice(before), [fit.sends]);
+    });
+  }
   alice.ws.close();
   await harness.settle(100);
 });

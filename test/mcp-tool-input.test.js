@@ -660,4 +660,30 @@ test("the compiled checks are kept by the schema's text, the oldest going first 
   assert.equal((await last.handler({ kept599: "x" }, {})).isError, undefined);
   prepare(0);
   assert.equal(compiled.mock.callCount(), 601, "the oldest had gone");
+  var large = objectSchema({ big: { type: "string", description: "x".repeat(20000) } }, ["big"]);
+  prepareTool(z, large, function () {});
+  var again = prepareTool(z, large, function () {});
+  assert.equal(compiled.mock.callCount(), 603, "a very large one is compiled each time, not kept");
+  assert.equal((await again.handler({}, {})).isError, true, "and checks");
+});
+
+var UNSEEN_KEY = [
+  { name: "the one with the key first", field: "first", keyFirst: true },
+  { name: "the one without it first", field: "second", keyFirst: false },
+];
+
+test("a key the schema's text leaves out reaches no tool's check", async function (t) {
+  for (var row of UNSEEN_KEY) {
+    await t.test(row.name, async function () {
+      // No "required" of its own, which would hide an inherited one.
+      var seen = JSON.stringify({ type: "object", properties: { [row.field]: { type: "string" } } });
+      var schemas = [JSON.parse(seen), JSON.parse(seen.slice(0, -1) + ',"__proto__":{"required":["' + row.field + '"]}}')];
+      if (row.keyFirst) schemas.reverse();
+      var tools = schemas.map(function (s) { return prepareTool(z, s, function () { return { content: [] }; }); });
+      for (var tool of tools) {
+        assert.equal((await tool.handler({}, {})).isError, undefined, "nothing is required that is not seen");
+        assert.equal((await tool.handler({ [row.field]: 5 }, {})).isError, true, "what is seen holds");
+      }
+    });
+  }
 });
