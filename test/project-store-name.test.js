@@ -134,7 +134,7 @@ async function ask(name, slug, message, during) {
   var ws = await connect(name, slug);
   assert.ok(ws, "connected to " + slug);
   try {
-    var type = message.type === "create_worktree" ? "create_worktree_result" : "add_project_result";
+    var type = { create_worktree: "create_worktree_result", reorder_projects: "reorder_projects_result" }[message.type] || "add_project_result";
     ws.send(JSON.stringify(message));
     if (during) await during();
     return await until(function () { return ws.seen.find(function (m) { return m.type === type; }); }, type);
@@ -176,7 +176,7 @@ test.before(async function () {
   fs.writeFileSync(path.join(home.home, "ssh"),
     "#!/bin/sh\nfor last; do :; done\nwhile [ -f '" + holdFile + "' ]; do sleep 0.1; done\ncd '" + remotes + "' && exec sh -c \"$last\"\n",
     { mode: 0o700 });
-  ["by_clone.git", "late-clone.git", "plain-clone.git", "same-clone.git", "for-worktree.git"].forEach(function (name) { makeRepo(path.join(remotes, "r", name)); });
+  ["by_clone.git", "late-clone.git", "plain-clone.git", "same-clone.git", "named.git", "for-worktree.git"].forEach(function (name) { makeRepo(path.join(remotes, "r", name)); });
   fs.mkdirSync(projectsDir, { recursive: true });
   fs.mkdirSync(at("lobby"), { recursive: true });
   makeRepo(at("repo"));
@@ -438,6 +438,27 @@ MEANWHILE.forEach(function (row) {
   });
 });
 
+test("a short name taken while a clone ran stays with the project that took it", async function () {
+  var other = at("other/named");
+  fs.mkdirSync(other, { recursive: true });
+  var added;
+  fs.writeFileSync(holdFile, "");
+  var cloned = await ask("bob", "lobby", { type: "clone_project", url: "git@example.invalid:r/named.git" }, async function () {
+    await until(function () { return fs.existsSync(made("named")); }, "the clone's folder");
+    added = await ask("alice", "acme-secret", { type: "add_project", path: other });
+    fs.unlinkSync(holdFile);
+  });
+  assert.equal(cloned.ok, true, JSON.stringify(cloned));
+  assert.notEqual(cloned.slug, added.slug);
+  await until(function () { return registered(made("named")) && registered(other); }, "both projects in the config");
+  var order = readConfig().projects.map(function (p) { return p.slug; }).reverse();
+  assert.equal((await ask("bob", "lobby", { type: "reorder_projects", slugs: order })).ok, true);
+  await until(function () { return readConfig().projects[0].slug === order[0]; }, "the new order in the config");
+  assert.equal(registered(made("named")) && registered(other), true);
+  assert.deepEqual([await opens("bob", cloned.slug), await opens("bob", added.slug)], [true, false]);
+  assert.deepEqual([await opens("alice", added.slug), await opens("alice", cloned.slug)], [true, false]);
+});
+
 test("a project removed over the socket leaves none of its worktrees running", async function () {
   async function running() {
     return (await socket({ cmd: "get_status" })).projects.map(function (p) { return p.slug; })
@@ -479,6 +500,29 @@ test("stored sessions that cannot be listed are not the person's own", async fun
   var answer = await ask("bob", "lobby", { type: "add_project", path: at("odd") });
   assert.equal(answer.error, ADMIN_CAN, JSON.stringify(answer));
   assert.equal(registered(at("odd")), false);
+});
+
+test("a project or worktree whose path is too long to be stored is left out, and everything else starts", async function () {
+  var deep = path.join("d".repeat(100), "e".repeat(100));
+  var worktree = at(path.join("repo", deep, "deepest"));
+  var project = at(path.join(deep, "configured"));
+  fs.mkdirSync(project, { recursive: true });
+  var kept = readConfig().projects;
+  addWorktree(at("repo"), path.join(deep, "deepest"));
+  try {
+    await stop();
+    writeConfig([entry(project, "configured", "bob")].concat(kept));
+    await start();
+    addWorktree(at("repo"), "after-deep");
+    await until(function () { return linesWith("added worktree", "repo--after-deep").length; }, "a later search", 90000);
+    assert.equal(linesWith("cannot be registered", worktree).length > 0, true);
+    assert.equal(linesWith("Left out " + worktree + ",").length, 1);
+    assert.equal(linesWith("Left out " + project + ",").length, 1);
+    assert.equal(registered(project), true);
+    assert.deepEqual([await opens("bob", "lobby"), await opens("bob", "repo--shared")], [true, true]);
+  } finally {
+    git(at("repo"), ["worktree", "remove", "--force", worktree]);
+  }
 });
 
 // --- consoles on which no stored session can be another person's ---
