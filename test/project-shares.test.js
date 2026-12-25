@@ -221,6 +221,34 @@ function refusing(status) {
   };
 }
 
+// Two people start a session each, twice: each gets access once, and a second
+// start makes no run.
+async function startsTwice(project) {
+  var shares = started();
+  async function round() {
+    lines.length = 0;
+    for (var name of [P, Q]) assert.deepEqual(await all(shares.grantSessionAccess(project, name, who(P, Q))), { ok: true });
+    return lines.filter(function (line) { return /Granted ACL access/.test(line); }).length;
+  }
+  assert.ok(await round() > 0);
+  assert.equal(await round(), 0, lines.join("\n"));
+}
+
+// A setfacl that says an entry went away during the run.
+async function vanishing(owner) {
+  var project = dir(path.join(base(), "project"), owner);
+  var bin = dir(path.join(base(), "bin"), null);
+  fs.writeFileSync(path.join(bin, "setfacl"), "#!/bin/sh\necho 'setfacl: ./gone: No such file or directory' >&2\nexit 1\n");
+  fs.chmodSync(path.join(bin, "setfacl"), 0o755);
+  var saved = process.env.PATH;
+  process.env.PATH = bin + path.delimiter + saved;
+  try {
+    await startsTwice(project);
+  } finally {
+    process.env.PATH = saved;
+  }
+}
+
 var ROWS = [
   { name: "a refused run that ends with 2 leaves the entry out", run: refusing(2) },
   { name: "a refused run that ends with 0 leaves the entry out", run: refusing(0) },
@@ -432,6 +460,24 @@ var ROWS = [
     assert.equal(shares.revokeProjectAccess(project, R).ok, true);
     assert.deepEqual(canUse(Q, [closed, mine]), [false, true]);
   } },
+
+  { name: "a folder its owner cannot open does not fail the run, and is named in the log", run: async function () {
+    var project = dir(path.join(base(), "project"), P);
+    dir(path.join(project, "shut"), P, 0o200);
+    var shares = started();
+    var said = [];
+    async function round() {
+      lines.length = 0;
+      for (var name of [P, Q]) assert.equal((await all(shares.grantSessionAccess(project, name, who(P, Q)))).ok, true);
+      said = said.concat(lines);
+      return lines.filter(function (line) { return /Granted ACL access/.test(line); }).length;
+    }
+    assert.ok(await round() > 0);
+    assert.equal(await round(), 0);
+    assert.match(said.join("\n"), /cannot open were left as they are: shut/);
+  } },
+  { name: "a file that vanishes during a person's run does not fail it", run: function () { return vanishing(P); } },
+  { name: "a file that vanishes during the console's own run does not fail it", run: function () { return vanishing(null); } },
 
   { name: "a host that lets anybody link any file is named once", run: async function () {
     var realRead = fs.readFileSync;
