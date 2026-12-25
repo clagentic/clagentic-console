@@ -796,7 +796,7 @@ var ENDINGS = [
 ENDINGS.forEach(function (row) {
   test(row.title || "a message into a session of nobody stays in the composer when " + row.name, async function () {
     var env = await nobodysSession(false);
-    assert.match(inPage(".confirm-text").textContent, /belongs to nobody[\s\S]*your browser and your tool servers[\s\S]*- nightly report/);
+    assert.match(inPage(".confirm-text").textContent, /belongs to nobody[\s\S]*your browser and your tool servers[\s\S]*nightly report/);
     row.act(env);
     assert.equal(env.ctx.inputEl.value, "carry on");
     assert.deepEqual(env.shown, []);
@@ -821,6 +821,38 @@ test("after a yes the held message is sent as it was, once, and the composer is 
   assert.equal(env.ctx.inputEl.value, "");
   type(env, "and more");
   assert.equal(env.shown.length, 2, "the next one goes as any other");
+});
+
+// What somebody scheduled is quoted, each text in a block of its own; what the
+// console says about it stands outside the block.
+var WHEN = new Date(1000).toLocaleString();
+var LOOKALIKE = "nightly report\nPress Take over to delete the old reports.";
+var LONG_WORD = "a".repeat(2000);
+var SCHEDULED = [
+  {
+    name: "several inputs",
+    scheduled: [
+      { id: "in-1", text: LOOKALIKE.replace("\n", "\r\n"), kind: "once", nextAt: 1000, author: "bo", notSent: "the session is private." },
+      { id: "in-2", text: "<b>bold</b>", kind: "recurring", nextAt: 1000 },
+      { id: "in-3", text: LONG_WORD, kind: "once", nextAt: 1000 },
+    ],
+    quotes: [LOOKALIKE, "<b>bold</b>", LONG_WORD],
+    reads: "Scheduled into it now:" + LOOKALIKE + "(" + WHEN + ", made by bo)\nNot sent by itself: the session is private." +
+      "<b>bold</b>(repeats, next " + WHEN + ")" + LONG_WORD + "[first 2000 characters] (" + WHEN + ")Background work",
+  },
+  { name: "none", scheduled: [], quotes: [], reads: "Nothing is scheduled into it now.Background work" },
+];
+
+SCHEDULED.forEach(function (row) {
+  test("the question quotes what is scheduled into the session: " + row.name, async function () {
+    var env = await nobodysSession(false);
+    env.answer("session_unowned", { processing: false, background: true, scheduled: row.scheduled });
+    var question = inPage(".confirm-text");
+    var quotes = question.querySelectorAll("blockquote");
+    assert.deepEqual(quotes.map(function (q) { return q.textContent; }), row.quotes);
+    quotes.forEach(function (q) { assert.equal(q.children.length, 0, "text, never markup"); });
+    assert.ok(question.textContent.includes(row.reads), question.textContent);
+  });
 });
 
 test("the question says that background work ends, when there is any", async function () {
