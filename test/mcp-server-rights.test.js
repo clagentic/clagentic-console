@@ -38,6 +38,7 @@ test.before(async function () {
     projects: [
       { slug: "alpha", visibility: "public", ownerKey: "admin" },
       { slug: "beta", visibility: "public", ownerKey: "admin" },
+      { slug: "alpha--wt", parent: "alpha", ownerKey: "admin" },
     ],
     serverOpts: {
       onGetProjectMcpServers: function (slug) { return (enabled[slug] || []).slice(); },
@@ -240,3 +241,69 @@ test("a project that used Codex is told which servers it had without a switch", 
   assert.ok(writes.indexOf("beta") === -1);
   c.ws.close();
 });
+
+// ---------- A worktree ----------
+
+function project(slug) {
+  var ctx = null;
+  H.relay.forEachProject(function (p, s) { if (s === slug) ctx = p; });
+  return ctx;
+}
+
+function codexSession(slug) {
+  return project(slug).sm.createSession({ ownerId: H.people.admin.id, vendor: "codex", activate: false });
+}
+
+// The panel's state after `send`, as `pred` wants it.
+function stateAfter(c, msg, pred) {
+  var from = c.inbox.length;
+  c.send(msg);
+  return next(c, from, function (m) { return m.type === "mcp_servers_state" && (!pred || pred(m)); });
+}
+
+function row(state, name) { return state.servers.filter(function (s) { return s.name === name; })[0]; }
+
+async function codexStart(c) {
+  var from = c.inbox.length;
+  c.send({ type: "get_vendor_models", vendor: "codex" });
+  await next(c, from, function (m) { return m.type === "model_info" && m.vendor === "codex"; });
+  return codex.hostServers();
+}
+
+// What a Codex started by a message in the project is given.
+async function codexRun(slug) {
+  await project(slug).sdk.startQuery(codexSession(slug), "hi", null, null);
+  await harness.settle();
+  return codex.hostServers();
+}
+
+test("a worktree project has its parent's switches: Codex, the panel and who may switch", async function () {
+  enabled.alpha = ["stand"];
+  var c = await H.connect("alpha--wt", "admin");
+  var state = await c.waitFor(function (m) { return m.type === "mcp_servers_state"; });
+  assert.deepEqual(await codexStart(c), ["stand"], "Codex is given the parent's");
+  state = await stateAfter(c, { type: "mcp_servers_available", servers: [] });
+  assert.equal(row(state, "stand").projectEnabled, true, "the panel shows it switched on");
+
+  var rows = [
+    { user: "setter", want: ["stand", "other"], written: ["alpha"] },
+    { user: "member", want: ["stand"], written: [] },
+  ];
+  for (var r of rows) {
+    var w = await H.connect("alpha--wt", r.user);
+    enabled.alpha = ["stand"];
+    writes.length = 0;
+    await stateAfter(w, { type: "mcp_toggle_server", name: "other", enabled: true });
+    await harness.settle();
+    assert.deepEqual(enabled.alpha, r.want, r.user);
+    assert.deepEqual(writes, r.written, r.user);
+    assert.equal(enabled["alpha--wt"], undefined, r.user);
+    if (r.user === "setter") {
+      assert.deepEqual(await codexRun("alpha--wt"), ["other", "stand"], "the worktree's Codex follows");
+      assert.deepEqual(await codexRun("alpha"), ["other", "stand"], "and the parent's");
+    }
+    w.ws.close();
+  }
+  c.ws.close();
+});
+
