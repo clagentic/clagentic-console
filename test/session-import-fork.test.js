@@ -137,7 +137,7 @@ function withTurn(userKey, name, more, slug) {
   var made = vendor === "claude"
     ? transcripts.conversation(consoleHome, id(name), { cwd: cwd, words: name })
     : { userUuid: name + "-uuid", replyUuid: name + "-uuid" };
-  var session = manager(slug).createSession(Object.assign({ vendor: vendor, ownerId: server.people[userKey].id, activate: false }, more || {}));
+  var session = manager(slug).createSession(Object.assign({ vendor: vendor, ownerId: userKey ? server.people[userKey].id : null, activate: false }, more || {}));
   session.cliSessionId = id(name);
   session.history.push({ type: "user_message", text: name },
     { type: "message_uuid", uuid: made.userUuid, messageType: "user", turnId: "turn-1" },
@@ -417,6 +417,8 @@ test("the copy of a fork belongs to the person who forks, who can open it", asyn
     { name: "another's shared Codex session", vendor: "codex", owner: "alice", forker: "bob", visibility: "shared" },
     { name: "their own private Claude session", vendor: "claude", owner: "alice", forker: "alice", visibility: "private" },
     { name: "their own private Codex session", vendor: "codex", owner: "bob", forker: "bob", visibility: "private" },
+    { name: "a Claude session of nobody", vendor: "claude", owner: null, forker: "admin", visibility: "shared", copy: "private" },
+    { name: "a session of a visibility nobody knows", vendor: "claude", owner: "alice", forker: "alice", visibility: "team", copy: "private" },
   ];
   await everyRow(rows, async function (row) {
     var made = withTurn(row.owner, row.name, { vendor: row.vendor, sessionVisibility: row.visibility });
@@ -425,7 +427,7 @@ test("the copy of a fork belongs to the person who forks, who can open it", asyn
     assert.equal(forked.answer.type, "fork_complete", row.name + ": " + forked.answer.text);
     assert.deepEqual(forked.said.map(function (m) { return m.type; }), ["fork_complete"], row.name);
     assert.equal(forked.copy.ownerId, server.people[row.forker].id, row.name + ": the owner");
-    assert.equal(forked.copy.sessionVisibility, row.visibility, row.name + ": the visibility");
+    assert.equal(forked.copy.sessionVisibility, row.copy || row.visibility, row.name + ": the visibility");
     assert.equal(forked.copy.vendor, row.vendor, row.name + ": the agent");
     assert.match(textsOf(forked.copy), new RegExp(row.name), row.name + ": the history");
     assert.equal(JSON.stringify(made.session.history), before, row.name + ": the original");

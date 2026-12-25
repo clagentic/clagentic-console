@@ -736,6 +736,8 @@ test("after a takeover the new owner may rewind and fork, and somebody who may n
   owner.send({ type: "take_over_session", localId: session.localId, scheduled: [] });
   var taken = await owner.waitFor(function (m) { return m.type === "session_has_owner" && m.localId === session.localId; });
   assert.equal(taken.forkRefusal, "", "the new owner may fork");
+  owner.send({ type: "set_session_visibility", sessionId: session.localId, visibility: "shared" });
+  await browsers.until(function () { return session.sessionVisibility === "shared"; });
 
   // What the other person's page draws both controls from.
   var other = await open("plain", session);
