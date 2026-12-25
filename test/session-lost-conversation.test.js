@@ -15,6 +15,8 @@ var missingConversation = require("../lib/yoke/adapters/claude-missing-conversat
 var OLD_ID = "old-conversation";
 var PLAIN = /Clagentic: Console cannot continue this session, because the agent no longer has its conversation/;
 var PASTE = "a pasted block";
+// The line in front of a message that holds earlier ones.
+var LEAD = "Messages sent earlier in this conversation come first, the new one last.";
 var ID_W = "66666666-6666-4666-8666-666666666666";
 var ID_S = "77777777-7777-4777-8777-777777777777";
 
@@ -218,7 +220,7 @@ function withImages() {
 
 // The stopped first message and the one after it, as the agent is given them.
 function together(last) {
-  return "first message\n\n" + PASTE + "\n[Request interrupted by user]\n\n" + last;
+  return LEAD + "\n\nfirst message\n\n" + PASTE + "\n[Request interrupted by user]\n\n" + last;
 }
 
 // How a turn reaches the bridge when no person typed it.
@@ -368,7 +370,7 @@ test("an earlier message that was not stopped carries no note of a stop", async 
   try {
     h.send({ text: "corrected message" });
     await settle();
-    assert.deepEqual(h.out.starts[1].pushed.map(function (p) { return p.text; }), ["first message\n\n" + PASTE + "\n\ncorrected message"]);
+    assert.deepEqual(h.out.starts[1].pushed.map(function (p) { return p.text; }), [LEAD + "\n\nfirst message\n\n" + PASTE + "\n\ncorrected message"]);
   } finally { h.done(); }
 });
 
@@ -402,7 +404,7 @@ test("the pastes and images of both messages go along, and an image that is gone
     var pushed = h.out.starts[1].pushed;
     assert.equal(pushed.length, 1);
     assert.deepEqual(pushed[0].images, [Buffer.from("one").toString("base64"), "aGk="]);
-    assert.equal(pushed[0].text, "[Uploaded image: " + path.join(h.imagesDir, "kept.png") + "]\n" + together("[Uploaded image: " + path.join(h.imagesDir, "image-1.png") + "]\ncorrected message\n\nsecond paste"));
+    assert.equal(pushed[0].text, LEAD + "\n\n[Uploaded image: " + path.join(h.imagesDir, "kept.png") + "]\n" + together("[Uploaded image: " + path.join(h.imagesDir, "image-1.png") + "]\ncorrected message\n\nsecond paste").slice(LEAD.length + 2));
     assert.equal(pushed[0].messageId, h.entries("user_message")[1].messageId);
     assert.match(h.entries("info").slice(-1)[0].text, /image gone\.png .* was not sent/);
   } finally { h.done(); }
@@ -503,6 +505,9 @@ function takenOnce(h, id, text) {
 
 function corrected(h) { h.send({ text: "corrected message" }); h.send({ text: "waiting message", messageId: ID_W }); }
 
+function commandFirst(history) { history[0].text = "/deploy prod"; history[0].pastes = []; return history; }
+function notStopped() { return [stopped()[0], { type: "error", text: "Failed to start query" }, { type: "done", code: 1 }]; }
+
 function bothBack(h) {
   assert.deepEqual(back(h), ["corrected message", "waiting message"], "each once");
   assert.deepEqual(queuedNow(h), [], "none drawn as queued");
@@ -539,6 +544,18 @@ function bothBack(h) {
       assert.deepEqual(h.out.replies.map(function (m) { return m.result; }).filter(Boolean), ["cancelled"]);
       assert.equal(recorded(h, ID_W), 0);
     } },
+  { name: "a stopped command goes along as text", history: commandFirst(stopped()), run: function (h) { h.send({ text: "wait, what would that do?" }); },
+    check: function (h) { assert.deepEqual(pushedTexts(h), [LEAD + "\n\n/deploy prod\n[Request interrupted by user]\n\nwait, what would that do?"]); } },
+  { name: "an earlier command that was not stopped goes along as text", history: commandFirst(notStopped()), run: function (h) { h.send({ text: "wait, what would that do?" }); },
+    check: function (h) { assert.deepEqual(pushedTexts(h), [LEAD + "\n\n/deploy prod\n\nwait, what would that do?"]); } },
+  { name: "a new command goes first and alone, the stopped one is left out and said once", history: commandFirst(stopped()), run: function (h) { h.send({ text: "/review 12" }); },
+    check: function (h) { assert.deepEqual(pushedTexts(h), ["/review 12"]); assert.equal(lines(h, /stopped .* not sent/).length, 1); } },
+  { name: "a new command, then an earlier message that was not stopped", history: notStopped(), run: function (h) { h.send({ text: "/review 12" }); },
+    check: function (h) { assert.deepEqual(pushedTexts(h), ["/review 12", "first message\n\n" + PASTE]); assert.equal(lines(h, /not sent/).length, 0); } },
+  { name: "a new command, then a message that waited in the queue", run: function (h) { h.send({ text: "/review 12" }); h.send({ text: "waiting message", messageId: ID_W }); },
+    check: function (h) { assert.deepEqual(pushedTexts(h), ["/review 12", "waiting message"]); takenOnce(h, ID_W, "waiting message"); } },
+  { name: "a command that is the only message", history: [], run: function (h) { h.send({ text: "/review 12" }); },
+    check: function (h) { assert.deepEqual(pushedTexts(h), ["/review 12"]); } },
   { name: "a shared session that cannot go on gives the text back to its author alone", people: ["a", "b"], history: answeredBy({ type: "delta", text: "hello" }),
     run: function (h) { h.send({ text: "mine", pastes: [PASTE], images: [{ mediaType: "image/png", data: "aGk=" }], messageId: ID_S }); },
     check: function (h) {
