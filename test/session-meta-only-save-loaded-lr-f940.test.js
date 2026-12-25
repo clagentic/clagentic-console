@@ -216,9 +216,9 @@ function unload(sm, sess) {
 // must leave of the old file ("tail": all but its first line; "all": every byte
 // with a meta line before it; "same": untouched).
 var PARTIAL_MEMORY = [
-  { name: "memory holds one entry more than the file, which is added at its end", savedFirst: true, keeps: "tail", adds: 1,
+  { name: "the counts differ", savedFirst: true, keeps: "tail", logs: /differ by 1 /,
     arrange: function (sm, sess) { sess.history.push({ type: "delta", text: "never appended" }); } },
-  { name: "the file holds bytes that are no text", savedFirst: true, keeps: "tail", adds: 1,
+  { name: "the file holds bytes that are no text", savedFirst: true, keeps: "tail",
     arrange: function (sm, sess, file) {
       fs.appendFileSync(file, Buffer.from([0xff, 0xfe, 0x0a]));
       sess.history.push({ type: "delta", text: "never appended" });
@@ -270,7 +270,6 @@ PARTIAL_MEMORY.forEach(function (row, index) {
       } else {
         assert.equal(JSON.parse(after.subarray(0, after.indexOf(10)).toString("utf8")).title, "renamed");
         var kept = row.keeps === "all" ? before : before.subarray(before.indexOf(10) + 1);
-        if (row.adds) kept = Buffer.concat([kept, Buffer.from(JSON.stringify(sess.history[sess.history.length - 1]) + "\n")]);
         assert.ok(rest.equals(kept), "the entries in the file changed");
       }
       if (row.logs) {
@@ -443,3 +442,129 @@ test("a session that never gets an id is trimmed as ever", function () {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+// Opening a session that has no id marks its empty memory as loaded. When the
+// id comes back, the file it names still holds everything it held.
+
+function processorFor(sm, cwd) {
+  return require("../lib/sdk-message-processor").attachMessageProcessor({
+    sm: sm, send: function () {}, slug: "test-slug", cwd: cwd,
+    pushModule: null, getNotificationsModule: function () { return null; },
+    adapter: { vendor: "claude" }, onProcessingChanged: function () {}, opts: {},
+  });
+}
+
+function signInFails(processor, sess) {
+  sess.responsePreview = ""; // a started query sets it; no query runs here
+  processor.processSDKMessage(sess, { yokeType: "text_delta", text: LOGIN_REPLY });
+  processor.processSDKMessage(sess, { yokeType: "result", cost: 0, sessionId: sess.cliSessionId });
+  assert.equal(sess.cliSessionId, null);
+}
+
+function say(sm, sess, text) {
+  var message = { type: "user_message", text: text };
+  sm.recordHistoryEntry(sess, message);
+  sm.appendToSessionFile(sess, message);
+}
+
+[
+  { name: "after a restart, with a message", restart: true, message: "the next message" },
+  { name: "after a restart, without a message", restart: true },
+  { name: "taken out of memory while the id is missing", message: "the next message" },
+].forEach(function (row) {
+  test("a stored conversation opened while it has no id keeps its file: " + row.name, async function () {
+    var tmpHome = makeTempHome();
+    var realLog = console.log;
+    console.log = function () {};
+    try {
+      var sm = makeSessionManager(tmpHome);
+      var sess = sm.createSessionRaw({ vendor: "claude" });
+      sess.cliSessionId = "sess-reopened";
+      sm.saveSessionFile(sess);
+      var earlier = deltas("entry-", 50);
+      earlier.forEach(function (entry) { sm.sendAndRecord(sess, entry); });
+      await wait();
+      if (row.restart) {
+        sm = makeSessionManager(tmpHome);
+        sess = Array.from(sm.sessions.values()).find(function (x) { return x.cliSessionId === "sess-reopened"; });
+      } else {
+        sm.loadSessionHistory(sess);
+      }
+      var processor = processorFor(sm, tmpHome);
+      signInFails(processor, sess);
+      await wait();
+      if (!row.restart) {
+        sm.forceEvictToLimit(0);
+        assert.equal(sess._historyLoaded, false);
+      }
+      var base = path.join(tmpHome, "console", "sessions");
+      var before = labelsInFile(base, "sess-reopened");
+      assert.deepEqual(before.slice(0, 50), labelsOf(earlier));
+
+      sm.loadSessionHistory(sess);
+      if (row.message) say(sm, sess, row.message);
+      processor.processSDKMessage(sess, { sessionId: "sess-reopened" });
+      await wait();
+      assert.deepEqual(labelsInFile(base, "sess-reopened"), before.concat(row.message ? [row.message] : [], "session_id"));
+    } finally {
+      console.log = realLog;
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+});
+
+[{ name: "a short session", entries: 3 }, { name: "a long session", entries: 1100 }].forEach(function (row) {
+  test("a new id whose write fails once leaves nothing twice: " + row.name, async function () {
+    var tmpHome = makeTempHome();
+    var realError = console.error;
+    var realLog = console.log;
+    console.error = function () {};
+    console.log = function () {};
+    try {
+      var sm = makeSessionManager(tmpHome);
+      var sess = longSessionOf(sm, "sess-login", row.entries);
+      await wait();
+      var processor = processorFor(sm, tmpHome);
+      signInFails(processor, sess);
+      say(sm, sess, "the next message");
+      var restore = failOnce("renameSync", "sess-after-login");
+      processor.processSDKMessage(sess, { sessionId: "sess-after-login" });
+      restore();
+      sm.sendAndRecord(sess, { type: "delta", text: "one more" });
+      sm.saveSessionFile(sess);
+      await wait();
+      var file = findSessionFile(path.join(tmpHome, "console", "sessions"), "sess-after-login");
+      var lines = fs.readFileSync(file, "utf8").trim().split("\n").slice(1);
+      assert.equal(new Set(lines).size, lines.length, "an entry stands twice");
+    } finally {
+      console.error = realError;
+      console.log = realLog;
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+});
+
+test("a resume with an empty history over an existing file keeps its entries", function () {
+  var tmpHome = makeTempHome();
+  try {
+    var sm = makeSessionManager(tmpHome);
+    var sess = longSessionOf(sm, "sess-resumed-empty", 3);
+    sm.saveSessionFile(sess);
+    var base = path.join(tmpHome, "console", "sessions");
+    // A file no listed session names, so the resume makes the session anew.
+    var stored = findSessionFile(base, "sess-resumed-empty");
+    fs.copyFileSync(stored, path.join(path.dirname(stored), "sess-unlisted.jsonl"));
+    sm.resumeSession("sess-unlisted", { history: [], activate: false });
+    assert.deepEqual(labelsInFile(base, "sess-unlisted"), labelsOf(deltas("entry-", 3)));
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+function longSessionOf(sm, id, count) {
+  var sess = sm.createSessionRaw({ vendor: "claude" });
+  sess.cliSessionId = id;
+  sm.saveSessionFile(sess);
+  deltas("entry-", count).forEach(function (entry) { sm.sendAndRecord(sess, entry); });
+  return sess;
+}
