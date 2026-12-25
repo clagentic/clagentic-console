@@ -146,3 +146,44 @@ test("the new-loop form waits for its answer", async function (t) {
     mod.closeRalphWizard();
   }
 });
+
+// The page's discard and start name the draft that was on screen when the person
+// asked, whatever is there by the time they answer.
+var NAMING = [
+  { name: "a discard from the preview", press: "ralph-preview-delete", sends: "ralph_wizard_cancel", answers: true },
+  { name: "a start from the preview", press: "ralph-preview-run", sends: "loop_start" },
+];
+
+test("the page names the draft it discards or starts, and leaves the bar to the server", async function (t) {
+  await dom.setupToolsEnv(t);
+  global.location = { pathname: "/p/test/", hash: "" };
+  global.requestAnimationFrame = function (fn) { fn(); return 0; };
+  global.document.querySelectorAll = function () { return []; };
+  var element = byId();
+  var sent = [];
+  (await import(dom.moduleUrl("ws-ref.js"))).setWs({ readyState: 1, send: function (body) { sent.push(JSON.parse(body)); } });
+  var store = (await import(dom.moduleUrl("store.js"))).store;
+  var mod = await import(dom.moduleUrl("app-loop-ui.js"));
+  mod.initLoopUi();
+  var bar = element("ralph-sticky");
+  for (var row of NAMING) {
+    await t.test(row.name, async function () {
+      sent.length = 0;
+      bar.innerHTML = "the bar";
+      bar.className = "";
+      store.set({ wizardData: { loopId: "loop_seen" } });
+      var looked;
+      global.fetch = function () {
+        looked = Promise.resolve({ json: function () { return { dirty: false }; } });
+        return looked;
+      };
+      click(element(row.press));
+      store.set({ wizardData: { loopId: "loop_later" } });
+      if (row.answers) click(global.document.body.querySelectorAll(".confirm-delete")[0]);
+      for (var turn = 0; turn < 10; turn++) await Promise.resolve();
+      assert.deepEqual(sent.map(function (m) { return [m.type, m.loopId]; }), [[row.sends, "loop_seen"]]);
+      assert.equal(bar.innerHTML, "the bar");
+      assert.equal(bar.classList.contains("hidden"), false);
+    });
+  }
+});

@@ -412,7 +412,7 @@ var rows = [
         loop.loopState.currentSessionId = a.localId;
         stopLoopNow(loop);
       } else {
-        loop.loopState.craftingSessionId = a.localId;
+        Object.assign(loop.loopState, { phase: "crafting", loopId: "loop_draft", craftingSessionId: a.localId });
         loop.handleLoopMessage({}, { type: "ralph_cancel_crafting" });
       }
       await pause();

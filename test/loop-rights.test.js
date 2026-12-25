@@ -445,10 +445,11 @@ test("a loop made through the console says who made it", async function () {
 
 // The loop module alone, with the console's own rights: os-users mode needs a
 // second account for anything that reads a loop's files, and these read none.
-function bareEngine(osUsers, noRights) {
+function bareEngine(osUsers, noRights, prepare) {
   var noop = function () {};
   var said = [];
   var repo = fs.mkdtempSync(path.join(server.home, "bare-"));
+  if (prepare) prepare(repo);
   var made = require("../lib/project-loop").attachLoop({
     cwd: repo, slug: "alpha", osUsers: osUsers,
     rights: noRights ? null : require("../lib/rights").createRights({
@@ -734,4 +735,206 @@ test("a move leaves a set-aside schedule, and a refused one takes nothing and ke
   assert.deepEqual(namesIn(betaEngine), before, "there once, with their values");
   assert.deepEqual(namesIn(engine), []);
   assert.ok(fileHas(server.dirs.alpha, line));
+});
+
+// --- Discarding a draft, and whose schedules a saved text is ------------------
+
+var GONE = "Nothing was discarded or started: the prepared loop is no longer the one you saw.";
+var DISCARDS = ["ralph_wizard_cancel", "ralph_cancel_crafting"];
+
+function who(name) { return { alice: alice, bob: bob }[name]; }
+function idOf(name) { return server.people[name].id; }
+
+// A schedule of the loop with `taskId` that `person` made.
+function scheduleOf(taskId, person) {
+  return engine.importSchedule({ name: person + "'s of the task", source: "schedule", linkedTaskId: taskId, cron: "0 4 * * *", enabled: true, personId: idOf(person), madeBy: person }).id;
+}
+
+function answered(person, msg) {
+  person.inbox.length = 0;
+  person.send(msg);
+  return harness.settle(150).then(function () {
+    return person.inbox.filter(function (m) { return m.type === "loop_registry_error"; }).map(function (m) { return m.text; });
+  });
+}
+
+// What a discard or a start may mean, by the state it arrives in.
+var NOT_THE_DRAFT = [
+  { name: "a schedule of another's task is running", state: function (task, mine) { return { active: true, phase: "executing", loopId: mine, loopFilesId: task, personId: idOf("bob") }; } },
+  { name: "a schedule of another's task has run last", state: function (task, mine) { return { phase: "done", loopId: mine, loopFilesId: task, personId: idOf("bob") }; } },
+  { name: "the draft named is another than the one there", named: "loop_seen", state: function (task, mine) { return { phase: "approval", loopId: mine, personId: idOf("bob"), wizardData: { name: "b" } }; } },
+];
+
+test("a discard touches nothing but the draft it means", async function (t) {
+  for (var row of NOT_THE_DRAFT) {
+    for (var type of DISCARDS.concat(row.named ? ["loop_start"] : [])) {
+      await t.test(type + ": " + row.name, async function () {
+        var task = seed();
+        var mine = scheduleOf(task, "bob");
+        setState(row.state(task, mine));
+        var before = snapshot(task);
+        var said = await answered(bob, { type: type, loopId: row.named });
+        assert.equal(snapshot(task), before, "nothing changed");
+        assert.deepEqual(said, [GONE]);
+        setState({});
+      });
+    }
+  }
+});
+
+test("the one user of a console is told when the draft is no longer the one seen", function () {
+  var made = bareEngine(false);
+  Object.assign(made.loopState, { phase: "approval", loopId: "loop_now", wizardData: {} });
+  made.said.length = 0;
+  made.handleLoopMessage({ readyState: 1 }, { type: "ralph_wizard_cancel", loopId: "loop_seen" });
+  assert.deepEqual(made.said.map(function (m) { return m.text; }), [GONE]);
+  assert.equal(made.loopState.loopId, "loop_now");
+});
+
+// A loop made through the console with both texts typed in; its id.
+async function typedLoop(person) {
+  var answer = await formAnswer(person, "ralph_wizard_complete", { data: { name: "typed", task: "t", mode: "own", promptText: "p", judgeText: "j" } });
+  assert.equal(answer.ok, true, answer.text);
+  await harness.settle(50);
+  return engine.loopState.loopId;
+}
+
+test("a draft of one's own goes with its folder, named or not", async function (t) {
+  for (var row of [["named", true], ["by a page that names none", false]]) {
+    await t.test(row[0], async function () {
+      seed();
+      setState({});
+      var id = await typedLoop(bob);
+      assert.deepEqual(await answered(bob, { type: "ralph_wizard_cancel", loopId: row[1] ? id : undefined }), []);
+      assert.equal(engine.loopState.phase, "idle");
+      assert.ok(!fs.existsSync(loopDirOf(id)));
+    });
+  }
+});
+
+test("a draft whose record was removed is still its maker's to discard", async function () {
+  seed();
+  setState({ personId: idOf("alice") });
+  var id = await typedLoop(bob);
+  await answered(bob, { type: "loop_registry_remove", id: id });
+  assert.deepEqual(await answered(bob, { type: "ralph_wizard_cancel", loopId: id }), []);
+  assert.ok(!fs.existsSync(loopDirOf(id)));
+});
+
+test("discarding a new loop leaves the session of the draft before alone", async function (t) {
+  seed();
+  var theirs = ctx.sm.createSessionRaw({ ownerId: idOf("alice") });
+  setState({ phase: "crafting", loopId: "loop_before", personId: idOf("alice"), craftingSessionId: theirs.localId, wizardData: {} });
+  var stopped = t.mock.method(ctx.sdk, "stopTurn", function () {});
+  var id = await typedLoop(bob);
+  await answered(bob, { type: "ralph_cancel_crafting", loopId: id });
+  assert.equal(engine.loopState.phase, "idle");
+  assert.equal(stopped.mock.callCount(), 0);
+});
+
+test("the files of a second draft are noticed", async function (t) {
+  t.mock.method(ctx.sdk, "startQuery", function () {});
+  var draftOf = async function () {
+    var answer = await formAnswer(alice, "ralph_wizard_complete", { data: { name: "d", task: "t" } });
+    assert.equal(answer.ok, true, answer.text);
+    return engine.loopState.loopId;
+  };
+  seed();
+  setState({});
+  await draftOf();
+  var second = await draftOf();
+  alice.inbox.length = 0;
+  fs.writeFileSync(path.join(loopDirOf(second), "PROMPT.md"), "p\n");
+  fs.writeFileSync(path.join(loopDirOf(second), "JUDGE.md"), "j\n");
+  await alice.waitFor(function (m) { return m.type === "ralph_files_status" && m.bothReady && m.taskId === second; }, ARRIVES_MS);
+  engine.stopClaudeDirWatch();
+  setState({});
+});
+
+// Drafts the console takes up at its start, whose stored wizard data do not name them.
+var TAKEN_UP = [
+  { name: "a draft saved with another loop's id", wizardData: { name: "d", loopId: "loop_other" }, phase: "approval" },
+  { name: "a draft saved with no id", wizardData: { name: "d" }, phase: "approval" },
+  { name: "a loop found complete in its folder", phase: "idle" },
+];
+
+test("a draft taken up at a start is named by its own id", async function (t) {
+  for (var row of TAKEN_UP) {
+    await t.test(row.name, function () {
+      var made = bareEngine(false, false, function (repo) {
+        var dir = path.join(repo, ".claude", "loops", "loop_taken");
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, "PROMPT.md"), "p\n");
+        fs.writeFileSync(path.join(dir, "LOOP.json"), JSON.stringify({ loopMode: "simple" }));
+        if (row.phase === "idle") return;
+        var loops = path.join(require("../lib/config").CONFIG_DIR, "loops");
+        fs.mkdirSync(loops, { recursive: true });
+        fs.writeFileSync(path.join(loops, require("../lib/utils").resolveEncodedFile(loops, repo, ".json") + ".json"),
+          JSON.stringify({ phase: row.phase, loopId: "loop_taken", wizardData: row.wizardData }));
+      });
+      made.said.length = 0;
+      made.sendConnectionState({ readyState: 1 });
+      var phase = made.said.filter(function (m) { return m.type === "ralph_phase"; })[0];
+      assert.equal(phase.wizardData.loopId, "loop_taken");
+    });
+  }
+});
+
+// Each way the text or settings of Alice's task are saved by her.
+var SAVES = [
+  { name: "its text", msg: function (task) { return { type: "loop_registry_save_files", id: task, prompt: "changed" }; } },
+  { name: "its settings", msg: function (task) { return { type: "loop_registry_save_files", id: task, settings: { model: "m" } }; } },
+  { name: "a start with settings", state: draft, msg: function () { return { type: "loop_start", settings: { model: "m" } }; } },
+];
+
+test("saving a task leaves each schedule of it with the person who made it", async function (t) {
+  for (var row of SAVES) {
+    await t.test(row.name, async function () {
+      var task = seed();
+      var hers = scheduleOf(task, "alice");
+      var his = scheduleOf(task, "bob");
+      setState(row.state ? row.state(task) : {});
+      await answered(alice, row.msg(task));
+      assert.deepEqual([task, hers, his].map(function (id) { return recordOf(id).personId; }), [idOf("alice"), idOf("alice"), idOf("bob")]);
+      setState({});
+    });
+  }
+});
+
+var SHARED_TEXT = [
+  { name: "a schedule of somebody else is named, and a no saves nothing", say: false, asks: 1 },
+  { name: "with a yes it is saved", say: true, asks: 1 },
+  { name: "schedules that are the reader's or nobody's are not asked about", say: false, others: false, asks: 0 },
+  { name: "the one user of a console is asked nothing", say: false, me: null, asks: 0 },
+];
+
+test("before a text is saved the page names whose schedules use it", async function (t) {
+  var { store } = await import("../lib/public/modules/store.js");
+  var people = await import("../lib/public/modules/loop-people.js");
+  var had = globalThis.window;
+  try {
+    for (var row of SHARED_TEXT) {
+      await t.test(row.name, function () {
+        var asked = [];
+        globalThis.window = { confirm: function (text) { asked.push(text); return row.say; } };
+        store.set({ myUserId: row.me === null ? null : "me" });
+        var records = [
+          { id: "loop_t", personId: "me" },
+          { id: "s1", source: "schedule", linkedTaskId: "loop_t", name: "nightly", personId: row.others === false ? "me" : "bob", takenBy: "Bob" },
+          { id: "s2", source: "schedule", linkedTaskId: "loop_t", name: "nobody's" },
+          { id: "s3", source: "schedule", linkedTaskId: "loop_else", name: "elsewhere", personId: "bob" },
+        ];
+        var go = people.confirmTextChange(records[0], records, "loop_t");
+        assert.equal(go, row.asks ? row.say : true);
+        assert.equal(asked.length, row.asks);
+        if (row.asks) {
+          assert.match(asked[0], /- nightly, Bob\n/);
+          assert.doesNotMatch(asked[0], /nobody|elsewhere/);
+        }
+      });
+    }
+  } finally {
+    globalThis.window = had;
+    store.set({ myUserId: null });
+  }
 });

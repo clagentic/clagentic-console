@@ -2123,6 +2123,18 @@ LOOP_PERSON_ROWS.push(
   } });
 });
 
+LOOP_PERSON_ROWS.push({ id: "saving a task leaves another's schedule of it with them, who takes the new text on before it runs", drive: function () {
+  var h = loopCase(U_GROUPED);
+  var theirs = h.engine.loopRegistry.register({ name: "theirs", cron: "0 0 1 1 *", source: "schedule", linkedTaskId: "loop_rec", personId: "u-" + PLAIN.name });
+  answering(h, PLAIN)({ type: "loop_registry_update", id: theirs.id, data: { cron: "0 0 1 1 *" } });
+  answering(h, GROUPED)({ type: "loop_registry_save_files", id: "loop_rec", prompt: "the new text" });
+  assert.equal(h.engine.loopRegistry.getById(theirs.id).personId, "u-" + PLAIN.name);
+  h.engine.loopRegistry.getById(theirs.id).nextRunAt = Date.now() - 1000;
+  withSetpriv(function () { withoutWatchdogs(function () { h.engine.loopRegistry.startTimer(); h.engine.loopRegistry.stopTimer(); }); });
+  assert.equal(h.made.length, 0, "nothing runs");
+  assert.match(h.engine.loopRegistry.getById(theirs.id).lastRunResult, FILES_CHANGED);
+} });
+
 // A schedule moved by somebody through the console's own handler and server:
 // it becomes the mover's, who is told in os-users mode only.
 [
@@ -2704,10 +2716,12 @@ function assertAs(calls, acct) {
   { id: "they start it", msg: { type: "loop_start", maxIterations: 1, settings: { model: "m" } } },
   { id: "they run it again", msg: { type: "loop_registry_rerun", id: "loop_rec" } },
   { id: "they schedule it", msg: { type: "schedule_create", data: { name: "s", taskId: "loop_rec", cron: "0 0 1 1 *" } } },
-  { id: "they cancel it", msg: { type: "ralph_wizard_cancel" } },
+  // Only a loop that is being prepared can be discarded.
+  { id: "they cancel it", phase: "approval", msg: { type: "ralph_wizard_cancel" } },
 ].forEach(function (row) {
   LOOP_PERSON_ROWS.push({ id: "a person's files are handled by a process of their account when " + row.id, drive: function () {
     var h = loopCase(U_GROUPED);
+    if (row.phase) h.engine.loopState.phase = row.phase;
     var from = filesCalls().length;
     var send = personSocket(h, GROUPED);
     var touched = consoleTouches(h.repo, function () { send(row.msg); });
