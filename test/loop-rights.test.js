@@ -1045,3 +1045,26 @@ test("the judge's reason goes to who may read its session, and the ending carrie
     });
   }
 });
+
+var CONTENTS = [
+  { name: "opened", msg: function (id) { return { type: "loop_registry_files", id: id }; }, content: [1, 0, 0], result: [0, 0, 0] },
+  { name: "saved", msg: function (id) { return { type: "loop_registry_save_files", id: id, prompt: "changed" }; }, content: [1, 1, 0], result: [1, 0, 0] },
+];
+
+test("a loop's files are sent to who opened them, and after a save to who has the permission", async function (t) {
+  for (var row of CONTENTS) {
+    await t.test(row.name, async function () {
+      var id = seed();
+      setState({});
+      var pages = [alice, bob, carol];
+      await arrived(pages);
+      pages.forEach(function (p) { p.inbox.length = 0; });
+      alice.send(row.msg(id));
+      await harness.settle(200);
+      await arrived(pages);
+      function count(type) { return pages.map(function (p) { return p.inbox.filter(function (m) { return m.type === type; }).length; }); }
+      assert.deepEqual(count("loop_registry_files_content"), row.content);
+      assert.deepEqual(count("loop_registry_save_files_result"), row.result);
+    });
+  }
+});
