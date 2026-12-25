@@ -776,26 +776,36 @@ async function nobodysSession(processing) {
   return env;
 }
 
+var OWNED_NOW_SAID = "This session has an owner now, so your message was not sent.";
+
 var ENDINGS = [
   { name: "the question is cancelled", act: function () { click(".confirm-cancel"); } },
   { name: "the question is closed", act: function () { click(".overlay-close"); } },
   { name: "the connection is lost and the session is shown again", act: function (env) { env.takeover.handleTakeoverSessionShown({ needsOwner: true }); } },
-  { name: "another person was first", act: function (env) { env.answer("session_has_owner", { mine: false }); }, note: /has an owner now/ },
-  { name: "another person was first after the yes", act: function (env) { click(".confirm-ok"); env.answer("session_has_owner", { mine: false }); }, note: /has an owner now/, yes: true },
+  { name: "another person was first", act: function (env) { env.answer("session_has_owner", { mine: false }); }, says: OWNED_NOW_SAID },
+  { name: "another person was first after the yes", act: function (env) { click(".confirm-ok"); env.answer("session_has_owner", { mine: false }); }, says: OWNED_NOW_SAID, yes: true },
   { name: "the server refuses", act: function (env) { click(".confirm-ok"); env.answer("session_takeover_refused", { text: "This session is not available." }); }, note: /not available/, yes: true },
+  { name: "there is no connection for the yes", act: function (env) { env.ctx.ws.readyState = 3; click(".confirm-ok"); }, says: "Not connected: your message was not sent." },
+  {
+    title: "a message into a session of nobody is said not to be sent when another person's typing has replaced it and the session gets an owner",
+    act: function (env) { env.input.handleInputSync("their words"); env.answer("session_has_owner", { mine: false }); },
+    composer: "their words",
+    says: OWNED_NOW_SAID,
+  },
 ];
 
 ENDINGS.forEach(function (row) {
-  test("a message into a session of nobody stays in the composer when " + row.name, async function () {
+  test(row.title || "a message into a session of nobody stays in the composer when " + row.name, async function () {
     var env = await nobodysSession(false);
     assert.match(inPage(".confirm-text").textContent, /belongs to nobody[\s\S]*your browser and your tool servers[\s\S]*- nightly report/);
     row.act(env);
-    assert.equal(env.ctx.inputEl.value, "carry on");
+    assert.equal(env.ctx.inputEl.value, row.composer || "carry on");
     assert.deepEqual(env.shown, []);
     assert.equal(chat(env).length, 1, "nothing more was sent");
     assert.equal(frames(env, "take_over_session").length, row.yes ? 1 : 0);
     assert.equal(inPage(".confirm-text"), null, "no question is left");
     if (row.note) assert.match(env.notes.join("\n"), row.note);
+    if (row.says) assert.deepEqual(env.notes, [row.says]);
   });
 });
 
@@ -846,7 +856,8 @@ STOPS.forEach(function (row) {
   test("while a turn runs the page stops it and then asks again: " + row.name, async function () {
     var env = await nobodysSession(true);
     env.store.set({ processing: row.own });
-    assert.match(inPage(".confirm-text").textContent, /a turn is running/);
+    assert.equal(inPage(".confirm-text").textContent, "This session belongs to nobody and a turn is running in it, so it cannot be taken over now. " +
+      "Stop the turn, and you are asked about taking it over. Your message has not been sent.");
     if (row.before) row.before(env);
     click(".confirm-ok");
     assert.equal(frames(env, "stop").length, 1);
@@ -868,7 +879,8 @@ test("a turn that cannot be stopped is said to end by itself, with no stop offer
   var env = await nobodysSession(false);
   env.answer("session_unowned", { processing: true, stoppable: false, scheduled: [] });
   assert.equal(inPage(".confirm-text"), null);
-  assert.match(env.errors.join("\n"), /ends by itself\. Send your message again/);
+  assert.deepEqual(env.errors, ["This session belongs to nobody, and a turn the agent started itself is running in it. It cannot be " +
+    "stopped from here and ends by itself. Your message was not sent. Send it again once the turn has ended."]);
   assert.equal(env.ctx.inputEl.value, "carry on");
   env.answer("done");
   assert.equal(chat(env).length, 1);
