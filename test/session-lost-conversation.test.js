@@ -182,6 +182,11 @@ async function harness(row) {
       });
     },
     cancel: function (id) { handler.handleUserMessage(people[0] || {}, { type: "cancel_queued_message", messageId: id }); },
+    reread: function () {
+      reload.forEach(function (m) { delete require.cache[require.resolve(m)]; });
+      var again = require("../lib/sessions").createSessionManager({ cwd: tmpHome, send: noop, sendTo: noop, sendEach: noop });
+      return Array.from(again.sessions.values()).find(function (s) { return s.cliSessionId === OLD_ID; });
+    },
     send: function (msg) { handler.handleUserMessage(people[0] || {}, Object.assign({ type: "message" }, msg)); },
     entries: function (type) { return session.history.filter(function (h) { return h.type === type; }); },
     returned: function () { return out.toSession.filter(function (m) { return m.type === "queued_message_cancelled"; }); },
@@ -556,6 +561,19 @@ function bothBack(h) {
     check: function (h) { assert.deepEqual(pushedTexts(h), ["/review 12", "waiting message"]); takenOnce(h, ID_W, "waiting message"); } },
   { name: "a command that is the only message", history: [], run: function (h) { h.send({ text: "/review 12" }); },
     check: function (h) { assert.deepEqual(pushedTexts(h), ["/review 12"]); } },
+  { name: "a text that came back is not sent with its correction, also after a restart", second: function (id, q) { q.failed(id); },
+    run: async function (h, row) {
+      h.send({ text: "returned once", messageId: ID_S });
+      await settle();
+      h.send({ text: "returned twice" });
+      await settle();
+      // A restarted console reads the ids back from the session file.
+      h.session.givenBack = h.reread().givenBack;
+      assert.equal(h.session.givenBack.length, 2);
+      delete row.second;
+      h.send({ text: "changed message" });
+    },
+    check: function (h) { assert.deepEqual(pushedTexts(h), [together("changed message")]); } },
   { name: "a shared session that cannot go on gives the text back to its author alone", people: ["a", "b"], history: answeredBy({ type: "delta", text: "hello" }),
     run: function (h) { h.send({ text: "mine", pastes: [PASTE], images: [{ mediaType: "image/png", data: "aGk=" }], messageId: ID_S }); },
     check: function (h) {

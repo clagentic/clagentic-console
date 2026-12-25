@@ -670,7 +670,7 @@ test("every value a session's file can hold is taken over by a copy or left out 
     // Marks and state of the one session.
     "bookmarked", "archived", "keepAlive", "promptRemindersOff", "favoriteOrder", "sessionName", "endedBy",
     "endedAt", "loop", "pendingAutoResume", "pendingAutoResumeReason", "pendingAutoResumeAgents", "identity",
-    "queuedChat",
+    "queuedChat", "givenBack",
   ];
   var written = require("./helpers/source-body").bodyOf(fs.readFileSync(path.join(__dirname, "..", "lib", "sessions.js"), "utf8"), "function buildMetaLine");
   var first = /var metaObj = \{([^}]*)\}/.exec(written)[1];
