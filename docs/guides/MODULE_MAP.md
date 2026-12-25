@@ -57,6 +57,7 @@ Wires all modules, sets up session manager and SDK bridge, dispatches messages.
 | `project-connection.js` | WebSocket connection setup, initial state sync, session restore, presence |
 | `project-http.js` | All HTTP routes: image serving, file upload, push, skills, git status, info |
 | `data-folder.js` | Who may reach what in the console's data folder: the mode a save leaves, the closing of its entries (and of the console's own names in the folder above) before other accounts may pass through in os-users mode, and the log lines when one cannot be closed. Used by `config.js` and `yoke/adapters/worker-access.js` |
+| `ca-certificate.js` | The CA certificate offered to a new device: finds the file (the saved `caPath`, else mkcert's default place), checks that it issued the certificate in use, and gives back the certificate as PEM with its SHA-256 fingerprint. Used by `daemon.js` at start |
 | `lite-run.js` | The one place that starts `clagentic-lite` for a project: the account it runs as, which projects are enrolled without being asked, and what is told when it cannot |
 | `project-shares.js` | Access to a project's folder in os-users mode: who is given it, by which account, and who it is taken from (`setfacl`, `getfacl`) |
 | `file-access-report.js` | What is told in os-users mode when the access to a project's files did not follow a change: who keeps it, who did not get it, what was left out |
