@@ -44,6 +44,8 @@ var server;
 var project;
 var consoleHome;
 var codexForkIds = 0;
+var codexTurns = [];
+var codexQueries = [];
 
 test.before(async function () {
   server = await harness.start({
@@ -59,9 +61,22 @@ test.before(async function () {
     ],
     beforeServer: function () {
       browsers.standIns();
+      var codexAdapter = require("../lib/yoke/adapters/codex");
+      var createAdapter = codexAdapter.createCodexAdapter;
+      codexAdapter.createCodexAdapter = function () {
+        var adapter = createAdapter.apply(this, arguments);
+        var createQuery = adapter.createQuery;
+        adapter.createQuery = function (queryOpts) {
+          codexQueries.push(queryOpts.adapterOptions.CODEX);
+          return createQuery.apply(adapter, arguments);
+        };
+        return adapter;
+      };
       var AppServer = require("../lib/yoke/codex-app-server").CodexAppServer;
       var send = AppServer.prototype.send;
-      AppServer.prototype.send = function (method) {
+      AppServer.prototype.send = function (method, params) {
+        if (method === "turn/start") codexTurns.push(params);
+        if (method === "model/list") return Promise.resolve({ data: [{ model: "m", isDefault: true }, { model: "model-own" }] });
         if (method === "thread/list") return Promise.resolve({ data: [{ id: THREAD, preview: "typed into Codex in a terminal", createdAt: 1, updatedAt: 2 }] });
         if (method === "thread/fork") return Promise.resolve({ thread: { id: "codex-copy-" + (++codexForkIds), turns: [{ id: "turn-1" }] } });
         return send.apply(this, arguments);
@@ -135,11 +150,13 @@ function withTurn(userKey, name, more, slug) {
 async function fork(userKey, made, slug) {
   var client = await connect(userKey, slug);
   await answerTo(client, { type: "switch_session", id: made.session.localId }, ["session_switched"]);
+  await harness.settle(100);
   var count = manager(slug).sessions.size;
+  var from = client.inbox.length;
   var answer = await answerTo(client, { type: "fork_session", uuid: made.uuid }, ["fork_complete", "error"]);
   await harness.settle(200);
   var said = client.inbox.filter(function (m) { return m.type === "fork_complete" || m.type === "error"; });
-  return { client: client, answer: answer, said: said, added: manager(slug).sessions.size - count, copy: answer.sessionId && manager(slug).sessions.get(answer.sessionId) };
+  return { client: client, answer: answer, said: said, after: client.inbox.slice(from), added: manager(slug).sessions.size - count, copy: answer.sessionId && manager(slug).sessions.get(answer.sessionId) };
 }
 
 function sessionOf(cliSessionId, slug) {
@@ -416,20 +433,104 @@ test("the copy of a fork belongs to the person who forks, who can open it", asyn
   });
 });
 
-test("a copy takes the settings file and the forker's own approvals, or is not made", async function () {
+// The settings a session holds of its own, and saved defaults that differ from each.
+var CLAUDE_OWN = {
+  agentName: "agent-a", model: "model-own", effort: "high", betas: [], thinking: "enabled", thinkingBudget: 4321,
+  promptExpiryMinutes: 7,
+};
+var CODEX_OWN = {
+  model: "model-own", effort: "high", codexApproval: "never", codexSandbox: "read-only", codexWebSearch: "live",
+};
+var SAVED = {
+  _savedDefaultEffort: "low", _savedDefaultBetas: ["beta-default"], _savedDefaultThinking: "disabled",
+  _savedDefaultThinkingBudget: 1111, _savedDefaultCodexApproval: "on-request", _savedDefaultCodexSandbox: "workspace-write",
+  _savedDefaultCodexWebSearch: "cached",
+};
+var SETTING_KEYS = Object.keys(Object.assign({}, CLAUDE_OWN, CODEX_OWN));
+
+function settingsOf(session) {
+  return Object.fromEntries(SETTING_KEYS.map(function (key) { return [key, session[key] === null ? undefined : session[key]]; }));
+}
+
+// What a session made now, with nothing of its own, is given.
+function defaultSettings() {
+  return settingsOf(manager().createSessionRaw({}));
+}
+
+// The meta line of a session's file, as it is on disk now.
+function metaOf(session) {
+  manager().flushSessionBuffer(session);
+  return JSON.parse(fs.readFileSync(path.join(manager().sessionsDir, session.cliSessionId + ".jsonl"), "utf8").split("\n")[0]);
+}
+
+// The project's sessions as a console started now would load them.
+function restarted() {
+  var sm = require("../lib/sessions").createSessionManager({ cwd: project, send: function () {}, sendTo: function () {}, sendEach: function () {} });
+  assert.equal(sm.sessionsDir, manager().sessionsDir);
+  return sm;
+}
+
+function afterRestart(cliSessionId) {
+  return Array.from(restarted().sessions.values()).filter(function (s) { return s.cliSessionId === cliSessionId; })[0];
+}
+
+function savedDefaults(t, values) {
+  var sm = manager();
+  var before = Object.assign({}, sm);
+  Object.assign(sm, values);
+  t.after(function () { Object.keys(values).forEach(function (key) { sm[key] = before[key]; }); });
+}
+
+function toldCodex(message) { return [message.approval, message.sandbox, message.webSearch]; }
+
+async function firstCodexTurn(session) {
+  var before = codexTurns.length;
+  var thread = (await browsers.codexTurn(server, "p", session)).call.params;
+  var turn = await browsers.until(function () { return codexTurns[before]; });
+  // Web search is handed to the agent's adapter with the query.
+  return [thread.approvalPolicy, thread.sandbox, codexQueries[codexQueries.length - 1].webSearchMode, thread.model, turn.effort];
+}
+
+test("a copy takes the session's own settings and the settings file, never what was allowed, or is not made", async function (t) {
+  savedDefaults(t, Object.assign({ _savedDefaultMode: "default" }, SAVED));
   var settings = transcripts.write(path.join(SANDBOX, "settings.json"), "{\"permissions\":{\"deny\":[\"Bash\"]}}");
   var rows = [
-    { name: "with its file", vendor: "claude", gone: false },
+    { name: "Claude settings of its own", vendor: "claude", own: CLAUDE_OWN },
+    { name: "Codex settings of its own", vendor: "codex", own: CODEX_OWN },
+    { name: "another's Codex settings", vendor: "codex", forker: "bob", own: Object.assign({ promptExpiryMinutes: 7 }, CODEX_OWN), dropped: ["promptExpiryMinutes"] },
+    { name: "another's prompt expiry, by an ordinary user", vendor: "claude", forker: "bob", own: CLAUDE_OWN, dropped: ["promptExpiryMinutes"] },
+    { name: "another's prompt expiry, by an administrator", vendor: "claude", own: { promptExpiryMinutes: 0 } },
+    { name: "nothing of its own", vendor: "claude", own: {} },
+    { name: "Codex with nothing of its own", vendor: "codex", own: {} },
+    // The mode of the source, the project's default, and the copy's.
+    { name: "plan", mode: "plan", project: "auto", want: "plan" },
+    { name: "default", mode: "default", project: "bypassPermissions", want: "default" },
+    { name: "dontAsk", mode: "dontAsk", project: "acceptEdits", want: "dontAsk" },
+    { name: "acceptEdits against auto", mode: "acceptEdits", project: "auto", want: "acceptEdits" },
+    { name: "auto against bypassPermissions", mode: "auto", project: "bypassPermissions", want: "auto" },
+    { name: "auto against default", mode: "auto", project: "default", want: "default" },
+    { name: "auto against plan", mode: "auto", project: "plan", want: "plan" },
+    { name: "auto against acceptEdits", mode: "auto", project: "acceptEdits", want: "acceptEdits" },
+    { name: "bypassPermissions against acceptEdits", mode: "bypassPermissions", project: "acceptEdits", want: "acceptEdits" },
+    { name: "bypassPermissions against itself", mode: "bypassPermissions", project: "bypassPermissions", want: "default" },
     { name: "with its file gone", vendor: "claude", gone: true },
     { name: "Codex with its file gone", vendor: "codex", gone: true },
   ];
   await everyRow(rows, async function (row) {
-    var made = withTurn("alice", row.name, { vendor: row.vendor });
+    var vendor = row.vendor || "claude";
+    var forker = row.forker || "admin";
+    var made = withTurn("alice", "copied: " + row.name, { vendor: vendor });
+    Object.assign(made.session, row.own || {});
     made.session.settingsFile = row.gone ? path.join(SANDBOX, "no-such-settings.json") : settings;
-    made.session.permissionMode = "bypassPermissions";
+    made.session.permissionMode = row.mode || "default";
     made.session.allowedTools.Bash = true;
-    // An administrator can open any copy, so each row is about the copy alone.
-    var forked = await fork("admin", made);
+    manager()._savedDefaultMode = row.project || "default";
+    var expected = defaultSettings();
+    var own = Object.assign({}, row.own);
+    (row.dropped || []).forEach(function (key) { delete own[key]; });
+    Object.assign(expected, own);
+
+    var forked = await fork(forker, made);
     if (row.gone) {
       assert.deepEqual(forked.said.map(function (m) { return m.type; }), ["error"], row.name + ": one message");
       assert.match(forked.answer.text, /^Fork failed: .*settings file/, row.name);
@@ -437,10 +538,59 @@ test("a copy takes the settings file and the forker's own approvals, or is not m
       return;
     }
     assert.equal(forked.answer.type, "fork_complete", row.name + ": " + forked.answer.text);
-    assert.equal(forked.copy.settingsFile, settings, row.name);
-    assert.notEqual(forked.copy.permissionMode, "bypassPermissions", row.name);
-    assert.deepEqual(Object.keys(forked.copy.allowedTools), [], row.name);
+    var copy = forked.copy;
+    assert.equal(copy.ownerId, server.people[forker].id, "the owner");
+    assert.equal(copy.settingsFile, settings);
+    assert.equal(copy.permissionMode, row.want || "default", "the mode");
+    assert.deepEqual(Object.keys(copy.allowedTools), [], "allowed");
+    assert.deepEqual(settingsOf(copy), expected, "the copy");
+    var meta = metaOf(copy);
+    assert.deepEqual(settingsOf(meta), expected, "its file");
+    assert.equal(meta.permissionMode, row.want || "default", "the mode in its file");
+    if (!row.own) return;
+    var again = afterRestart(copy.cliSessionId);
+    assert.deepEqual(settingsOf(again), expected, "after a restart");
+
+    var config = forked.after.filter(function (m) { return m.type === "config_state"; })[0];
+    assert.ok(config, "a config_state for the copy");
+    if (row.own.model) {
+      assert.deepEqual([config.model, config.effort], [expected.model, expected.effort], "the page");
+    }
+    if (vendor === "claude" && row.own.thinking) {
+      assert.deepEqual([config.betas, config.thinking, config.thinkingBudget], [[], "enabled", 4321], "the page");
+    }
+    if (vendor === "codex" && row.own.codexSandbox) {
+      var codex = forked.after.filter(function (m) { return m.type === "codex_config"; }).pop();
+      assert.ok(codex, "a codex_config for the copy");
+      assert.deepEqual(toldCodex(codex), ["never", "read-only", "live"], "the page");
+      assert.deepEqual(await firstCodexTurn(copy), ["never", "read-only", "live", "model-own", "high"], "the first turn");
+    }
   });
+});
+
+test("every value a session's file can hold is taken over by a copy or left out on purpose", function () {
+  var leftOut = [
+    // Of this record and this conversation.
+    "type", "localId", "cliSessionId", "title", "createdAt", "lastRewindUuid", "turnCount",
+    "titleAutoGenerated", "titleManuallySet", "titleProvisional",
+    // Who it belongs to and how it may be approved: decided by the fork itself.
+    "ownerId", "sessionVisibility", "permissionMode", "allowedTools",
+    // Marks and state of the one session.
+    "bookmarked", "archived", "keepAlive", "promptRemindersOff", "favoriteOrder", "sessionName", "endedBy",
+    "endedAt", "loop", "pendingAutoResume", "pendingAutoResumeReason", "pendingAutoResumeAgents", "identity",
+    "queuedChat",
+  ];
+  var written = require("./helpers/source-body").bodyOf(fs.readFileSync(path.join(__dirname, "..", "lib", "sessions.js"), "utf8"), "function buildMetaLine");
+  var first = /var metaObj = \{([^}]*)\}/.exec(written)[1];
+  var names = Array.from(first.matchAll(/(\w+):/g)).concat(Array.from(written.matchAll(/metaObj\.(\w+)\s*=/g))).map(function (m) { return m[1]; });
+  var codex = require("../lib/codex-values");
+  assert.match(written, /metaObj\[field\] = session\[field\]/);
+  names = names.concat(codex.CODEX_KEYS.map(codex.codexSessionField));
+  var every = Object.fromEntries(names.map(function (name) { return [name, 1]; }));
+  var taken = Object.keys(require("../lib/session-settings").carriedSessionSettings(every));
+  assert.deepEqual(names.filter(function (name) { return taken.indexOf(name) === -1 && leftOut.indexOf(name) === -1; }), [], "in neither");
+  assert.deepEqual(leftOut.filter(function (name) { return taken.indexOf(name) !== -1; }), [], "in both");
+  assert.deepEqual(leftOut.concat(taken).filter(function (name) { return names.indexOf(name) === -1; }), [], "not written");
 });
 
 test("a fork in a project registered through a link holds the conversation", async function () {

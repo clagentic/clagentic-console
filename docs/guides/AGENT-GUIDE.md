@@ -175,6 +175,8 @@ The path must be absolute once resolved, exist, be a regular file and be readabl
 
 The path is saved with the session and passed on every turn, including a resume and a turn after a daemon restart. If the file has since gone missing or become unreadable, the turn fails with an error naming the path; it never runs without the file. A trigger cannot name a settings file.
 
+A session opened by an agent has only the settings the command names; it does not take over the settings file of the session it is opened from.
+
 ## send-input
 
 Sends input to a session. The input becomes the session's next turn. A reaped session is resumed first.
