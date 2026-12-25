@@ -186,6 +186,12 @@ function stopped() {
   ];
 }
 
+function withFirstFrame() {
+  var history = stopped();
+  history.splice(1, 0, { type: "fast_mode_state", state: "off" });
+  return history;
+}
+
 function answeredBy(entry) { return stopped().concat([entry]); }
 
 function withImages() {
@@ -231,6 +237,7 @@ var WAYS = [
 var ANEW = [
   { name: "a first turn that was stopped", history: stopped() },
   { name: "a thrown error in place of the result", history: stopped(), fails: function () { return missingConversation.mark(new Error("Claude Code returned an error result: " + missingText(OLD_ID))); } },
+  { name: "a first turn stopped after the first frame, with its fast mode state", history: withFirstFrame() },
 ];
 
 var KEPT = [
