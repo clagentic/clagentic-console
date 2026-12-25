@@ -993,3 +993,55 @@ test("a loop taken up at a start takes nothing of the draft before", async funct
     });
   }
 });
+
+// A run of Alice's brought to its judge's answer, with a stand-in for the agent.
+var judgedRepo = false;
+async function judged(t, row) {
+  if (!judgedRepo) {
+    var git = function () { require("child_process").execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test"].concat(Array.prototype.slice.call(arguments)), { cwd: server.dirs.alpha, stdio: "ignore" }); };
+    git("init", "-q");
+    git("commit", "-q", "--allow-empty", "-m", "base");
+    judgedRepo = true;
+  }
+  var id = seed();
+  fs.writeFileSync(path.join(loopDirOf(id), "JUDGE.md"), "judge it\n");
+  setState({});
+  var run = [];
+  t.mock.method(ctx.sdk, "startQuery", function (session) { run.push(session); });
+  alice.send({ type: "loop_registry_rerun", id: id });
+  await harness.settle(150);
+  run[0].onQueryComplete(run[0]);
+  run[1].ownerId = server.people.alice.id;
+  run[1].sessionVisibility = row.visibility;
+  run[1].history.push({ type: "delta", text: row.answer });
+  [alice, bob].forEach(function (p) { p.inbox.length = 0; });
+  run[1].onQueryComplete(run[1]);
+  engine.stopLoop();
+  // After a fail the stop is seen when the next iteration would have begun.
+  await harness.settle(row.verdict === "pass" ? 150 : 1300);
+}
+
+var ELSEWHERE = "The judge's reason is in its session, for those who may read it.";
+var VERDICTS = [
+  { name: "a pass in a private session", visibility: "private", answer: "PASS: the word is kestrel", verdict: "pass", bob: ELSEWHERE },
+  { name: "a fail in a private session", visibility: "private", answer: "FAIL: the word is kestrel", verdict: "fail", bob: ELSEWHERE },
+  { name: "a fail in a session the project reads", visibility: "shared", answer: "FAIL: the word is kestrel", verdict: "fail", bob: "the word is kestrel" },
+];
+
+test("the judge's reason goes to who may read its session, and the ending carries none", async function (t) {
+  for (var row of VERDICTS) {
+    await t.test(row.name, async function (t) {
+      await judged(t, row);
+      var reasons = [alice, bob].map(function (p) {
+        return p.inbox.filter(function (m) { return m.type === "loop_verdict"; }).map(function (m) { return [m.verdict, m.summary]; });
+      });
+      assert.deepEqual(reasons, [[[row.verdict, "the word is kestrel"]], [[row.verdict, row.bob]]]);
+      [alice, bob].forEach(function (p) {
+        var ends = p.inbox.filter(function (m) { return m.type === "loop_finished"; });
+        assert.equal(ends.length, 1);
+        assert.equal(ends[0].results.length, 1);
+        assert.equal(JSON.stringify(ends).indexOf("kestrel"), -1);
+      });
+    });
+  }
+});
