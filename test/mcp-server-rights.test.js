@@ -584,6 +584,15 @@ test("a yes for one server does not count for the other of the same name", async
 
 // ---------- mcp.json ----------
 
+test("servers merged for a session are kept by any name", async function (t) {
+  var named = function (name) { return { type: "stdio", command: name }; };
+  var inApp = Object.fromEntries(["__proto__", "constructor", "plain"].map(function (name) { return [name, named(name)]; }));
+  var w = consoleWith(await hostOf(t, false), {}, { inApp: function () { return inApp; } });
+  var merged = (await w.start()).toolServers;
+  assert.equal(Object.getPrototypeOf(merged), null);
+  assert.deepEqual(Object.keys(merged), ["__proto__", "constructor", "plain"]);
+});
+
 test("os-users mode takes no name from a browser's server", function (t) {
   var localMcp = require("../lib/mcp-local").createLocalMcp({ osUsers: true });
   var mcp = require("../lib/project-mcp").attachMcp({

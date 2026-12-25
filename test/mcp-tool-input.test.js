@@ -587,3 +587,12 @@ test("the listing is the earlier one without what zod added to it", function () 
   var listed = z.toJSONSchema(prepareTool(z, schema, function () {}).inputSchema);
   assert.deepEqual([listed.properties, listed.required], [earlier, ["filter"]]);
 });
+
+test("worker rebuild: a server is kept by any name", function () {
+  var sdk = require("@anthropic-ai/claude-agent-sdk");
+  var servers = workerMcp.buildMcpServersFromDescriptors(["__proto__", "constructor", "plain"].map(function (name) {
+    return { serverName: name, tools: [{ name: "t", inputSchema: objectSchema({}) }] };
+  }), sdk, { loadZod: function () { return z; }, createHandler: function () { return function () {}; } });
+  assert.equal(Object.getPrototypeOf(servers), null);
+  assert.deepEqual(Object.keys(servers), ["__proto__", "constructor", "plain"]);
+});

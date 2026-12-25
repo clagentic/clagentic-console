@@ -279,6 +279,19 @@ var mcpRows = [
     },
   },
   {
+    name: "a server named by a reserved word is added like any other or refused, and the others are unchanged",
+    run: async function (t) {
+      var config = { type: "stdio", command: "a" };
+      var refused = await t.mcp({ action: "add", name: "__proto__", config: config });
+      assert.match(refused[0].error, /server name/);
+      await t.mcp({ action: "add", name: "plain", config: config });
+      var added = await t.mcp({ action: "add", name: "constructor", config: config });
+      assert.deepEqual(names(added[0]), ["files", "remote", "plain", "constructor"]);
+      var removed = await t.mcp({ action: "remove", name: "constructor" });
+      assert.deepEqual(names(removed[0]), ["files", "remote", "plain"]);
+    },
+  },
+  {
     name: "AC2 a control during a running turn leaves the turn running",
     run: async function (t) {
       t.server.session.isProcessing = true;
