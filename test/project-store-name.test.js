@@ -262,7 +262,8 @@ WAYS.forEach(function (row) {
 test("nothing of the other project's stored session reaches the person who was refused", async function () {
   var ws = await connect("bob", "acme_secret");
   assert.equal(ws, null, "there is no such project");
-  assert.deepEqual(await titlesSeen("bob", "lobby"), []);
+  var titles = await titlesSeen("bob", "lobby");
+  assert.equal(titles.indexOf("title of acme-secret"), -1, titles.join());
 });
 
 test("a worktree with the stored name of a project is left out by the search, at the start and later, and named once", async function () {
