@@ -216,13 +216,15 @@ function unload(sm, sess) {
 // must leave of the old file ("tail": all but its first line; "all": every byte
 // with a meta line before it; "same": untouched).
 var PARTIAL_MEMORY = [
-  { name: "the counts differ", savedFirst: true, keeps: "tail", logs: /differ by 1 /,
+  { name: "memory holds one entry more than the file, which is added at its end", savedFirst: true, keeps: "tail", adds: 1,
     arrange: function (sm, sess) { sess.history.push({ type: "delta", text: "never appended" }); } },
-  { name: "the file holds bytes that are no text", savedFirst: true, keeps: "tail",
+  { name: "the file holds bytes that are no text", savedFirst: true, keeps: "tail", adds: 1,
     arrange: function (sm, sess, file) {
       fs.appendFileSync(file, Buffer.from([0xff, 0xfe, 0x0a]));
       sess.history.push({ type: "delta", text: "never appended" });
     } },
+  { name: "the counts say the file holds more than memory", savedFirst: true, keeps: "tail", logs: /differ by -1 /,
+    arrange: function (sm, sess) { sess.history.pop(); } },
   { name: "the first line is not a meta line", savedFirst: false, keeps: "all", arrange: function () {} },
   { name: "the first line is not a meta line and the history is not loaded", savedFirst: false, keeps: "all",
     arrange: function (sm, sess) { unload(sm, sess); } },
@@ -258,6 +260,7 @@ PARTIAL_MEMORY.forEach(function (row, index) {
       sess.title = "renamed";
       sm.saveSessionFile(sess);
       if (restore) restore();
+      await new Promise(function (resolve) { setTimeout(resolve, 150); });
 
       var after = fs.readFileSync(file);
       var rest = after.subarray(after.indexOf(10) + 1);
@@ -267,6 +270,7 @@ PARTIAL_MEMORY.forEach(function (row, index) {
       } else {
         assert.equal(JSON.parse(after.subarray(0, after.indexOf(10)).toString("utf8")).title, "renamed");
         var kept = row.keeps === "all" ? before : before.subarray(before.indexOf(10) + 1);
+        if (row.adds) kept = Buffer.concat([kept, Buffer.from(JSON.stringify(sess.history[sess.history.length - 1]) + "\n")]);
         assert.ok(rest.equals(kept), "the entries in the file changed");
       }
       if (row.logs) {
@@ -355,6 +359,86 @@ test("a changed conversation id leaves the buffered entry in the old file and wr
     var old = textsIn(findSessionFile(base, "sess-old-id"));
     assert.equal(old.length, 1101);
     assert.equal(old[1100], "just-recorded");
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+// The reply "Not logged in" takes the conversation id away; a later frame
+// brings an id back. What was recorded in between reaches the file.
+
+function wait() { return new Promise(function (resolve) { setTimeout(resolve, 150); }); }
+
+function labelsOf(entries) { return entries.map(function (e) { return e.type === "auth_required" ? e.type : e.text || e.type; }); }
+
+function labelsInFile(base, id) {
+  var lines = fs.readFileSync(findSessionFile(base, id), "utf8").trim().split("\n").slice(1);
+  return labelsOf(lines.map(function (l) { return JSON.parse(l); }));
+}
+
+var LOGIN_REPLY = "Not logged in \u00b7 Please run /login";
+
+[
+  { name: "a short session, the same id", entries: 3, nextId: "sess-login" },
+  { name: "a long session, the same id", entries: 1100, nextId: "sess-login" },
+  { name: "a short session, another id", entries: 3, nextId: "sess-after-login" },
+  { name: "a long session, another id", entries: 1100, nextId: "sess-after-login" },
+].forEach(function (row) {
+  test("what is written while the conversation has no id reaches the file: " + row.name, async function () {
+    var tmpHome = makeTempHome();
+    var realError = console.error;
+    var realLog = console.log;
+    console.error = function () {};
+    console.log = function () {};
+    try {
+      var sm = makeSessionManager(tmpHome);
+      var processor = require("../lib/sdk-message-processor").attachMessageProcessor({
+        sm: sm, send: function () {}, slug: "test-slug", cwd: tmpHome,
+        pushModule: null, getNotificationsModule: function () { return null; },
+        adapter: { vendor: "claude" }, onProcessingChanged: function () {}, opts: {},
+      });
+      var sess = sm.createSessionRaw({ vendor: "claude" });
+      sess.cliSessionId = "sess-login";
+      sess.responsePreview = ""; // a started query sets it; no query runs here
+      sm.saveSessionFile(sess);
+      var earlier = deltas("entry-", row.entries);
+      earlier.forEach(function (entry) { sm.sendAndRecord(sess, entry); });
+      await wait();
+
+      processor.processSDKMessage(sess, { yokeType: "text_delta", text: LOGIN_REPLY });
+      processor.processSDKMessage(sess, { yokeType: "result", cost: 0, sessionId: "sess-login" });
+      assert.equal(sess.cliSessionId, null);
+      await wait();
+      var message = { type: "user_message", text: "the next message" };
+      sm.recordHistoryEntry(sess, message);
+      sm.appendToSessionFile(sess, message);
+      processor.processSDKMessage(sess, { sessionId: row.nextId });
+      await wait();
+
+      var base = path.join(tmpHome, "console", "sessions");
+      var until = labelsOf(earlier).concat(LOGIN_REPLY, "result", "auth_required", "done");
+      if (row.nextId === "sess-login") {
+        assert.deepEqual(labelsInFile(base, "sess-login"), until.concat("the next message", "session_id"));
+      } else {
+        assert.deepEqual(labelsInFile(base, row.nextId), labelsOf(sess.history));
+        // "done" is recorded after the id is gone: the old file ends before it.
+        assert.deepEqual(labelsInFile(base, "sess-login"), until.slice(0, -1));
+      }
+    } finally {
+      console.error = realError;
+      console.log = realLog;
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  });
+});
+
+test("a session that never gets an id is trimmed as ever", function () {
+  var tmpHome = makeTempHome();
+  try {
+    var sm = makeSessionManager(tmpHome);
+    var sess = sm.createSessionRaw({});
+    deltas("entry-", 1100).forEach(function (entry) { sm.sendAndRecord(sess, entry); });
+    assert.ok(sess.history.length <= sm.HISTORY_INMEM_MAX, "was " + sess.history.length);
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
