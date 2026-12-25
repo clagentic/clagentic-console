@@ -216,6 +216,7 @@ var PROJECTS = [
   { slug: "open", visibility: "public" },
   { slug: "alone" },
   { slug: "left", visibility: null, before: entryOfMem },
+  { slug: "unsure", allowedUsers: ["mem"] },
 ];
 
 // A session that starts in `slug` for "mem".
@@ -322,15 +323,20 @@ var ROWS = [
 
   { name: "a refused path, a person named and the project made public", run: async function (c) {
     var named = await users(c, "adm", "linked", ["mem"]);
-    assert.match(assertTold(named, "notGiven", ["mem (fa-mem)", "own (fa-own)"]), /^the link /);
+    // The run was for two people: who has access all the same is not known.
+    assert.match(assertTold(named, "notGiven", []), /^the link /);
     var opened = await c.setVisibility("linked", "public");
-    assert.match(assertTold(opened, "notGiven", ["adm (fa-adm)", "car (fa-car)", "mem (fa-mem)", "own (fa-own)"]), /^the link /);
+    assert.match(assertTold(opened, "notGiven", []), /^the link /);
   } },
   { name: "a refused path, a project added", run: async function (c) {
     var dir = newRepo(folder(["main", "owner-home", "add-linked"]));
     refusedLink(dir);
     var added = await c.ask("adm", "fine", { type: "add_project", path: dir }, "add_project_result");
     assert.match(assertTold(added, "notGiven", ["adm (fa-adm)"]), /^the link /);
+  } },
+  { name: "a failing run for several people, of whom some have access, names nobody", run: async function (c) {
+    var answer = await failing("fail-m", function () { return users(c, "adm", "unsure", ["mem", "car"]); });
+    assert.match(assertTold(answer, "notGiven", []), REASON);
   } },
   { name: "a failing setfacl, a project created", run: async function (c) {
     var created = await failing("fail-m", function () { return c.ask("own", "fine", { type: "create_project", name: "made" }, "add_project_result"); });

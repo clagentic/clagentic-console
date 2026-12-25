@@ -397,13 +397,14 @@ test("Project Settings of a project the page is not on names no owner and offers
 
 var TOLD = {
   kept: [{ people: ["<img src=x> (bob)", "Carl (carl)"], reason: "setfacl is not installed" }],
-  notGiven: [{ people: ["Dan (dan)"], reason: "the link /x belongs to another account." }],
+  notGiven: [{ people: ["Dan (dan)"], reason: "the link /x belongs to another account." }, { people: [], reason: "setfacl did not end in 30 seconds" }],
   leftOut: { count: 12, entries: [{ name: "build/out.log", owner: "root" }, { name: "b", owner: "uid 7" }] },
 };
 var CARD_TEXT = [
   "<img src=x> (bob) and Carl (carl) can still open the files of Alpha on this host.",
   "The access could not be taken away: setfacl is not installed. When that is solved, add them to the project and remove them again.",
   "Dan (dan) did not get access to the files of Alpha: the link /x belongs to another account.",
+  "It could not be checked who has access to the files of Alpha: setfacl did not end in 30 seconds.",
   "12 files of Alpha belong to other accounts and were not shared, for example build/out.log (root), b (uid 7). To share one, give it to the project's owner with chown.",
 ];
 
