@@ -162,6 +162,112 @@ HELD.forEach(function (row) {
   });
 });
 
+// Puts a paste into the composer of the session on screen, the way a page does
+// when the server hands a message back.
+async function attach(p, id) {
+  p.hears({ type: "queued_message_cancelled", messageId: "back-" + id, result: "dropped", cause: "conversation_gone", sessionId: id, text: "words", pastes: ["a paste"], imageCount: 0 });
+  await pause();
+  p.field.value = "";
+}
+function lastPastes(p) { return p.socket().sent.filter(function (f) { return f.type === "message"; }).slice(-1)[0].pastes; }
+function go(p, id) { p.press({ type: "switch_session", id: id }); p.named(id); }
+
+var REFUSED = [
+  { name: "a switch", from: 51, frame: { type: "switch_session", id: 52 }, to: 52, draft: "" },
+  { name: "a new session", from: 53, frame: { type: "new_session" }, to: 54, draft: "" },
+  { name: "a switch to a session with a draft", from: 55, frame: { type: "switch_session", id: 56 }, to: 56, draft: "own draft" },
+];
+REFUSED.forEach(function (row) {
+  test("through the real page, what was refused during " + row.name + " is in the composer of the session named", async function () {
+    var p = await boot();
+    await p.onOne();
+    if (row.draft) {
+      go(p, row.to);
+      p.field.value = row.draft;
+    }
+    go(p, row.from);
+    await attach(p, row.from);
+    p.press(row.frame);
+    p.write("held");
+    p.named(row.to);
+    assert.equal(p.field.value, (row.draft ? row.draft + "\n\n" : "") + "held");
+    var sent = p.texts().length;
+    p.write(p.field.value);
+    assert.equal(p.texts().length, sent + 1);
+    assert.deepEqual(lastPastes(p), ["a paste"]);
+    go(p, row.from);
+    assert.equal(p.field.value, "", "the session left has no draft of it");
+  });
+});
+
+test("through the real page, with nothing refused the text and the attachments stay behind", async function () {
+  var p = await boot();
+  await p.onOne();
+  go(p, 61);
+  await attach(p, 61);
+  p.field.value = "a draft";
+  go(p, 62);
+  assert.equal(p.field.value, "");
+  p.write("plain");
+  assert.equal(lastPastes(p), undefined);
+  go(p, 61);
+  assert.equal(p.field.value, "a draft");
+});
+
+// A session's own draft is in no other session's composer. 71 has no draft, 72
+// has one, 73 is asked for last.
+var DRAFTS = [
+  { name: "two presses", again: false, kept: "own draft\n\nheld" },
+  { name: "two presses and a second Enter", again: true, kept: "own draft\n\nheld" },
+];
+DRAFTS.forEach(function (row, i) {
+  test("through the real page, after " + row.name + " a draft stays with its session", async function () {
+    var p = await boot();
+    var left = 71 + i * 10, between = left + 1, last = left + 2;
+    await p.onOne();
+    go(p, between);
+    p.field.value = "own draft";
+    go(p, left);
+    p.press({ type: "switch_session", id: between });
+    p.write("held");
+    p.press({ type: "switch_session", id: last });
+    p.named(between);
+    assert.equal(p.field.value, "own draft\n\nheld");
+    if (row.again) p.write(p.field.value);
+    p.named(last);
+    assert.equal(p.field.value, "");
+    go(p, between);
+    assert.equal(p.field.value, row.kept);
+  });
+});
+
+test("through the real page, a session with its draft shown keeps it when left by a press and an Enter", async function () {
+  var p = await boot();
+  await p.onOne();
+  go(p, 91);
+  p.field.value = "own draft";
+  go(p, 92);
+  go(p, 91);
+  p.press({ type: "switch_session", id: 92 });
+  p.write(p.field.value);
+  p.named(92);
+  assert.equal(p.field.value, "");
+  go(p, 91);
+  assert.equal(p.field.value, "own draft");
+});
+
+test("through the real page, a change of project keeps the text refused during the wait", async function () {
+  var p = await boot();
+  await p.onOne();
+  go(p, 95);
+  p.press({ type: "switch_session", id: 96 });
+  p.write("held");
+  p.projects.switchProject("elsewhere-" + Date.now());
+  await p.open();
+  p.named(97);
+  assert.equal(p.field.value, "held");
+});
+
 // Attachments and typed text through the handler of session_switched.
 var NAMED_AGAIN = [
   { name: "the same session again", id: 21, again: 21, pastes: ["a paste"] },
