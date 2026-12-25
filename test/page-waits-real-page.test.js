@@ -118,6 +118,50 @@ RESTARTS.forEach(function (row) {
   });
 });
 
+async function reconnect(p) {
+  p.socket().readyState = 3;
+  p.socket().onclose({});
+  await new Promise(function (r) { setTimeout(r, 200); });
+  await p.open();
+}
+
+// What was queued before a new connection and is held after it must not stop
+// what is typed afterwards.
+var HELD = [
+  { name: "a fresh session still has no lasting id", id: 41, before: null, after: null },
+  { name: "another conversation has the number", id: 42, before: "cli-42", after: "other" },
+];
+HELD.forEach(function (row) {
+  test("through the real page, what follows a held entry goes out when " + row.name, async function () {
+    var p = await boot();
+    await p.onOne();
+    p.named(row.id, { cliSessionId: row.before, isProcessing: true });
+    p.write("!held " + row.id);
+    await reconnect(p);
+    p.named(row.id, { cliSessionId: row.after });
+    p.write("next");
+    p.write("after next");
+    assert.deepEqual(p.texts(), ["next", "after next"]);
+    // Behind a command, and behind a ! entry that waits for a turn, order holds.
+    p.socket().sent.length = 0;
+    p.write("!one");
+    p.write("two");
+    assert.deepEqual(p.texts(), ["one"]);
+    var one = p.socket().sent.filter(function (f) { return f.type === "shell"; })[0];
+    p.hears({ type: "shell_result", requestId: one.requestId, command: "one", output: "", exitCode: 0 });
+    assert.deepEqual(p.texts(), ["one", "two"]);
+    p.store.set({ processing: true });
+    p.write("!later");
+    p.write("behind it");
+    assert.deepEqual(p.texts(), ["one", "two"]);
+    p.store.set({ processing: false });
+    assert.deepEqual(p.texts(), ["one", "two", "later"]);
+    var later = p.socket().sent.filter(function (f) { return f.command === "later"; })[0];
+    p.hears({ type: "shell_result", requestId: later.requestId, command: "later", output: "", exitCode: 0 });
+    assert.deepEqual(p.texts(), ["one", "two", "later", "behind it"]);
+  });
+});
+
 // Attachments and typed text through the handler of session_switched.
 var NAMED_AGAIN = [
   { name: "the same session again", id: 21, again: 21, pastes: ["a paste"] },
