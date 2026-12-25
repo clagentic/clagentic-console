@@ -328,3 +328,28 @@ LATER.forEach(function (row, index) {
     if (built.mended) assert.equal(said("Skipped worktree"), 1);
   });
 });
+
+test("a very long worktree path is resolved with one look-up for each step, not for each part", { timeout: 60000 }, function (t) {
+  var dir = path.join(SANDBOX, "long");
+  var repo = repository(path.join(dir, "repo"));
+  addWorktree(repo, "wt");
+  var there = path.join(dir, Array(1000).fill("a").join("/"));
+  fs.mkdirSync(there, { recursive: true });
+  var named = path.join(there, Array(1000).fill("b").join("/"));
+  fs.writeFileSync(path.join(repo, ".git", "worktrees", "wt", "gitdir"), path.join(named, ".git") + "\n");
+  var plain = fs.realpathSync;
+  var counts = { steps: 0, parts: 0 };
+  // The call that looks at every part of its path by itself, and the one that
+  // hands the whole path to the system.
+  fs.realpathSync = Object.assign(function (p) {
+    if (String(p).length > 2000) counts.parts++;
+    return plain.apply(fs, arguments);
+  }, { native: function (p) {
+    if (String(p).length > 2000) counts.steps++;
+    return plain.native.apply(fs, arguments);
+  } });
+  t.after(function () { fs.realpathSync = plain; });
+  assert.equal(require("../lib/worktree").scanWorktrees(repo).length, 1);
+  assert.equal(counts.parts, 0);
+  assert.ok(counts.steps > 0 && counts.steps <= 1001, "look-ups: " + counts.steps);
+});
