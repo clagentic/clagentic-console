@@ -276,6 +276,8 @@ var SET_ASIDE = [
   { name: "a one-off whose date is none", id: "loop_date", line: '{"id":"loop_date","source":"schedule","date":"none","time":"10:00","enabled":true}' },
   { name: "an end date that is no text", id: "loop_end", line: '{"id":"loop_end","cron":"0 0 1 1 *","enabled":true,"recurrenceEnd":{"type":"until","date":5}}' },
   { name: "a name that is an object", id: "loop_name", line: '{"id":"loop_name","name":{},"enabled":false}' },
+  { name: "a linked task that is no text", id: "loop_task", line: '{"id":"loop_task","source":"schedule","cron":"0 0 1 1 *","enabled":true,"linkedTaskId":{"toString":1,"valueOf":1}}' },
+  { name: "an id that is no text", line: '{"id":{"toString":1,"valueOf":1},"cron":"0 0 1 1 *","enabled":true}' },
   { name: "a line that is no object", line: "7" },
   { name: "a line that is no JSON", line: "not json {" },
 ];
@@ -288,6 +290,7 @@ test("loop registry sets aside what it cannot use, keeps it as it stands and run
   var registry = createLoopRegistry({ cwd: cwd, onTrigger: function (r) { fired.push(r.id); } });
   registry.load();
   assert.strictEqual(said.mock.callCount(), SET_ASIDE.length, "the log names each once for a start");
+  said.mock.calls.forEach(function (c) { assert.match(c.arguments[0], /stop the console before changing the file/); });
   lookOnce(registry);
   assert.deepStrictEqual(fired, ["loop_sound"]);
   registry.updateRecord("loop_sound", { name: "changed" });
@@ -337,9 +340,13 @@ var LARGE_RANGES = `
   function timed(name, work) {
     var from = Date.now();
     var rec = work();
-    console.log(JSON.stringify({ name: name, chars: rec.cron.length, ms: Date.now() - from, maxRssKb: process.resourceUsage().maxRSS, next: rec.nextRunAt > Date.now() }));
+    console.log(JSON.stringify({ name: name, chars: rec.cron.length, ms: Date.now() - from, maxRssKb: process.resourceUsage().maxRSS, ok: rec.nextRunAt > Date.now() }));
   }
   var registry = createLoopRegistry({ cwd: "/large" });
+  var many = "*,".repeat(2000000) + " * * * *";
+  var asked = Date.now();
+  var why = registry.refusal({ cron: many });
+  console.log(JSON.stringify({ name: "millions, incoming", chars: many.length, ms: Date.now() - asked, maxRssKb: process.resourceUsage().maxRSS, ok: /longer than 200/.test(why) }));
   timed("largest", function () { return registry.register({ cron: largest }); });
   fs.writeFileSync(path.join(CONFIG_DIR, "loops", encodeCwd("/large") + ".jsonl"), JSON.stringify({ id: "loop_long", cron: longer, enabled: true }) + "\\n");
   timed("longer, stored", function () { registry.load(); return registry.getById("loop_long"); });
@@ -352,9 +359,9 @@ test("loop registry works out a range far outside its field within a second", fu
     ["--max-old-space-size=256", "-e", LARGE_RANGES, require.resolve("../lib/scheduler")],
     { env: env, timeout: 20000, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   var rows = out.trim().split("\n").map(function (line) { t.diagnostic(line); return JSON.parse(line); });
-  assert.strictEqual(rows.length, 2);
+  assert.strictEqual(rows.length, 3);
   rows.forEach(function (row) {
-    assert.ok(row.next && row.ms < 1000 && row.maxRssKb < 250000, JSON.stringify(row));
+    assert.ok(row.ok && row.ms < 1000 && row.maxRssKb < 250000, JSON.stringify(row));
   });
 });
 

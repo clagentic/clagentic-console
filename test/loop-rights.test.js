@@ -566,6 +566,7 @@ test("the choice to approve tools goes back when it is not taken", async functio
 // One value each that cannot be used, and the field the refusal names.
 var UNUSABLE = [
   ["name", {}], ["task", 5], ["description", {}], ["prompt", 5], ["promptText", 5], ["judgeText", 5],
+  ["taskId", { toString: 1, valueOf: 1 }], ["linkedTaskId", { toString: 1, valueOf: 1 }],
   ["maxIterations", 0], ["maxIterations", 101], ["maxIterations", 2.5], ["maxIterations", "3"],
   ["cron", 5], ["cron", "0 9 * *"], ["cron", "0 9 * * 8"], ["cron", "abc 9 * * *"], ["cron", "5-1 9 * * *"],
   ["cron", "*/0 9 * * *"], ["cron", "0 9 */-2 * *"], ["cron", "0 9 30 2 *"], ["cron", "0 9 * * " + new Array(97).join("1,") + "1"],
@@ -611,7 +612,9 @@ var FROM_THE_FORM = [
   { data: { cron: "0,30 * * * *", intervalEnd: { type: "after", count: 5 } } },
   { data: { cron: "0 1,9,17 * * *", intervalEnd: { type: "until", time: "18:00" } } },
   { data: { cron: "0 9 29-35 * 1" }, same: "0 9 29,30,31 * 1" },
-  { data: { cron: "0 9 29 2 *", date: "2028-02-29", time: "09:00" } },
+  // 29 February is timed only within a year of it, on a clock set for the row.
+  { data: { cron: "0 9 29 2 *", date: "2028-02-29", time: "09:00" }, at: new Date(2027, 11, 1).getTime(), runs: new Date(2028, 1, 29, 9, 0).getTime() },
+  { data: { cron: "0 9 29 2 *", date: "2028-02-29", time: "09:00" }, at: new Date(2026, 11, 25).getTime(), runs: null },
   { data: { cron: "0 9 */45 * *" }, same: "0 9 1 * *" },
   { data: { cron: "0 9 31 */2 *", maxIterations: 100 } },
   { data: { cron: "*/1 * * * *", recurrenceEnd: { type: "until", date: "2999-02-29" }, maxIterations: 1 } },
@@ -622,13 +625,15 @@ var FROM_THE_FORM = [
 test("what the form makes is taken, with the same next run", async function (t) {
   var next = require("../lib/scheduler").nextRunTime;
   for (var row of FROM_THE_FORM) {
-    await t.test(JSON.stringify(row.data).slice(0, 60), async function () {
+    await t.test(JSON.stringify(row.data).slice(0, 60), async function (sub) {
+      if (row.at) sub.mock.method(Date, "now", function () { return row.at; });
       var id = seed();
       setState({});
       var answer = await formAnswer(alice, "schedule_create", { data: Object.assign({ name: "of the form" }, row.data) });
       assert.equal(answer.ok, true, answer.text);
       var made = engine.loopRegistry.getAll().filter(function (r) { return r.id !== id; })[0];
       var cron = row.same || row.data.cron;
+      if ("runs" in row) return assert.strictEqual(made.nextRunAt, row.runs);
       assert.equal(made.nextRunAt, cron ? next(cron, made.createdAt) : new Date(2999, 1, 28, 9, 0).getTime());
     });
   }
