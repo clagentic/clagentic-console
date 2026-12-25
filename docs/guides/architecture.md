@@ -1163,6 +1163,8 @@ On-disk JSONL is the single source of truth for full session history. The in-hea
 
 Every append to `session.history` routes through `recordHistoryEntry()` (`lib/sessions.js`), which enforces `HISTORY_INMEM_MAX` (default 1000 entries) with hysteresis down to `HISTORY_INMEM_TRIM_TO` (default 800): once the heap array exceeds the cap, the oldest entries are trimmed and `session._historyBaseIndex` advances by the trimmed count. Absolute index (`_historyBaseIndex + heapOffset`) remains the wire/UI contract (`history_meta.total/from`, `load_more_history.before`, `messageUUIDs[].historyIndex`) — no wire-format change.
 
+A save writes the whole file from memory only when memory holds the whole conversation, or when there is no file yet. While entries are left out at the head, or the history is not loaded, a save rewrites the meta line and keeps every other byte. A file whose first line is not a meta line is written from memory when it holds no more entries than memory does; otherwise it is kept and gets a meta line added before it. A difference between memory and file, and a file that cannot be read or written, are logged.
+
 Operators can override the cap via `~/.clagentic/console/daemon.json`:
 
 ```json
