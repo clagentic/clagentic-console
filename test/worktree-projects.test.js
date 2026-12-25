@@ -366,3 +366,11 @@ test("a very long worktree path is resolved with one look-up for each step, not 
   assert.equal(counts.parts, 0);
   assert.ok(counts.steps > 0 && counts.steps <= 1001, "look-ups: " + counts.steps);
 });
+
+test("a lock file left by a git that was ended is named by what is told, and stays", { timeout: 60000 }, function () {
+  var repo = repository(path.join(SANDBOX, "locked", "repo"));
+  var lock = path.join(repo, ".git", "refs", "heads", "one.lock");
+  fs.writeFileSync(lock, "");
+  assert.match(createWorktree(repo, "one", "one", "main").error, /one\.lock/);
+  assert.equal(fs.existsSync(lock), true);
+});
