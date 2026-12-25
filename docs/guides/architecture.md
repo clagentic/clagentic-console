@@ -75,7 +75,7 @@ Under systemd the daemon is not detached. `clagentic-console daemon` (`bin/cli.j
 
 #### Release directories: an install does not change what a running daemon serves
 
-An install replaces the package directory the daemon started from, and Node and the server read files lazily. So a production start does not run from the installed package: `lib/release-dir.js` first copies it (`package.json`, `node_modules`, `lib/`, `bin/` and whatever package.json `files` lists) to `<console dir>/releases/<build-id>/`, where the build id is the sha from `lib/build-sha.json` plus a hash of `lib/` and `bin/`, so a same-sha rebuild with different files gets its own directory. The copy is made under a temporary name, checked against the installed tree's hash, marked complete (`.release-complete`) and renamed into place; a directory without the marker is never run from, and one for the same build is reused. Every later `require` and static-file read then resolves inside a tree no install touches. The daemon is started from the copy by `bin/cli.js daemon` and by the CLI's own starts (`lib/cli/daemon-launch.js`; the dev watcher runs the working tree and is the exception). The copy is taken by the starting process, so it holds for `npm install -g`, `install:local-test` and the daemon's self-update alike (`installGlobalAtomically` is unchanged).
+An install replaces the package directory the daemon started from, and Node and the server read files lazily. So a production start does not run from the installed package: `lib/release-dir.js` first copies it (`package.json`, `node_modules`, `lib/`, `bin/` and whatever package.json `files` lists) to `<console dir>/releases/<build-id>/`, where the build id is the sha from `lib/build-sha.json` plus a hash of `lib/` and `bin/`, so a same-sha rebuild with different files gets its own directory. The libraries are taken from the package's own `node_modules`, or, when it has none (as `npx` lays it out), from the `node_modules` folder the package lies in; when a library package.json names is missing there, or is a link outside the package, no copy is made and the daemon starts from the installed package. The copy costs that folder's size on disk for each release kept, and a console installed into a project folder of your own has that folder's other libraries copied too. The copy is made under a temporary name, checked against the installed tree's hash, marked complete (`.release-complete`) and renamed into place; a directory without the marker is never run from, and one for the same build is reused. Every later `require` and static-file read then resolves inside a tree no install touches. The daemon is started from the copy by `bin/cli.js daemon` and by the CLI's own starts (`lib/cli/daemon-launch.js`; the dev watcher runs the working tree and is the exception). The copy is taken by the starting process, so it holds for `npm install -g`, `install:local-test` and the daemon's self-update alike (`installGlobalAtomically` is unchanged).
 
 The switch is a restart: the new process copies the package installed then. An unsupervised self-restart starts through the installed `bin/cli.js daemon` for the same reason. At each start, releases older than the running one and the one before it are removed (last start order), and temporary copies left by a start that died. When the releases directory cannot be written the daemon starts from the installed package as before and logs one line saying installs will affect it until restart; it is never refused a start.
 
@@ -981,6 +981,12 @@ An admin sets it in Settings, Security ("Expire unanswered prompts after (minute
 - **Stores.** `~/.clagentic/console/activity-feed.json` holds only what has finished and is not about live state (at most 200 items, 30 days); live items are rebuilt from the thing that holds them. `~/.clagentic/console/activity-acks.json` holds each user's acks (30 days), keyed by user id, `_default` for a daemon without accounts.
 - **Reclaim and restart notices.** The idle-reap and memory-shed notice goes only to the viewers who may see the session. The restart notice is told once to each person who may see the session.
 
+## Web requests that fail
+
+A throw in a web request's handler does not shut the daemon down: `serveRequests` (`lib/request-body.js`) catches it for both web servers. When a request's body is complete, the body readers also catch what their check of who may send it throws, and `readJsonObjectBody` and `readBinaryBody` what the route's function throws; what a route runs after `readCappedBody` or `parseJsonBody` is left to that route's own error handling. A request caught with no answer begun gets a 500, one already being answered has its connection closed. The log gets one line with the method, the error's name or code and the place in the code, without the message, the address, headers or body. An error that no web request caused shuts the daemon down.
+
+While `external-signin.json` is there and cannot be read, nobody can sign in and who is signed in stays so. The sign-in page says that sign-in is not available and points the administrator to the log, which names the file.
+
 ## Session Storage
 
 Sessions live at `~/.clagentic/sessions/{encoded-cwd}/{cliSessionId}.jsonl`, one JSONL line per event:
@@ -999,6 +1005,8 @@ A session gets its conversation id from the session manager (`takeConversationId
 
 Settings are JSON in `~/.clagentic/`. The host's MCP servers live in `~/.clagentic/console/mcp.json`. Scheduled inputs live in `~/.clagentic/console/scheduled-input/{encoded-cwd}.json`, one file per project (see "Scheduled input"). The sender-side record of outbound `open-session`, `send-input` and `schedule-input create` calls, and of the console's own scheduled and loop turns, lives in `~/.clagentic/console/outbound/` (see "Opening sessions and sending input from outside the browser", "Outbound ledger").
 
+A message's text is a string and its pasted texts are strings (`lib/entry-text.js`). A message or a mention sent otherwise is refused and its sender is told. A stored entry that holds something else is handed to views and searches as a copy with that part emptied or left out; the file keeps the line as it is.
+
 ## Multi-Project Routing
 
 ```
@@ -1009,7 +1017,7 @@ Settings are JSON in `~/.clagentic/`. The host's MCP servers live in `~/.clagent
 /p/{parent}--{branch}/ → Worktree (auto-detected child of parent project)
 ```
 
-Slugs are auto-generated from the directory name. Duplicates get `-2`, `-3`, etc. Worktrees are scanned by the parent slug (`daemon-projects.js`) and registered with a `parent--branch` slug pattern.
+Slugs are auto-generated from the directory name. Duplicates get `-2`, `-3`, etc. What is stored for a project is named after its path with every character other than a letter or digit written as a hyphen, so two paths can give one name. A project is therefore not added when another project has that name under another path (on macOS and Windows, names that differ only in case count as the same); a worktree found by the search is left out for the same reason and named in the log, and two such projects already in the config are both kept and named at start. When no project has the name but sessions are stored under it, the path can be added by an administrator, over the control socket, and on a console with one user or without accounts; anyone else can add it only when every stored session there is their own. The path of a running worktree can be added by an ordinary person only when they own the project it belongs to (`lib/project-store-name.js`). Worktrees are scanned by the parent slug (`daemon-projects.js`) and registered with a `parent--branch` slug pattern.
 
 ## Built-in MCP Servers
 
@@ -1195,6 +1203,8 @@ On every Linux startup, the daemon compares the *applied* cgroup `memory.max` (r
 On-disk JSONL is the single source of truth for full session history. The in-heap `session.history` array is always a bounded TAIL window — for every session, including one that is actively processing (a long-running Ralph/crew loop). Prior to lr-2ea2a7, a session's `isProcessing` state exempted it from LRU eviction (`lib/sessions.js`) with no other cap on its heap history, so a multi-hour loop accumulated its entire event stream in memory — the root cause of repeated daemon OOM incidents.
 
 Every append to `session.history` routes through `recordHistoryEntry()` (`lib/sessions.js`), which enforces `HISTORY_INMEM_MAX` (default 1000 entries) with hysteresis down to `HISTORY_INMEM_TRIM_TO` (default 800): once the heap array exceeds the cap, the oldest entries are trimmed and `session._historyBaseIndex` advances by the trimmed count. Absolute index (`_historyBaseIndex + heapOffset`) remains the wire/UI contract (`history_meta.total/from`, `load_more_history.before`, `messageUUIDs[].historyIndex`) — no wire-format change.
+
+A save writes the whole file from memory only when memory holds the whole conversation, or when there is no file yet. While entries are left out at the head, or the history is not loaded, a save rewrites the meta line and keeps every other byte. A file whose first line is not a meta line is written from memory when it holds no more entries than memory does; otherwise it is kept and gets a meta line added before it. A difference between memory and file, and a file that cannot be read or written, are logged.
 
 Operators can override the cap via `~/.clagentic/console/daemon.json`:
 

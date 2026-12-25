@@ -49,6 +49,7 @@ var PROJECTS = [
   project("p-rewind"),
   project("p-push", { visibility: "private", allowedKeys: ["pushed"] }),
   project("p-later"),
+  project("p-wiz"),
 ];
 
 var server = null;
@@ -79,6 +80,7 @@ function lookup(slug) {
 
 test.before(async function () {
   var users = [{ key: "admin", username: "boss", role: "admin" }, { key: "alice", username: "alice", permissions: PERMS }];
+  users.push({ key: "unsched", username: "unsched", permissions: PERMS });
   PEOPLE.forEach(function (key) { users.push({ key: key, username: key, permissions: PERMS }); });
   server = await harness.start({
     users: users,
@@ -487,6 +489,84 @@ function loopStateFile(dir) {
   var loops = path.join(require("../lib/config").CONFIG_DIR, "loops");
   return path.join(loops, require("../lib/utils").resolveEncodedFile(loops, dir, ".json") + ".json");
 }
+
+// --- Preparing and cancelling a loop ----------------------------------------
+
+var WIZARD = { name: "prepared", task: "prepared", mode: "own", promptText: "do it", loopMode: "simple" };
+
+var PREPARING = [
+  { type: "ralph_preview_files", done: "ralph_files_content" },
+  { type: "ralph_wizard_complete", done: "loop_form_result", extra: { formId: 7, data: WIZARD }, form: true },
+  { type: "ralph_cancel_crafting", done: "ralph_phase" },
+  { type: "ralph_wizard_cancel", done: "ralph_phase" },
+];
+
+// The files of every loop of the project, the loop state and the schedules.
+function loopSnapshot(dir) {
+  var loops = path.join(dir, ".claude", "loops");
+  var files = fs.readdirSync(loops, { recursive: true }).sort().map(function (name) {
+    var file = path.join(loops, name);
+    return [name, fs.statSync(file).isFile() ? fs.readFileSync(file, "utf8") : null];
+  });
+  var records = ctxs["p-wiz"].getSchedules().map(function (r) { return [r.id, r.enabled, r.nextRunAt]; });
+  var state = fs.existsSync(loopStateFile(dir)) ? fs.readFileSync(loopStateFile(dir), "utf8") : null;
+  return { files: files, state: state, records: records };
+}
+
+async function ask(page, msg, type) {
+  page.inbox.length = 0;
+  page.send(msg);
+  return page.waitFor(function (m) { return m.type === type; });
+}
+
+// A loop that waits to be started, and a schedule of it that is armed.
+async function prepareLoop(page) {
+  var made = await ask(page, { type: "ralph_wizard_complete", formId: 1, data: WIZARD }, "loop_form_result");
+  assert.equal(made.ok, true, made.text);
+  await page.waitFor(function (m) { return m.type === "ralph_files_status"; });
+  var taskId = ctxs["p-wiz"].getSchedules().filter(function (r) { return r.source === "ralph"; }).pop().id;
+  ctxs["p-wiz"].importSchedule({ name: "nightly", source: "schedule", linkedTaskId: taskId, cron: "0 0 1 1 *" });
+  var saved = loopStateFile(server.dirs["p-wiz"]);
+  await until(function () {
+    if (!fs.existsSync(saved)) return false;
+    var state = JSON.parse(fs.readFileSync(saved, "utf8"));
+    return state.loopId === taskId && state.phase === "approval";
+  }, "the loop state to be saved");
+}
+
+test("preparing and cancelling a loop ask for the permission for scheduled tasks", async function (t) {
+  var dir = server.dirs["p-wiz"];
+  var boss = await open("p-wiz", "admin");
+  var member = await open("p-wiz", "unsched");
+  await admin("PUT", "/api/admin/users/" + id("unsched") + "/permissions", { permissions: { terminal: true } });
+  for (var row of PREPARING) {
+    await t.test(row.type + " without it changes nothing and says why", async function () {
+      await prepareLoop(boss);
+      var before = loopSnapshot(dir);
+      var refused = await ask(member, Object.assign({ type: row.type }, row.extra), "error");
+      assert.equal(refused.text, "Scheduled tasks access is not permitted");
+      if (row.form) {
+        var told = await member.waitFor(function (m) { return m.type === "loop_form_result"; });
+        assert.deepEqual([told.request, told.formId, told.ok, told.text], [row.type, 7, false, refused.text]);
+      }
+      await sleep(150);
+      assert.deepEqual(loopSnapshot(dir), before);
+      assert.equal(member.inbox.some(function (m) { return m.type === "ralph_files_content"; }), false, "no file contents");
+    });
+  }
+  var alice = await open("p-wiz", "alice");
+  for (var who of [["a member with it", alice], ["an administrator", boss]]) {
+    for (var allowed of PREPARING) {
+      await t.test(allowed.type + " from " + who[0] + " is done", async function () {
+        // A loop is its person's to cancel, so each one cancels what they prepared.
+        await prepareLoop(who[1]);
+        var answer = await ask(who[1], Object.assign({ type: allowed.type }, allowed.extra), allowed.done);
+        if (allowed.form) assert.equal(answer.ok, true, answer.text);
+        assert.equal(who[1].inbox.some(function (m) { return m.type === "error"; }), false);
+      });
+    }
+  }
+});
 
 // --- A store that cannot be read ---------------------------------------------
 

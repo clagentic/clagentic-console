@@ -76,6 +76,22 @@ test("a schedule is saved with a hex colour or with none, and every list sends t
   });
 });
 
+test("a change to a repetition the console cannot use is told to the form that waits, and nothing changes", async function () {
+  var c = await H.connect("pub", "alice");
+  function kept(m) { return m.type === "loop_registry_updated" && m.records.some(function (r) { return r.name === "kept"; }); }
+  function record(m) { return m.records.filter(function (r) { return r.name === "kept"; })[0]; }
+  c.send({ type: "schedule_create", data: { name: "kept", cron: "0 0 1 1 *" } });
+  var before = record(await c.waitFor(kept));
+  c.inbox.length = 0;
+  c.send({ type: "loop_registry_update", formId: 4, id: before.id, data: { name: "other", cron: "0 9 */-2 * *" } });
+  var told = await c.waitFor(function (m) { return m.type === "loop_form_result"; });
+  assert.deepEqual([told.request, told.formId, told.ok], ["loop_registry_update", 4, false]);
+  assert.match(told.text, /invalid cron step value/);
+  c.inbox.length = 0;
+  c.send({ type: "loop_registry_list" });
+  assert.deepEqual(record(await c.waitFor(kept)), before);
+});
+
 function invites() {
   return require("../lib/users").getInvites().length;
 }

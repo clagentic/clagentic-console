@@ -14,9 +14,10 @@ function fakeClaudeQuery(queryOpts) {
   var done = null;
   var finished = new Promise(function (resolve) { done = resolve; });
   var pushed = [];
-  claudeQueries.push({ opts: queryOpts, pushed: pushed });
+  var pictures = [];
+  claudeQueries.push({ opts: queryOpts, pushed: pushed, pictures: pictures });
   return {
-    pushMessage: function (text) { pushed.push(text); },
+    pushMessage: function (text, images) { pushed.push(text); (images || []).forEach(function (i) { pictures.push(i); }); },
     endInput: function () {},
     abort: function () { done(); },
     close: function () { done(); },
