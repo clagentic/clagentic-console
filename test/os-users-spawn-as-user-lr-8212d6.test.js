@@ -3725,16 +3725,141 @@ function isGit(word) {
 var STALL_ROWS = [
   { id: "git init as the creator", stall: isGit("init"), drive: function () { initCall(true); } },
   { id: "git init without os-users mode", stall: isGit("init"), drive: function () { initCall(false); } },
+  {
+    id: "Lite: the look-up of the account's program",
+    stall: function (cmd) { return cmd === "/bin/sh"; },
+    drive: function () { return liteStart(); },
+  },
+  {
+    id: "Lite: enrolling",
+    output: LITE_PROGRAM,
+    stall: function (cmd) { return cmd === LITE_PROGRAM; },
+    drive: function () { return liteStart(); },
+  },
+  {
+    id: "Lite: enrolling by itself, the later projects get their turn",
+    output: LITE_PROGRAM,
+    // The first project's Lite only.
+    stall: function (cmd) { return cmd === LITE_PROGRAM && W.stalled.length === 0; },
+    drive: async function () {
+      var detect = require("../lib/lite-detect");
+      var saved = detect.detectLite;
+      detect.detectLite = function () { return { installed: true }; };
+      try {
+        var access = function () { return { visibility: "private", ownerId: "u-" + PLAIN.name, allowedUsers: [] }; };
+        require("../lib/lite-run").autoEnroll({ osUsers: true, findUserById: usersModule.findUserById },
+          ["a", "b", "c"].map(function (name) { return { dir: path.join(SANDBOX, "enrol-" + name), access: access }; }));
+        await until(function () { return W.calls.filter(function (c) { return c.command === LITE_PROGRAM; }).length === 3; },
+          "the third project's turn", STALL_CUT_MS + STALL_SLACK_MS);
+      } finally {
+        detect.detectLite = saved;
+      }
+    },
+  },
+  {
+    id: "a git read",
+    stall: isGit("log"),
+    drive: function () {
+      projectGit.runGit(["log"], { cwd: gitRepo("stall-repo-"), osUsers: true, account: osUsers.resolveOsUserInfo(PLAIN.name) });
+    },
+  },
+  {
+    id: "the look-up of trusted folders",
+    stall: isGit("safe.directory"),
+    drive: function () {
+      projectGit.runGit(["log"], { cwd: gitRepo("stall-repo-"), osUsers: true, account: osUsers.resolveOsUserInfo(PLAIN.name) });
+    },
+  },
+  {
+    id: "the search for worktrees",
+    stall: isGit("list"),
+    drive: function () {
+      var repo = gitRepo("stall-repo-");
+      W.accounts.push(ownerOf(repo));
+      worktreeLib().scanWorktrees(repo, { osUsers: true, asOwner: true });
+    },
+  },
+  {
+    id: "a worktree made",
+    stall: isGit("add"),
+    drive: function () {
+      worktreeLib().createWorktree(gitRepo("stall-repo-"), "feat", "feat", "main", { osUsers: true, account: osUsers.resolveOsUserInfo(PLAIN.name) });
+    },
+  },
+  {
+    id: "a worktree removed",
+    stall: isGit("remove"),
+    drive: function () {
+      worktreeLib().removeWorktree(gitRepo("stall-repo-"), "wt", { osUsers: true, account: osUsers.resolveOsUserInfo(PLAIN.name) });
+    },
+  },
+  {
+    id: "a skill removed",
+    stall: function (cmd, args) { return /rmSync/.test(String(args[1])); },
+    drive: function () {
+      return httpRound(ctxFor(true), "POST", "/api/uninstall-skill", userOf(PLAIN), { skill: "demo", scope: "global" });
+    },
+  },
+  {
+    id: "the idle-compaction setting",
+    stall: function (cmd, args) { return /writeSetting/.test(String(args[1])); },
+    drive: function () {
+      return require("../lib/idle-compaction-setting").applyForOwner("write", "off", { osUsers: true, osUserInfo: osUsers.resolveOsUserInfo(PLAIN.name) });
+    },
+  },
+  {
+    id: "the look-up of Claude Code for an account's updates",
+    stall: function (cmd, args) { return /claude-binary/.test(String(args[2])); },
+    drive: function () { return updateTick(); },
+  },
+  {
+    id: "the version read of an account's Claude Code",
+    output: "/opt/claude/bin/claude",
+    stall: function (cmd, args) { return args[0] === "--version"; },
+    drive: function () { return updateTick(); },
+  },
 ];
+
+function liteStart() {
+  return new Promise(function (resolve) {
+    require("../lib/lite-run").start({ verb: "enroll", dir: PROJ, osUsers: true, ownerId: "u-" + PLAIN.name, findUserById: usersModule.findUserById }, resolve);
+  });
+}
+
+function updateTick() {
+  var service = require("../lib/vendor-update-service").createVendorUpdateService({
+    osUsers: function () { return true; },
+    linuxUsers: function () { return [PLAIN.name]; },
+    ownerLinuxUser: function () { return null; },
+    projects: function () { return []; },
+    resolveCodex: function () { return null; },
+    recordFile: path.join(SANDBOX, "update-records"),
+    // The console's own account must not find the host's real claude.
+    deps: { resolveClaudeBinaryPath: function () { return null; } },
+  });
+  return service.tick("schedule").then(function () { service.stop(); });
+}
+
+test("a call without a time limit is ended as before, and a signal a caller names stays", function () {
+  W = newWorld({ accounts: [PLAIN] });
+  try {
+    var account = osUsers.resolveOsUserInfo(PLAIN.name);
+    assert.equal(osUsers.asUser(account, "x", [], {}).options.killSignal, undefined);
+    assert.equal(osUsers.asUser(account, "x", [], { timeout: 1000, killSignal: "SIGTERM" }).options.killSignal, "SIGTERM");
+  } finally {
+    W = null;
+  }
+});
 
 STALL_ROWS.forEach(function (row) {
   test("a process that does not end holds nothing: " + row.id, async function () {
     var lines = [];
     var restore = collectLog(lines);
     try {
-      W = newWorld({ accounts: [PLAIN], users: {}, stall: row.stall, stalled: [] });
+      W = newWorld({ accounts: [PLAIN], users: {}, stall: row.stall, stalled: [], output: row.output || "" });
       W.users["u-" + PLAIN.name] = userOf(PLAIN);
-      await row.drive();
+      // What the caller makes of the failure is not this table's question.
+      try { await row.drive(); } catch (e) { if (e.code === "ERR_ASSERTION" || /timed out waiting/.test(e.message)) throw e; }
       await until(function () { return W.stalled.every(function (seen) { return seen.took !== undefined; }); }, row.id, 20000);
       assert.ok(W.stalled.length > 0, "the call was made");
       W.stalled.forEach(function (seen) {
