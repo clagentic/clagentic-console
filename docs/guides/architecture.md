@@ -952,6 +952,10 @@ An admin sets it in Settings, Security ("Expire unanswered prompts after (minute
 - **Stores.** `~/.clagentic/console/activity-feed.json` holds only what has finished and is not about live state (at most 200 items, 30 days); live items are rebuilt from the thing that holds them. `~/.clagentic/console/activity-acks.json` holds each user's acks (30 days), keyed by user id, `_default` for a daemon without accounts.
 - **Reclaim and restart notices.** The idle-reap and memory-shed notice goes only to the viewers who may see the session. The restart notice is told once to each person who may see the session.
 
+## Web requests that fail
+
+A throw in a web request's handler does not shut the daemon down: `serveRequests` (`lib/request-body.js`) catches it for both web servers. When a request's body is complete, the body readers also catch what their check of who may send it throws, and `readJsonObjectBody` and `readBinaryBody` what the route's function throws; what a route runs after `readCappedBody` or `parseJsonBody` is left to that route's own error handling. A request caught with no answer begun gets a 500, one already being answered has its connection closed. The log gets one line with the method, the error's name or code and the place in the code, without the message, the address, headers or body. An error that no web request caused shuts the daemon down.
+
 ## Session Storage
 
 Sessions live at `~/.clagentic/sessions/{encoded-cwd}/{cliSessionId}.jsonl`, one JSONL line per event:
