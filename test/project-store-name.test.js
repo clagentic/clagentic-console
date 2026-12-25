@@ -502,6 +502,29 @@ test("stored sessions that cannot be listed are not the person's own", async fun
   assert.equal(registered(at("odd")), false);
 });
 
+test("a project or worktree whose path is too long to be stored is left out, and everything else starts", async function () {
+  var deep = path.join("d".repeat(100), "e".repeat(100));
+  var worktree = at(path.join("repo", deep, "deepest"));
+  var project = at(path.join(deep, "configured"));
+  fs.mkdirSync(project, { recursive: true });
+  var kept = readConfig().projects;
+  addWorktree(at("repo"), path.join(deep, "deepest"));
+  try {
+    await stop();
+    writeConfig([entry(project, "configured", "bob")].concat(kept));
+    await start();
+    addWorktree(at("repo"), "after-deep");
+    await until(function () { return linesWith("added worktree", "repo--after-deep").length; }, "a later search", 90000);
+    assert.equal(linesWith("cannot be registered", worktree).length > 0, true);
+    assert.equal(linesWith("Left out " + worktree + ",").length, 1);
+    assert.equal(linesWith("Left out " + project + ",").length, 1);
+    assert.equal(registered(project), true);
+    assert.deepEqual([await opens("bob", "lobby"), await opens("bob", "repo--shared")], [true, true]);
+  } finally {
+    git(at("repo"), ["worktree", "remove", "--force", worktree]);
+  }
+});
+
 // --- consoles on which no stored session can be another person's ---
 
 // Someone signs in on each; a session without an owner is shown to an
