@@ -15,6 +15,7 @@ var missingConversation = require("../lib/yoke/adapters/claude-missing-conversat
 var OLD_ID = "old-conversation";
 var PLAIN = /Clagentic: Console cannot continue this session, because the agent no longer has its conversation/;
 var PASTE = "a pasted block";
+var ID_S = "77777777-7777-4777-8777-777777777777";
 
 function missingText(id) { return "No conversation found with session ID: " + id; }
 
@@ -86,12 +87,18 @@ async function harness(row) {
   var reload = ["../lib/config", "../lib/sessions", "../lib/utils", "../lib/sdk-bridge"];
   reload.forEach(function (m) { delete require.cache[require.resolve(m)]; });
   var noop = function () {};
-  var out = { starts: [], toSession: [], completed: 0 };
+  var out = { starts: [], toSession: [], replies: [], completed: 0 };
   var viewer = { readyState: 1, send: function (data) { out.toSession.push(JSON.parse(data)); } };
+  // Signed-in people, each with a page of their own on the session.
+  var people = (row.people || []).map(function (id) {
+    var page = { id: id, got: [], readyState: 1, _clagenticUser: { id: id }, send: function (data) { page.got.push(JSON.parse(data)); } };
+    return page;
+  });
+  function each(fn) { (people.length ? people : [viewer]).forEach(function (page) { fn(page); }); }
   var sm = require("../lib/sessions").createSessionManager({
     cwd: tmpHome, send: noop,
     sendTo: noop,
-    sendEach: function (fn) { fn(viewer); },
+    sendEach: each,
   });
   var session = sm.createSessionRaw({});
   session.cliSessionId = OLD_ID;
@@ -99,6 +106,8 @@ async function harness(row) {
   session.title = "t";
   out.session = session;
   viewer._clagenticActiveSession = session.localId;
+  if (people.length) session.ownerId = people[0].id;
+  people.forEach(function (page) { page._clagenticActiveSession = session.localId; });
   sm.saveSessionFile(session);
   (row.history || []).forEach(function (entry) {
     sm.recordHistoryEntry(session, entry, true);
@@ -154,7 +163,7 @@ async function harness(row) {
     adapter: { renameSession: function () { return Promise.resolve(); } },
   });
   return {
-    out: out, session: session, sm: sm, imagesDir: imagesDir,
+    out: out, session: session, sm: sm, imagesDir: imagesDir, people: people,
     bridge: bridge,
     sessionFile: path.join(sm.sessionsDir, OLD_ID + ".jsonl"),
     restarted: function () {
@@ -165,7 +174,7 @@ async function harness(row) {
         return { id: s.cliSessionId, messages: s.history.filter(function (h) { return h.type === "user_message"; }).length };
       });
     },
-    send: function (msg) { handler.handleUserMessage({}, Object.assign({ type: "message" }, msg)); },
+    send: function (msg) { handler.handleUserMessage(people[0] || {}, Object.assign({ type: "message" }, msg)); },
     entries: function (type) { return session.history.filter(function (h) { return h.type === type; }); },
     returned: function () { return out.toSession.filter(function (m) { return m.type === "queued_message_cancelled"; }); },
     done: function () {
@@ -469,4 +478,27 @@ test("both query handles name the missing conversation on a thrown error", async
   var relayed = claudeAdapter._test_createWorkerQueryHandle(worker, null, null, null);
   worker.handler({ type: "query_error", error: "exited with code 1", stderr: missingText(OLD_ID) });
   await assert.rejects(relayed[Symbol.asyncIterator]().next(), { conversationMissing: OLD_ID });
+});
+
+// Every message of a session that is started anew ends exactly one way.
+[
+  { name: "a shared session that cannot go on gives the text back to its author alone", people: ["a", "b"], history: answeredBy({ type: "delta", text: "hello" }),
+    run: function (h) { h.send({ text: "mine", pastes: [PASTE], images: [{ mediaType: "image/png", data: "aGk=" }], messageId: ID_S }); },
+    check: function (h) {
+      function returnedTo(page) { return page.got.filter(function (m) { return m.type === "queued_message_cancelled"; }); }
+      assert.deepEqual(returnedTo(h.people[0]).map(function (m) { return [m.result, m.text, m.images.length, m.author]; }), [["dropped", "mine", 1, undefined]]);
+      assert.deepEqual(returnedTo(h.people[1]), [{ type: "queued_message_cancelled", messageId: ID_S, result: "cancelled" }]);
+    } },
+].forEach(function (row) {
+  test("each message ends one way: " + row.name, async function () {
+    var h = null;
+    var live = Object.assign({}, row, { history: row.history || stopped() });
+    ["onPush", "onCreate"].forEach(function (hook) { if (row[hook]) live[hook] = function () { row[hook](h); }; });
+    h = await harness(live);
+    try {
+      var result = await row.run(h, live);
+      await settle();
+      row.check(h, result);
+    } finally { h.done(); }
+  });
 });
