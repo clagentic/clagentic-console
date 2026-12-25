@@ -70,6 +70,8 @@ var PROJECTS = [
   { slug: "bare-public", visibility: null },
   { slug: "bare-private", visibility: null },
   { slug: "bare-new", visibility: null },
+  { slug: "repeats", allowedUsers: ["mem", "mem", "mem"] },
+  { slug: "cleaned" },
 ];
 
 // The runs that give access, one per account, and the removals, which are the
@@ -147,6 +149,15 @@ var ROWS = [
   { name: "a project stored without a visibility, made private by hand", runs: takes("share-mem"), act: async function (c) {
     await c.setVisibility("bare-private", "private");
     return c.dir("bare-private");
+  } },
+  { name: "a list saved with repeats before, emptied: one removal for the person", runs: takes("share-mem"), act: async function (c) {
+    await c.api("adm", "PUT", "/api/admin/projects/repeats/users", { allowedUsers: [] });
+    return c.dir("repeats");
+  } },
+  { name: "a list with a repeat, an unknown id and a number is saved as each known person once", runs: gives([OWN, MEM], ["share-own", "share-mem"]), act: async function (c) {
+    await c.api("own", "PUT", "/api/admin/projects/cleaned/users", { allowedUsers: ["mem", "mem", "nobody", 7] });
+    assert.deepEqual((await c.api("adm", "GET", "/api/admin/projects/cleaned/access")).allowedUsers, ["mem"]);
+    return c.dir("cleaned");
   } },
   { name: "a new account, in a public project",
     runs: gives([OWN, MEM, ADM, NEWBIE], ["share-own", "share-mem", "share-adm", "clay-newbie"]),
