@@ -21,7 +21,7 @@ function makeTempHome() {
   return fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-test-lr2ea2a7-search-"));
 }
 
-function makeSessionManager(tmpHome) {
+function makeSessionManager(tmpHome, send) {
   ["../lib/config", "../lib/sessions", "../lib/utils"].forEach(function (m) {
     delete require.cache[require.resolve(m)];
   });
@@ -36,7 +36,7 @@ function makeSessionManager(tmpHome) {
   }
   return sessions.createSessionManager({
     cwd: tmpHome,
-    send: function () {},
+    send: send || function () {},
     sendTo: function () {},
     sendEach: function () {},
   });
@@ -98,6 +98,28 @@ test("lr-2ea2a7: searchSessions content-match path does not load history into he
 
     assert.equal(sess._historyLoaded, false, "searchSessions must not load history into heap as a side effect");
     assert.equal(sess.history.length, 0);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test("searches and a replay with no transform of its own pass over text that is not text", function () {
+  var tmpHome = makeTempHome();
+  try {
+    var sent = [];
+    var sm = makeSessionManager(tmpHome, function (obj) { sent.push(obj); });
+    var sess = sm.createSessionRaw({});
+    sess.cliSessionId = "sess-odd-replay";
+    sm.saveSessionFile(sess);
+    sm.sendAndRecord(sess, { type: "user_message", text: 7, pastes: 7 });
+    sm.sendAndRecord(sess, { type: "user_message", text: "findable ordinary phrase" });
+    assert.equal(sm.searchSessions("findable").length, 1);
+    assert.equal(sm.searchSessionContent(sess.localId, "findable").hits.length, 1);
+    sent.length = 0;
+    sm.replayHistory(sess, 0);
+    var first = sent.filter(function (m) { return m.type === "user_message"; })[0];
+    assert.deepEqual([first.text, first.pastes], ["", undefined]);
+    assert.equal(sess.history[0].text, 7, "the entry itself is left as it is");
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }

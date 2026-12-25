@@ -972,6 +972,8 @@ Append-only. At most the last line is lost on a crash. The daemon replays all se
 
 Settings are JSON in `~/.clagentic/`. User-configured MCP servers live in `~/.clagentic/mcp.json`. Scheduled inputs live in `~/.clagentic/console/scheduled-input/{encoded-cwd}.json`, one file per project (see "Scheduled input"). The sender-side record of outbound `open-session`, `send-input` and `schedule-input create` calls, and of the console's own scheduled and loop turns, lives in `~/.clagentic/console/outbound/` (see "Opening sessions and sending input from outside the browser", "Outbound ledger").
 
+A message's text is a string and its pasted texts are strings (`lib/entry-text.js`). A message or a mention sent otherwise is refused and its sender is told. A stored entry that holds something else is handed to views and searches as a copy with that part emptied or left out; the file keeps the line as it is.
+
 ## Multi-Project Routing
 
 ```

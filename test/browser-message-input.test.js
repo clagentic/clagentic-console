@@ -8,6 +8,12 @@ var test = require("node:test");
 var assert = require("node:assert/strict");
 var fs = require("fs");
 var path = require("path");
+var nodeModule = require("node:module");
+var { pathToFileURL } = require("url");
+
+// A message that goes through starts a turn, on the stand-in SDK.
+nodeModule.register(pathToFileURL(path.join(__dirname, "fixtures", "fake-agent-sdk", "resolve-hook.mjs")).href);
+
 var harness = require("./access-harness");
 
 var REFUSED = "This conversation cannot be opened.";
@@ -42,6 +48,10 @@ test.before(async function () {
           return handle(ws, msg);
         };
         return real;
+      };
+      var yoke = require("../lib/yoke");
+      yoke.createAdapters = function (opts) {
+        return { adapters: { claude: yoke.createAdapter({ vendor: "claude", cwd: opts.cwd }) }, auth: { claude: true } };
       };
     },
   });
@@ -189,4 +199,121 @@ test("two users use their conversation, also after one of them is removed", asyn
   assert.deepEqual(after.messages.map(function (m) { return m.text; }), [TEXT, "see you"]);
   var still = await ask(alice, { type: "dm_list" }, ofType("dm_list"));
   assert.deepEqual(still.dms.map(function (d) { return d.otherUserId; }), [ids.bob]);
+});
+
+// --- A message's text is text ------------------------------------------------
+
+var NOT_TEXT = "This message was not sent: its text and pasted texts must be plain text.";
+var BAD_MESSAGES = [
+  { text: ["a list"] },
+  { text: 7 },
+  { text: { a: "b" } },
+  { text: { toString: 1 } },
+  { text: "words", pastes: 7 },
+  { text: "words", pastes: { length: 0 } },
+  { pastes: ["words", 5] },
+];
+
+var shared;
+
+function sharedSession() {
+  if (!shared) s.relay.forEachProject(function (c) { shared = c; });
+  var session = shared.sm.createSessionRaw({ ownerId: ids.alice });
+  session.cliSessionId = "text-" + session.localId;
+  shared.sm.saveSessionFile(session);
+  return session;
+}
+
+function fileOf(session) {
+  return path.join(shared.sm.sessionsDir, session.cliSessionId + ".jsonl");
+}
+
+// What the page is sent between the start and the end of this session's history.
+// A page is also sent one on connecting, so this session's own is picked out.
+async function show(c, session) {
+  c.inbox.length = 0;
+  c.send({ type: "switch_session", id: session.localId });
+  var from = -1;
+  var to = -1;
+  for (var i = 0; i < 100 && to === -1; i++) {
+    await harness.settle(30);
+    from = c.inbox.findIndex(function (m) { return m.type === "session_switched" && m.id === session.localId; });
+    to = from === -1 ? -1 : c.inbox.findIndex(function (m, at) { return at > from && m.type === "history_done"; });
+  }
+  assert.ok(to !== -1, "the history arrives");
+  return c.inbox.slice(from + 1, to);
+}
+
+test("a message or a mention whose text is not text is refused, and nothing is kept", { timeout: 30000 }, async function () {
+  var alice = await client("alice");
+  var session = sharedSession();
+  await show(alice, session);
+  var stored = fs.readFileSync(fileOf(session), "utf8");
+  var title = session.title;
+  var sends = [
+    { type: "message", refusal: { type: "error", text: NOT_TEXT } },
+    { type: "user_mention", targetUserId: ids.carol, refusal: { type: "user_mention_error", error: NOT_TEXT } },
+  ];
+  for (var kind of sends) {
+    for (var i = 0; i < BAD_MESSAGES.length; i++) {
+      var msg = Object.assign({ type: kind.type, targetUserId: kind.targetUserId }, BAD_MESSAGES[i]);
+      var reply = await ask(alice, msg, ofType(kind.refusal.type));
+      assert.deepEqual(reply, kind.refusal, kind.type + " #" + i);
+    }
+  }
+  assert.equal(fs.readFileSync(fileOf(session), "utf8"), stored);
+  assert.deepEqual([session.history.length, !!session.isProcessing, session.title], [0, false, title]);
+  assert.deepEqual(uncaught, []);
+});
+
+var ODD_LINES = [
+  { type: "user_message", text: "an ordinary message about bananas" },
+  { type: "user_message", text: ["a list"] },
+  { type: "user_message", text: 7 },
+  { type: "user_message", text: { toString: 1 } },
+  { type: "user_message", text: "with odd pastes", pastes: 7 },
+  { type: "user_message", text: "with mixed pastes", pastes: ["kept", 5] },
+  { type: "delta", text: { a: "b" } },
+  { type: "mention_response", text: [1] },
+  { type: "user_mention", text: 9, pastes: [{}] },
+  { type: "user_message", text: "an ordinary message about cherries" },
+].map(function (e) { return JSON.stringify(e); });
+var SHOWN = [
+  ["an ordinary message about bananas"], [""], [""], [""],
+  ["with odd pastes"], ["with mixed pastes", ["kept"]],
+  [""], [""], ["", []], ["an ordinary message about cherries"],
+];
+
+function textsOf(entries) {
+  return entries.filter(function (e) { return e.text !== undefined; }).map(function (e) {
+    return e.pastes ? [e.text, e.pastes] : [e.text];
+  });
+}
+
+test("a stored entry that is not text is passed over by searches and views, and stays as it is", { timeout: 30000 }, async function () {
+  var session = sharedSession();
+  fs.appendFileSync(fileOf(session), ODD_LINES.join("\n") + "\n");
+  session._historyLoaded = false; // as after a start: not read yet
+  var alice = await client("alice");
+  var carol = await client("carol");
+
+  var palette = await s.request("GET", "/api/palette/search?q=cherries", "alice");
+  assert.equal(palette.status, 200, palette.body);
+  assert.deepEqual(JSON.parse(palette.body).results.map(function (r) { return r.sessionId; }), [session.localId]);
+  var list = await ask(alice, { type: "search_sessions", query: "cherries" }, ofType("search_results"));
+  assert.deepEqual(list.results.map(function (r) { return r.id; }), [session.localId]);
+  var inside = await ask(alice, { type: "search_session_content", id: session.localId, query: "ordinary" }, ofType("search_content_results"));
+  assert.deepEqual(inside.hits.map(function (h) { return h.historyIndex; }), [0, 9]);
+
+  assert.deepEqual(textsOf(await show(alice, session)), SHOWN, "opened");
+  var back = await ask(alice, { type: "load_more_history", before: ODD_LINES.length, target: 0 }, ofType("history_prepend"));
+  assert.deepEqual(textsOf(back.items), SHOWN, "scrolled back");
+  assert.deepEqual(textsOf(await show(carol, session)), SHOWN, "a second person");
+
+  await ask(alice, { type: "rename_session", id: session.localId, title: "Renamed" }, ofType("session_list"));
+  alice.send({ type: "message", text: "written afterwards", pastes: ["and a paste"] });
+  await carol.waitFor(function (m) { return m.type === "user_message" && m.text === "written afterwards"; });
+  var lines = fs.readFileSync(fileOf(session), "utf8").split("\n");
+  assert.deepEqual(lines.slice(1, 1 + ODD_LINES.length), ODD_LINES);
+  assert.deepEqual(uncaught, []);
 });
