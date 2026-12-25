@@ -388,6 +388,32 @@ test("the Codex bridge leaves to Codex only the tool servers this machine runs i
   }
 });
 
+var UNFIT = [
+  { name: "a field missing", args: {} },
+  { name: "a field of a wrong kind", args: { tabId: "seven" } },
+  { name: "no arguments at all", args: undefined },
+];
+
+test("a call of a browser tool that does not fit its parameters ends in an error and sends nothing", async function (t) {
+  var alice = await browser(H, "pub", "alice", "alice");
+  var credential = (await codexTurn(H, "pub", openSession(H, "pub", "alice", "codex"))).credential;
+  function call(args) {
+    return bridge(H, "pub", credential, { action: "call_tool", server: "clay-browser", tool: "browser_read_page", args: args });
+  }
+  for (var row of UNFIT) {
+    await t.test(row.name, async function () {
+      var before = alice.commands.length;
+      var result = (await call(row.args)).body.result;
+      assert.equal(result && result.isError, true);
+      assert.match(text(result), /tabId/);
+      assert.equal(alice.commands.length, before, "nothing reached the browser");
+    });
+  }
+  assert.equal(text((await call({ tabId: 7 })).body.result), "page of alice");
+  alice.ws.close();
+  await harness.settle(100);
+});
+
 test("the schema of a reported tool is compiled once, however often it is listed and called", async function (t) {
   var alice = await browser(H, "pub", "alice", "alice");
   var compiled = t.mock.method(require("ajv/dist/2020").prototype, "compile");
