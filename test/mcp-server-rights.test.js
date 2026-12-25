@@ -574,7 +574,7 @@ test("a yes for one server does not count for the other of the same name", async
   var texts = w.grants().map(function (g) { return g.text; });
   assert.equal(texts.length, 2);
   assert.ok(texts.some(function (x) { return /your browser's server/.test(x); }), texts.join(" | "));
-  assert.ok(texts.some(function (x) { return /not a browser's server/.test(x); }), texts.join(" | "));
+  assert.equal(texts.filter(function (x) { return /browser/.test(x); }).length, 1, texts.join(" | "));
   delete w.session.allowedTools["mcp__stand__ping"];
   host = on;
   await w.start();
@@ -583,6 +583,43 @@ test("a yes for one server does not count for the other of the same name", async
 
 
 // ---------- mcp.json ----------
+
+test("a yes is for the server the card named, whoever serves when it arrives", async function (t) {
+  var on = await hostOf(t, true);
+  var off = await hostOf(t, false);
+  var rows = [
+    { name: "the card named the browser's", first: off, then: on, firstTool: "browser_only" },
+    { name: "the card named the host's", first: on, then: off, firstTool: "ping" },
+  ];
+  var wrong = [];
+  for (var r of rows) {
+    var host = r.first;
+    var w = consoleWith({ isReady: function () { return host.isReady(); }, getAvailableServers: function () { return host.getAvailableServers(); },
+      getConfiguredNames: function () { return host.getConfiguredNames(); } }, { stand: browserServer("stand") });
+    var forced = r.first === on ? { mcpServer: undefined } : {};
+    await w.start();
+    if ((await w.approve("stand", "ping", forced)) !== "asked") wrong.push(r.name + ": no card");
+    host = r.then;
+    await w.start();
+    w.answer("allow_always");
+    if ((await w.approve("stand", "ping", { mcpServer: undefined })) !== "asked") wrong.push(r.name + ": the other server's tool did not ask");
+    host = r.first;
+    await w.start();
+    if ((await w.approve("stand", "ping", { mcpServer: undefined })) !== "allow") wrong.push(r.name + ": the yes does not hold");
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test("a name nobody serves at a start is not kept from an earlier one", async function (t) {
+  var offered = { stand: browserServer("stand") };
+  var w = consoleWith(await hostOf(t, false), offered);
+  await w.start();
+  delete offered.stand;
+  await w.start();
+  // A yes for a server of that name that neither of the two is, such as the agent's own.
+  w.session.allowedTools = { "mcp__stand__ping": true };
+  assert.equal(await w.approve("stand", "ping", { mcpServer: undefined }), "allow");
+});
 
 test("servers merged for a session are kept by any name", async function (t) {
   var named = function (name) { return { type: "stdio", command: name }; };
