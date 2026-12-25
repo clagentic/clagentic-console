@@ -17,7 +17,8 @@ function makeFakeElement(id) {
     tagName: "div",
     className: "",
     textContent: "",
-    innerHTML: "",
+    set innerHTML(v) { children.length = 0; },
+    get innerHTML() { return ""; },
     value: "",
     checked: false,
     dataset: {},
@@ -305,7 +306,25 @@ test("the session popover states 'This session only' for effort, thinking and be
     assert.equal(bar.children.filter(function (c) { return c.classList.contains("active"); }).map(function (c) { return c.dataset.val; })[0], row.value, row.id + " shows the viewed session's value");
     if (row.id === "websearch") assert.equal(bar.children[0].textContent, "Default (Off)", "the first choice is named after the saved default");
     bar.children[row.pick].dispatch("click");
+    // The server's codex_config, into the real store: the open picker redraws.
+    storeMod.store.set({ [row.storeKey]: row.picked });
+    assert.deepEqual(bar.children.filter(function (c) { return c.classList.contains("active"); }).map(function (c) { return c.dataset.val; }), [row.picked], row.id + " marks the new value");
   });
   assert.deepEqual(sent, CODEX_SESSION_ROWS.map(function (row) { return Object.assign({ type: row.message }, { [row.key]: row.picked }); }));
   wsRef.setWs(null);
+});
+
+// saved_defaults alone, with the picker open on a session with no web search
+// chosen: the first choice is named after the new default.
+[
+  { from: "server", saved: { server: { codexWebSearch: "cached" }, project: {} }, first: "Default (Cached)" },
+  { from: "project", saved: { server: { codexWebSearch: "cached" }, project: { codexWebSearch: "live" } }, first: "Default (Live)" },
+].forEach(function (row) {
+  test("the open session popover follows a saved " + row.from + " default", function () {
+    storeMod.createStore({ currentModel: "gpt-5", currentModels: [], currentThinking: "adaptive", currentBetas: [], vendorCapabilities: { executionPolicy: true }, codexWebSearch: "", savedDefaults: { server: {}, project: {} } });
+    appPanels.initPanels();
+    appPanels.updateConfigChip();
+    storeMod.store.set({ savedDefaults: row.saved });
+    assert.equal(byId["config-websearch-bar"].children[0].textContent, row.first);
+  });
 });

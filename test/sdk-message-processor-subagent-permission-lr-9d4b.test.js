@@ -29,7 +29,11 @@
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
+var fs = require("fs");
+var os = require("os");
+var path = require("path");
 
+var { createSessionManager } = require("../lib/sessions");
 var { attachMessageProcessor } = require("../lib/sdk-message-processor");
 
 function makeSm() {
@@ -598,19 +602,47 @@ test("lr-9bcd7b CHATTINESS INVARIANT: acquiring a second concurrent Task token w
     assert.equal(errors[0].text, row.label + " error: boom");
   });
 
-  test("the init model_info of a " + row.vendor + " session goes to that session only, with its id", function () {
-    var sm = makeSm();
-    var toSession = [];
+});
+
+// The init model_info names the session's model, and reaches its viewers only.
+[
+  { vendor: "codex", own: undefined, shown: "project-model" },
+  { vendor: "claude", own: undefined, shown: "project-model" },
+  { vendor: "claude", own: "session-model", shown: "session-model" },
+].forEach(function (row) {
+  test("the init model_info of a " + row.vendor + " session with model " + row.own + " goes to that session only, with its id", function () {
+    var dir = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-test-init-model-"));
+    var onIt = [];
+    var elsewhere = [];
     var toProject = [];
-    sm.sendToSession = function (s, obj) { toSession.push(obj); };
-    var processor = makeProcessor(sm, function (obj) { toProject.push(obj); });
-    var session = makeSession();
-    session.vendor = row.vendor;
-    processor.processSDKMessage(session, { yokeType: "init", model: "m-1", skills: [], sessionId: "cli-session-i" });
-    assert.deepEqual(toProject.filter(function (m) { return m.type === "model_info"; }), [], "not sent project-wide");
-    var info = toSession.filter(function (m) { return m.type === "model_info"; });
-    assert.equal(info.length, 1);
-    assert.equal(info[0].vendor, row.vendor);
-    assert.equal(info[0].sessionId, session.localId);
+    var session;
+    var other;
+    function viewer(s, got) { return { readyState: 1, _clagenticActiveSession: s && s.localId, send: function (data) { got.push(JSON.parse(data)); } }; }
+    var sm = createSessionManager({
+      cwd: dir,
+      send: function (obj) { toProject.push(obj); },
+      sendTo: function () {},
+      sendEach: function (fn) { [viewer(session, onIt), viewer(other, elsewhere)].forEach(function (ws) { fn(ws, null); }); },
+    });
+    try {
+      session = sm.createSessionRaw({});
+      other = sm.createSessionRaw({});
+      sm.currentModel = "project-model";
+      session.vendor = row.vendor;
+      session.model = row.own;
+      var processor = makeProcessor(sm, function (obj) { toProject.push(obj); });
+      processor.processSDKMessage(session, { yokeType: "init", model: "m-1", skills: [], sessionId: "cli-session-i" });
+      var modelInfo = function (list) { return list.filter(function (m) { return m.type === "model_info"; }); };
+      assert.deepEqual(modelInfo(toProject), [], "not sent project-wide");
+      assert.deepEqual(modelInfo(elsewhere), [], "nothing to another session's viewer");
+      var info = modelInfo(onIt);
+      assert.equal(info.length, 1);
+      assert.equal(info[0].model, row.shown);
+      assert.equal(info[0].vendor, row.vendor);
+      assert.equal(info[0].sessionId, session.localId);
+      assert.equal(sm.currentModel, "project-model");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

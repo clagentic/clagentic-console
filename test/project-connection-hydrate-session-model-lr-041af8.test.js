@@ -203,6 +203,22 @@ test("lr-041af8: reconnect falls back to the project default only when the resto
   }
 });
 
+// The page's own handlers, fed the messages of a connect in the order sent:
+// the Codex values its pickers mark afterwards.
+var page = null;
+async function pageCodexValues(messages) {
+  if (!page) {
+    require("./helpers/fake-browser-globals.js").installBrowserGlobals({ sockets: [], requestAnimationFrame: function () { return 1; } });
+    global.document.documentElement.style.setProperty = function () {};
+    var url = function (name) { return require("url").pathToFileURL(path.join(__dirname, "..", "lib", "public", name)).href; };
+    await import(url("app.js"));
+    page = { handlers: await import(url("modules/app-messages.js")), store: (await import(url("modules/store.js"))).store };
+  }
+  page.store.set({ codexApproval: null, codexSandbox: null, codexWebSearch: null });
+  messages.forEach(function (m) { page.handlers.processMessage(m); });
+  return { approval: page.store.get("codexApproval"), sandbox: page.store.get("codexSandbox"), webSearch: page.store.get("codexWebSearch") };
+}
+
 // The same split for effort, betas and thinking: a reconnect shows the restored
 // session's own values, and the saved defaults only for a session with none.
 [
@@ -218,13 +234,21 @@ test("lr-041af8: reconnect falls back to the project default only when the resto
     expect: { effort: "high", betas: ["default-beta"], thinking: "disabled", thinkingBudget: 10000 },
     codex: { approval: "on-request", sandbox: "danger-full-access", webSearch: "disabled" },
   },
+  {
+    name: "the saved defaults for a connect with no session to return to",
+    own: {},
+    noSession: true,
+    expect: { effort: "high", betas: ["default-beta"], thinking: "disabled", thinkingBudget: 10000 },
+    codex: { approval: "on-request", sandbox: "danger-full-access", webSearch: "disabled" },
+  },
 ].forEach(function (row) {
-  test("reconnect hydrates config_state with " + row.name, function () {
+  test("reconnect hydrates config_state with " + row.name, async function () {
     var tmpHome = makeTempHome();
     try {
       bustRequireCache();
       var mods = makeModules(tmpHome);
-      var sm = mods.sessionsModule.createSessionManager({ cwd: tmpHome, send: function () {}, sendTo: function () {}, sendEach: null });
+      var sendToCalls = [];
+      var sm = mods.sessionsModule.createSessionManager({ cwd: tmpHome, send: function () {}, sendTo: function (ws, msg) { sendToCalls.push(msg); }, sendEach: null });
       sm._savedDefaultEffort = "high";
       sm._savedDefaultBetas = ["default-beta"];
       sm._savedDefaultThinking = "disabled";
@@ -240,8 +264,9 @@ test("lr-041af8: reconnect falls back to the project default only when the resto
       Object.assign(session, row.own);
       sm.sendAndRecord(session, { type: "user_message", text: "hello" });
       sm.saveSessionFile(session);
+      if (row.noSession) sm.sessions.clear();
 
-      var sendToCalls = [];
+      sendToCalls.length = 0;
       var ctx = makeConnectionCtx({
         cwd: tmpHome,
         sm: sm,
@@ -260,6 +285,7 @@ test("lr-041af8: reconnect falls back to the project default only when the resto
       assert.ok(codex, "expected a codex_config message on connect");
       assert.deepStrictEqual({ approval: codex.approval, sandbox: codex.sandbox, webSearch: codex.webSearch }, row.codex,
         "the restored session's own Codex values, else the saved defaults");
+      assert.deepStrictEqual(await pageCodexValues(sendToCalls), row.codex, "the page marks them after the whole connect");
     } finally {
       fs.rmSync(tmpHome, { recursive: true, force: true });
     }
