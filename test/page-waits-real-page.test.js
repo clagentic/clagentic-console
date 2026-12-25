@@ -70,7 +70,9 @@ var PRESSES = [
   { name: "a fork", frame: { type: "fork_session", uuid: "u" }, answer: 5 },
   { name: "a delete of the session on screen", frame: { type: "delete_session", id: 1 }, answer: 2 },
   { name: "a new connection", run: async function (p) { p.socket().readyState = 3; p.socket().onclose({}); await new Promise(function (r) { setTimeout(r, 200); }); await p.open(); }, answer: 1 },
-  { name: "a change of project, before its socket is there", run: async function (p) { p.projects.switchProject("other-" + Date.now()); }, after: function (p) { return p.open(); }, answer: 1 },
+  // A scheduled text is the kind that is lost there without the wait: it goes to
+  // a closed socket and the field is cleared.
+  { name: "a change of project, before its socket is there, with a schedule set", scheduled: true, run: async function (p) { p.projects.switchProject("other-" + Date.now()); }, after: function (p) { return p.open(); }, answer: 1 },
 ];
 
 PRESSES.forEach(function (row) {
@@ -80,9 +82,13 @@ PRESSES.forEach(function (row) {
     if (row.frame) p.press(row.frame);
     else await row.run(p);
     var before = p.texts().length;
+    var schedules = await load("modules/rate-limit-state.js");
+    if (row.scheduled) schedules.setArmedSchedule(p.store.get("activeSessionId"), { delayMs: 60000 });
+    var armedFor = p.store.get("activeSessionId");
     p.write("held");
     assert.equal(p.texts().length, before, "nothing left the page");
     assert.equal(p.field.value, "held");
+    schedules.setArmedSchedule(armedFor, null);
     if (row.after) await row.after(p);
     p.named(row.answer);
     p.write("free");
