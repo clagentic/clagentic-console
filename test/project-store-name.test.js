@@ -154,7 +154,13 @@ async function titlesSeen(name, slug) {
   }
 }
 
-function socket(message) { return sendIPCCommand(socketFile, message); }
+// The client's own limit is short for a console on a busy host.
+function socket(message) { return sendIPCCommand(socketFile, message, 60000); }
+async function opens(name, slug) {
+  var ws = await connect(name, slug);
+  if (ws) ws.terminate();
+  return !!ws;
+}
 function registered(dir) { return readConfig().projects.some(function (p) { return p.path === dir; }); }
 function linesWith() {
   var parts = Array.prototype.slice.call(arguments);
@@ -170,14 +176,17 @@ test.before(async function () {
   fs.writeFileSync(path.join(home.home, "ssh"),
     "#!/bin/sh\nfor last; do :; done\nwhile [ -f '" + holdFile + "' ]; do sleep 0.1; done\ncd '" + remotes + "' && exec sh -c \"$last\"\n",
     { mode: 0o700 });
-  ["by_clone.git", "late-clone.git", "plain-clone.git", "for-worktree.git"].forEach(function (name) { makeRepo(path.join(remotes, "r", name)); });
+  ["by_clone.git", "late-clone.git", "plain-clone.git", "same-clone.git", "for-worktree.git"].forEach(function (name) { makeRepo(path.join(remotes, "r", name)); });
   fs.mkdirSync(projectsDir, { recursive: true });
   fs.mkdirSync(at("lobby"), { recursive: true });
   makeRepo(at("repo"));
   addWorktree(at("repo"), "boot");
   addWorktree(at("repo"), "shared");
+  addWorktree(at("repo"), "both");
+  makeRepo(at("dropped"));
+  addWorktree(at("dropped"), "dropped-wt");
   var owned = [made("acme-secret"), at("by-path"), made("by-clone"), at("by-socket"), at("repo-made"), at("repo-boot"), at("repo-later")];
-  var projects = [entry(at("lobby"), "lobby", "bob"), entry(at("repo"), "repo", "bob")];
+  var projects = [entry(at("lobby"), "lobby", "bob"), entry(at("repo"), "repo", "bob"), entry(at("dropped"), "dropped", "alice")];
   owned.forEach(function (dir) {
     fs.mkdirSync(dir, { recursive: true });
     projects.push(entry(dir, path.basename(dir), "alice"));
@@ -187,8 +196,8 @@ test.before(async function () {
     fs.mkdirSync(dir);
     projects.push(entry(dir, path.basename(dir), "alice"));
   });
-  store(at("repo/shared"), "shared-alice", "alice");
-  store(at("repo/shared"), "shared-bob", "bob");
+  store(at("repo/both"), "both-alice", "alice");
+  store(at("repo/both"), "both-bob", "bob");
   writeConfig(projects);
   await start();
 });
@@ -404,10 +413,60 @@ HELD.forEach(function (row) {
   });
 });
 
+// The clone's path is added while the transport is held.
+var MEANWHILE = [
+  { clone: "succeeds", repo: "same-clone" },
+  { clone: "fails", repo: "no-such-clone" },
+];
+
+MEANWHILE.forEach(function (row) {
+  test("a path added while it was being cloned stays as it is when the clone " + row.clone, async function () {
+    var dir = made(row.repo);
+    var added;
+    fs.writeFileSync(holdFile, "");
+    var answer = await ask("bob", "lobby", { type: "clone_project", url: "git@example.invalid:r/" + row.repo + ".git" }, async function () {
+      await until(function () { return fs.existsSync(dir); }, "the clone's folder");
+      added = await ask("alice", "acme-secret", { type: "add_project", path: dir });
+      fs.unlinkSync(holdFile);
+    });
+    assert.equal(added.ok, true, JSON.stringify(added));
+    assert.equal(answer.error, TAKEN, JSON.stringify(answer));
+    assert.equal(fs.existsSync(dir), true);
+    await until(function () { return registered(dir); }, "the project in the config");
+    assert.deepEqual(readConfig().projects.filter(function (p) { return p.path === dir; }).map(function (p) { return p.ownerId; }), [ids.alice]);
+    assert.equal(await opens("alice", added.slug), true);
+  });
+});
+
+test("a project removed over the socket leaves none of its worktrees running", async function () {
+  async function running() {
+    return (await socket({ cmd: "get_status" })).projects.map(function (p) { return p.slug; })
+      .filter(function (slug) { return slug.indexOf("dropped") === 0; });
+  }
+  assert.deepEqual(await running(), ["dropped", "dropped--dropped-wt"]);
+  assert.equal((await socket({ cmd: "remove_project", path: at("dropped") })).ok, true);
+  assert.deepEqual(await running(), []);
+});
+
+test("a user file that cannot be read during a search leaves a new worktree out until the file is whole", async function () {
+  var kept = fs.readFileSync(usersFile, "utf8");
+  fs.writeFileSync(usersFile, "{", { mode: 0o600 });
+  try {
+    addWorktree(at("repo"), "unread");
+    await until(function () { return linesWith("Left out worktree", at("repo/unread"), "could not be checked").length; }, "a search", 90000);
+    assert.equal(daemon.exitCode, null);
+  } finally {
+    fs.writeFileSync(usersFile, kept, { mode: 0o600 });
+  }
+  await until(function () { return linesWith("added worktree", "repo--unread").length; }, "the next search", 90000);
+  assert.equal(await opens("bob", "repo--unread"), true);
+});
+
 test("after a restart a worktree with sessions of two people is there with all of them, and a shared name is logged once", async function () {
   await stop();
   await start();
-  assert.deepEqual(await titlesSeen("bob", "repo--shared"), ["title of shared-alice", "title of shared-bob"]);
+  assert.equal(registered(at("repo/both")), false, "found by the search, not listed in the config");
+  assert.deepEqual(await titlesSeen("bob", "repo--both"), ["title of both-alice", "title of both-bob"]);
   assert.equal(linesWith("one stored name", at("twin-a"), at("twin_a")).length, 1);
   assert.ok(await connect("alice", "twin-a"));
   assert.ok(await connect("alice", "twin_a"));
@@ -439,16 +498,25 @@ ALONE.forEach(function (row) {
     var one = Object.assign({}, JSON.parse(kept).users[0], { username: row.name, role: row.role });
     var dir = at("alone-" + row.name);
     fs.mkdirSync(dir);
-    fs.writeFileSync(usersFile, JSON.stringify({ multiUser: row.multiUser, users: [one], invites: [] }), { mode: 0o600 });
+    function accounts(multiUser) {
+      fs.writeFileSync(usersFile, JSON.stringify({ multiUser: multiUser, users: [one], invites: [] }), { mode: 0o600 });
+    }
+    accounts(true);
     try {
       store(dir, "old-1", null);
       writeConfig([{ path: at("lobby"), slug: "lobby", addedAt: 1, visibility: "public" },
         { path: dir, slug: "alone", addedAt: 1, visibility: "public" }]);
       await start();
+      // A start turns accounts on, and signing in needs them: they are turned off after both.
+      if (!row.multiUser) {
+        await cookieOf(row.name);
+        accounts(false);
+      }
       assert.equal((await socket({ cmd: "remove_project", path: dir })).ok, true);
       var answer = await ask(row.name, "lobby", { type: "add_project", path: dir });
       assert.equal(answer.ok, true, JSON.stringify(answer));
       if (row.listed) assert.deepEqual(await titlesSeen(row.name, answer.slug), ["title of old-1"]);
+      assert.equal(JSON.parse(fs.readFileSync(usersFile, "utf8")).multiUser, row.multiUser);
     } finally {
       await stop();
       fs.writeFileSync(usersFile, kept, { mode: 0o600 });
