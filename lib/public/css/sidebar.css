@@ -180,59 +180,6 @@
 .project-list-item:hover .pd-remove { display: block; }
 .pd-remove:hover { color: var(--error); background: rgba(var(--overlay-rgb), 0.06); }
 
-/* --- Project Hint (single-project onboarding) --- */
-#project-hint {
-  padding: var(--space-4) var(--space-5);
-  margin: 0 var(--space-2) var(--space-2);
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-3);
-  border-radius: var(--radius-4);
-  background: var(--accent-12);
-  border: 1px solid var(--accent-20);
-}
-
-#project-hint.hidden {
-  display: none;
-}
-
-.project-hint-text {
-  font-size: var(--font-size-xs);
-  color: var(--accent);
-  line-height: 1.5;
-}
-
-.project-hint-text code {
-  background: var(--accent-15);
-  padding: var(--space-1) var(--space-3);
-  border-radius: var(--radius-2);
-  font-family: "Roboto Mono", monospace;
-  font-size: var(--font-size-xs);
-  color: var(--accent-hover);
-}
-
-#project-hint-dismiss {
-  background: none;
-  border: none;
-  color: var(--accent);
-  cursor: pointer;
-  padding: var(--space-1);
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  opacity: 0.6;
-  transition: opacity 0.15s;
-}
-
-#project-hint-dismiss:hover {
-  opacity: 1;
-}
-
-#project-hint-dismiss .lucide {
-  width: 12px;
-  height: 12px;
-}
-
 /* Sidebar collapse button in title bar */
 .sidebar-collapse-btn {
   display: flex;
