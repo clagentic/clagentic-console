@@ -264,6 +264,13 @@ function project(slug) {
   return ctx;
 }
 
+async function bridge(slug, session, body) {
+  var cred = require("../lib/mcp-bridge-credential");
+  var header = {};
+  header[cred.HEADER_NAME] = cred.credentialFor(slug, session);
+  return (await H.request("POST", "/p/" + slug + "/api/mcp-bridge", null, body, header)).body;
+}
+
 function codexSession(slug) {
   return project(slug).sm.createSession({ ownerId: H.people.admin.id, vendor: "codex", activate: false });
 }
@@ -355,6 +362,11 @@ test("a console whose host servers were never started lists those with a command
   assert.equal(row(state, "stand").projectEnabled, true);
   assert.deepEqual(await codexStart(c), ["stand"]);
 
+  // A browser's server of the name serves Claude while the host's is not started.
+  state = await stateAfter(c, { type: "mcp_servers_available", servers: [{ name: "stand", tools: [BROWSER_TOOL] }] },
+    function (m) { return row(m, "stand").browserServerLeftOut; });
+  assert.equal(state.servers.filter(function (s) { return s.name === "stand"; }).length, 1, "one row");
+  assert.equal(row(state, "stand").hostDown, "not started");
   c.ws.close();
 });
 
@@ -367,11 +379,190 @@ test("a server added to mcp.json after the host's were started is listed too", a
   c.ws.close();
 });
 
-// ---------- mcp.json ----------
+test("Codex's bridge leaves out only the names Codex itself is given", async function (t) {
+  enabled.alpha = ["stand"];
+  var c = await open("admin");
+  await stateAfter(c, { type: "mcp_servers_available", servers: [{ name: "stand", tools: [BROWSER_TOOL] }] });
+  var session = codexSession("alpha");
+  assert.ok(!/browser_only/.test(await bridge("alpha", session, { action: "list_tools" })), "the host's has a command");
+  t.after(editConfig(function (servers) { servers.stand = { url: "http://127.0.0.1:9/mcp" }; }));
+  assert.match(await bridge("alpha", session, { action: "list_tools" }), /browser_only/, "one with only an address");
+  var from = c.inbox.length;
+  var called = bridge("alpha", session, { action: "call_tool", server: "stand", tool: "browser_only", args: {} });
+  var call = await next(c, from, function (m) { return m.type === "mcp_tool_call"; });
+  c.send({ type: "mcp_tool_result", callId: call.callId, result: { content: [{ type: "text", text: "from the browser" }] } });
+  assert.match(await called, /from the browser/);
+  c.ws.close();
+});
+
+// ---------- One agent's tools, through the bridge's own query start ----------
 
 var find = function (server, tool) { return !!(server && require("../lib/mcp-tool-schema").findRegisteredTool(server, tool)); };
 
+async function hostOf(t, startIt) {
+  var localMcp = require("../lib/mcp-local").createLocalMcp();
+  t.after(function () { localMcp.shutdown(); });
+  if (startIt) {
+    localMcp.initialize();
+    var deadline = Date.now() + 3000;
+    while (Date.now() < deadline && !localMcp.getAvailableServers().every(function (s) { return s.ready; })) await harness.settle(20);
+  }
+  return localMcp;
+}
+
+// attachMcp with a browser that offers `offered`, and the console's SDK bridge
+// over an agent that only records what a query is given.
+function consoleWith(localMcp, offered, extra) {
+  var w = { said: [], on: ["stand"], reached: [], started: [] };
+  var extension = {};
+  var mcp = require("../lib/project-mcp").attachMcp(Object.assign({
+    send: function () {},
+    sendTo: function (ws, msg) {
+      w.reached.push(msg.server);
+      mcp.handleMcpMessage(ws, { type: "mcp_tool_result", callId: msg.callId, result: {} });
+    },
+    slug: "alpha",
+    browser: { forSession: function () { return { ws: extension, servers: offered }; } },
+    getEnabledMcpServers: function () { return w.on; },
+    setEnabledMcpServers: function () {},
+    localMcp: localMcp,
+    say: function (session, text) { w.said.push(text); },
+  }, extra || {}));
+  var adapter = {
+    vendor: "claude",
+    init: function () { return Promise.resolve({ models: [], skills: [] }); },
+    supportedModels: function () { return Promise.resolve([]); },
+    createQuery: function (queryOpts) {
+      w.started.push(queryOpts);
+      return Promise.resolve({
+        pushMessage: function () {}, close: function () {}, abort: function () {},
+        [Symbol.asyncIterator]: function () { return { next: function () { return new Promise(function () {}); } }; },
+      });
+    },
+  };
+  var sm = {
+    sessions: new Map(), modelsByVendor: {}, availableVendors: [], installedVendors: [], defaultVendor: "claude", currentBetas: [],
+    saveSessionFile: function () {}, broadcastSessionList: function () {}, getActiveSession: function () { return null; },
+    setSlashCommandsForVendor: function () {}, sendAndRecord: function () {}, sendToSession: function () {},
+  };
+  var sdk = require("../lib/sdk-bridge").createSDKBridge({
+    cwd: H.dirs.alpha, slug: "alpha", sessionManager: sm, send: function () {}, adapter: adapter, adapters: { claude: adapter },
+    onProcessingChanged: function () {},
+    mcpServers: extra && extra.inApp,
+    getRemoteMcpServers: function (session, opts) { return mcp.getMcpServers(session, opts); },
+  });
+  w.mcp = mcp;
+  w.session = {
+    localId: 9000, vendor: "claude", history: [], blocks: {}, sentToolResults: {}, pendingPermissions: {},
+    pendingAskUser: {}, pendingElicitations: {}, activeTaskToolIds: {}, messageUUIDs: [], _isCountedLive: false,
+  };
+  sm.sessions.set(w.session.localId, w.session);
+  // The agent starts (again): what its query is given.
+  w.start = async function () {
+    w.session.queryInstance = null;
+    await sdk.startQuery(w.session, "hi", null, null);
+    var query = w.started[w.started.length - 1];
+    assert.ok(query, "a query was started");
+    return query;
+  };
+  // What a call of a tool is answered without the person: allowed, or "asked".
+  w.approve = async function (server, tool, opts) {
+    var query = w.started[w.started.length - 1];
+    var name = "mcp__" + server + "__" + tool;
+    var answered = query.canUseTool(name, {}, Object.assign({ toolUseID: "u" + Math.random(), mcpServer: { name: server, source: "sdk" } }, opts || {}));
+    var out = await Promise.race([answered, harness.settle(30).then(function () { return null; })]);
+    return out ? out.behavior : "asked";
+  };
+  // The person's answer to the latest open prompt.
+  w.answer = function (decision) {
+    var ids = Object.keys(w.session.pendingPermissions);
+    require("../lib/prompt-registry").promptsFor(sm).respond(ids[ids.length - 1], { decision: decision }, {});
+  };
+  w.grants = function () {
+    return require("../lib/prompt-registry").promptsFor(sm).listGrants(w.session);
+  };
+  return w;
+}
+
 function browserServer(name) { return { name: name, enabled: true, tools: [BROWSER_TOOL] }; }
+
+test("who serves a name is settled when the agent starts", async function (t) {
+  var rows = [
+    { name: "(a) the host's runs", start: true, host: true },
+    { name: "(b) the host's is not started", start: false },
+    { name: "(c) the host's program cannot be started", start: true, edit: function (s) { s.stand = { command: "/nonexistent-program" }; } },
+    { name: "(d) the host's has only an address", start: true, edit: function (s) { s.stand = { url: "http://127.0.0.1:9/mcp" }; } },
+  ];
+  var wrong = [];
+  for (var r of rows) {
+    var restore = editConfig(r.edit || function () {});
+    var localMcp = await hostOf(t, r.start);
+    await harness.settle(50);
+    var w = consoleWith(localMcp, { stand: browserServer("stand") });
+    var server = (await w.start()).toolServers;
+    server = server && server.stand;
+    if (find(server, "ping") !== !!r.host || find(server, "browser_only") === !!r.host) wrong.push(r.name);
+    else if (!r.host) {
+      var call = require("../lib/sdk-bridge").callMcpToolHandler;
+      await call({ stand: server }, "stand", "browser_only", {});
+      if (w.reached.join() !== "stand") wrong.push(r.name + ": the call did not reach the browser");
+    }
+    // AC9: the server the session was given ends; its calls are refused.
+    if (r.host) {
+      localMcp.shutdown();
+      await assert.rejects(require("../lib/sdk-bridge").callMcpToolHandler({ stand: server }, "stand", "ping", {}), /not running/);
+      assert.deepEqual(w.reached, [], "never sent to the browser");
+    }
+    restore();
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test("a yes for one server does not count for the other of the same name", async function (t) {
+  var on = await hostOf(t, true);
+  var off = await hostOf(t, false);
+  var host = on;
+  var both = { isReady: function () { return host.isReady(); }, getAvailableServers: function () { return host.getAvailableServers(); },
+    getConfiguredNames: function () { return host.getConfiguredNames(); }, callTool: function (a, b, c) { return host.callTool(a, b, c); } };
+  var w = consoleWith(both, { stand: browserServer("stand"), mine: browserServer("mine") });
+  w.on = ["stand", "mine"];
+
+  // The setting is on: the host's is approved by the switch, a stand-in is not.
+  await w.start();
+  assert.equal(await w.approve("stand", "ping"), "allow", "the host's");
+  assert.equal(await w.approve("mine", "browser_only"), "allow", "a browser's server no host server shares a name with");
+  host = off;
+  await w.start();
+  assert.equal(await w.approve("stand", "browser_only"), "asked", "the browser's standing in");
+  assert.deepEqual(w.said.length, 1, "one line says which serves now");
+  assert.match(w.said[0], /stand.*your browser/);
+  await w.start();
+  assert.equal(w.said.length, 1, "the same server: nothing said");
+
+  // Allow for session, one for each server, under one tool name.
+  host = on;
+  await w.start();
+  assert.equal(w.said.length, 2);
+  assert.match(w.said[1], /stand.*console host/);
+  w.session.allowedTools = Object.create(null);
+  w.session.allowedTools["mcp__stand__ping"] = true; // stored before: the host's
+  host = off;
+  await w.start();
+  assert.equal(await w.approve("stand", "ping"), "asked", "a yes for the host's does not count");
+  w.answer("allow_always");
+  assert.equal(await w.approve("stand", "ping"), "allow", "its own yes holds");
+  var texts = w.grants().map(function (g) { return g.text; });
+  assert.equal(texts.length, 2);
+  assert.ok(texts.some(function (x) { return /your browser's server/.test(x); }), texts.join(" | "));
+  assert.ok(texts.some(function (x) { return /not a browser's server/.test(x); }), texts.join(" | "));
+  delete w.session.allowedTools["mcp__stand__ping"];
+  host = on;
+  await w.start();
+  assert.equal(await w.approve("stand", "ping", { mcpServer: undefined }), "asked", "the browser's yes does not count for the host's");
+});
+
+
+// ---------- mcp.json ----------
 
 test("os-users mode takes no name from a browser's server", function (t) {
   var localMcp = require("../lib/mcp-local").createLocalMcp({ osUsers: true });
