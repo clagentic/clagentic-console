@@ -134,7 +134,7 @@ async function ask(name, slug, message, during) {
   var ws = await connect(name, slug);
   assert.ok(ws, "connected to " + slug);
   try {
-    var type = message.type === "create_worktree" ? "create_worktree_result" : "add_project_result";
+    var type = { create_worktree: "create_worktree_result", reorder_projects: "reorder_projects_result" }[message.type] || "add_project_result";
     ws.send(JSON.stringify(message));
     if (during) await during();
     return await until(function () { return ws.seen.find(function (m) { return m.type === type; }); }, type);
@@ -176,7 +176,7 @@ test.before(async function () {
   fs.writeFileSync(path.join(home.home, "ssh"),
     "#!/bin/sh\nfor last; do :; done\nwhile [ -f '" + holdFile + "' ]; do sleep 0.1; done\ncd '" + remotes + "' && exec sh -c \"$last\"\n",
     { mode: 0o700 });
-  ["by_clone.git", "late-clone.git", "plain-clone.git", "same-clone.git", "for-worktree.git"].forEach(function (name) { makeRepo(path.join(remotes, "r", name)); });
+  ["by_clone.git", "late-clone.git", "plain-clone.git", "same-clone.git", "named.git", "for-worktree.git"].forEach(function (name) { makeRepo(path.join(remotes, "r", name)); });
   fs.mkdirSync(projectsDir, { recursive: true });
   fs.mkdirSync(at("lobby"), { recursive: true });
   makeRepo(at("repo"));
@@ -436,6 +436,27 @@ MEANWHILE.forEach(function (row) {
     assert.deepEqual(readConfig().projects.filter(function (p) { return p.path === dir; }).map(function (p) { return p.ownerId; }), [ids.alice]);
     assert.equal(await opens("alice", added.slug), true);
   });
+});
+
+test("a short name taken while a clone ran stays with the project that took it", async function () {
+  var other = at("other/named");
+  fs.mkdirSync(other, { recursive: true });
+  var added;
+  fs.writeFileSync(holdFile, "");
+  var cloned = await ask("bob", "lobby", { type: "clone_project", url: "git@example.invalid:r/named.git" }, async function () {
+    await until(function () { return fs.existsSync(made("named")); }, "the clone's folder");
+    added = await ask("alice", "acme-secret", { type: "add_project", path: other });
+    fs.unlinkSync(holdFile);
+  });
+  assert.equal(cloned.ok, true, JSON.stringify(cloned));
+  assert.notEqual(cloned.slug, added.slug);
+  await until(function () { return registered(made("named")) && registered(other); }, "both projects in the config");
+  var order = readConfig().projects.map(function (p) { return p.slug; }).reverse();
+  assert.equal((await ask("bob", "lobby", { type: "reorder_projects", slugs: order })).ok, true);
+  await until(function () { return readConfig().projects[0].slug === order[0]; }, "the new order in the config");
+  assert.equal(registered(made("named")) && registered(other), true);
+  assert.deepEqual([await opens("bob", cloned.slug), await opens("bob", added.slug)], [true, false]);
+  assert.deepEqual([await opens("alice", added.slug), await opens("alice", cloned.slug)], [true, false]);
 });
 
 test("a project removed over the socket leaves none of its worktrees running", async function () {
