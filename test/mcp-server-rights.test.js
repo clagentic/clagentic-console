@@ -307,3 +307,72 @@ test("a worktree project has its parent's switches: Codex, the panel and who may
   c.ws.close();
 });
 
+
+// ---------- mcp.json ----------
+
+var MCP_JSON = function () { return path.join(process.env.CLAGENTIC_CONSOLE_HOME, "console", "mcp.json"); };
+var find = function (server, tool) { return !!(server && require("../lib/mcp-tool-schema").findRegisteredTool(server, tool)); };
+
+function browserServer(name) { return { name: name, enabled: true, tools: [BROWSER_TOOL] }; }
+
+test("os-users mode takes no name from a browser's server", function (t) {
+  var localMcp = require("../lib/mcp-local").createLocalMcp({ osUsers: true });
+  var mcp = require("../lib/project-mcp").attachMcp({
+    send: function () {}, sendTo: function () {}, slug: "alpha", osUsers: true, localMcp: localMcp,
+    browser: { forSession: function () { return { servers: { stand: browserServer("stand") } }; } },
+    getEnabledMcpServers: function () { return ["stand"]; }, setEnabledMcpServers: function () {},
+  });
+  localMcp.initialize();
+  [{}, { start: true }, { runsHost: true }].forEach(function (opts) {
+    assert.ok(find(mcp.getMcpServers({ localId: 1 }, opts).stand, "browser_only"), JSON.stringify(opts));
+  });
+  assert.deepEqual(localMcp.getAvailableServers(), []);
+  assert.deepEqual(require("../lib/mcp-local").readEnabledServers(["stand"], true), {});
+});
+
+test("a wrongly shaped mcp.json or include throws nothing and keeps the good servers", async function (t) {
+  var good = { command: process.execPath, args: ["-e", ""] };
+  var inc = path.join(process.env.CLAGENTIC_CONSOLE_HOME, "inc.json");
+  var other = path.join(process.env.CLAGENTIC_CONSOLE_HOME, "inc2.json");
+  fs.writeFileSync(other, JSON.stringify({ mcpServers: { kept: good } }));
+  var before = fs.readFileSync(MCP_JSON(), "utf8");
+  t.after(function () { fs.writeFileSync(MCP_JSON(), before); });
+  var rows = [
+    { name: "mcp.json is null", config: null, want: [] },
+    { name: "mcp.json is a list", config: [], want: [] },
+    { name: "mcpServers is a text", config: { mcpServers: "x", include: [other] }, want: ["kept"] },
+    { name: "a server is null", config: { mcpServers: { bad: null, ok: good } }, want: ["ok"] },
+    { name: "a server is a text", config: { mcpServers: { bad: "x", ok: good } }, want: ["ok"] },
+    { name: "a command is no text", config: { mcpServers: { bad: { command: 5 }, ok: good } }, want: ["ok"] },
+    { name: "include is no list", config: { mcpServers: { ok: good }, include: 5 }, want: ["ok"] },
+    { name: "an include is no text", config: { mcpServers: { ok: good }, include: [null, 5, other] }, want: ["kept", "ok"] },
+    { name: "an include file holds null", config: { mcpServers: { ok: good }, include: [inc, other] }, file: "null", want: ["kept", "ok"] },
+    { name: "an include file holds a list", config: { mcpServers: { ok: good }, include: [inc, other] }, file: "[]", want: ["kept", "ok"] },
+  ];
+  var local = require("../lib/mcp-local");
+  var warn = console.warn;
+  console.warn = function () {};
+  t.after(function () { console.warn = warn; });
+  var wrong = [];
+  for (var r of rows) {
+    fs.writeFileSync(MCP_JSON(), JSON.stringify(r.config));
+    fs.writeFileSync(inc, r.file || "{}");
+    var ways = {
+      "Codex": function () { return Object.keys(local.readMergedServers()); },
+      "the console's own": function () {
+        var m = local.createLocalMcp();
+        try {
+          m.initialize();
+          assert.deepEqual(m.getConfiguredNames().sort(), r.want);
+          return m.getAvailableServers().map(function (s) { return s.name; });
+        } finally { m.shutdown(); }
+      },
+      "switched on": function () { return Object.keys(local.readEnabledServers(["ok", "kept", "bad"])); },
+    };
+    Object.keys(ways).forEach(function (way) {
+      try { assert.deepEqual(ways[way]().sort(), r.want); }
+      catch (e) { wrong.push(r.name + " (" + way + "): " + e.message.split("\n")[0]); }
+    });
+  }
+  assert.deepEqual(wrong, []);
+});
