@@ -20,10 +20,13 @@ var H = null;
 var realLog = console.log;
 var seq = 0;
 var PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+// What the daemon would answer for the server and for each project's switches.
+var permissionSettings = {};
+var switchedOn = Object.create(null);
 
 test.before(async function () {
   console.log = function () {};
-  var projects = ["view", "write", "turn", "plain", "two", "armed", "fresh", "gone", "one", "owned", "private", "loop", "choices", "codex", "deleting", "last", "scheduled"];
+  var projects = ["view", "write", "turn", "plain", "two", "armed", "fresh", "gone", "one", "owned", "private", "loop", "choices", "codex", "deleting", "last", "scheduled", "grants"];
   H = await harness.start({
     users: [
       { key: "ada", username: "ada", role: "admin" },
@@ -31,6 +34,10 @@ test.before(async function () {
       { key: "uma", username: "uma", permissions: { sessionDelete: true } },
     ],
     projects: projects.map(function (slug) { return { slug: slug, visibility: "public", ownerKey: "uma" }; }),
+    serverOpts: {
+      onGetPermissionSettings: function () { return permissionSettings; },
+      onGetProjectMcpServers: function (slug) { return (switchedOn[slug] || []).slice(); },
+    },
     beforeServer: standIns,
   });
 });
@@ -426,6 +433,90 @@ test("what somebody else allowed or chose for a session does not go over to its 
   await ask(ada, takeOver(session), "session_has_owner");
   var meta = stored("choices", session).meta;
   assert.deepEqual([Object.keys(session.allowedTools), meta.allowedTools, meta.permissionMode, meta.settingsFile], [[], undefined, "default", file]);
+});
+
+// A tool of a host's server and one of a browser's server, of two names.
+var GRANTED = [["stand", "ping"], ["mine", "browser_only"]];
+
+async function reportBrowser(c) {
+  c.send({ type: "mcp_servers_available", hostConnected: true, servers: [
+    { name: "mine", tools: [{ name: "browser_only", description: "d", inputSchema: { type: "object", properties: {} } }] },
+  ] });
+  await idle();
+}
+
+// Calls both tools of a started agent. A call the person is asked about reads
+// "asked", and its card is answered with `decision` on their page.
+async function callBoth(query, c, decision) {
+  var out = [];
+  for (var pair of GRANTED) {
+    c.inbox.length = 0;
+    var answered = query.canUseTool("mcp__" + pair[0] + "__" + pair[1], {}, { toolUseID: "grant-" + (++seq), mcpServer: { name: pair[0], source: "sdk" } });
+    var early = await Promise.race([answered, idle().then(function () { return null; })]);
+    out.push(early ? early.behavior : "asked");
+    if (early) continue;
+    var card = await c.waitFor(function (m) { return m.type === "prompt_request"; });
+    c.send({ type: "permission_response", requestId: card.requestId, decision: decision });
+    await answered;
+  }
+  return out;
+}
+
+// The agent the owner's next message starts.
+async function startedBy(c) {
+  var before = claudeQueries.length;
+  c.send({ type: "message", text: "call them" });
+  for (var i = 0; i < 100 && claudeQueries.length === before; i++) await harness.settle(20);
+  return claudeQueries[before].opts;
+}
+
+test("\"Allow for session\" for a host's tool server and a browser's does not go over to a new owner, also after a restart", async function () {
+  require("./helpers/mcp-stand-in").writeConfig(["stand"]);
+  switchedOn.grants = ["stand", "mine"];
+  permissionSettings = { autoApproveReadOnly: false };
+  // The yeses are given while the session is one person's, whose browser it has.
+  var session = seed("grants", "abe", { vendor: "claude" });
+  var abe = await open("grants", "abe", session);
+  await reportBrowser(abe);
+  await abe.waitFor(function (m) {
+    return m.type === "mcp_servers_state" && m.servers.some(function (s) { return s.name === "stand" && !s.hostDown; });
+  });
+  var query = await claudeTurn(H, "grants", session);
+  assert.deepEqual(await callBoth(query, abe, "allow_always"), ["asked", "asked"]);
+  assert.deepEqual(await callBoth(query, abe, "deny"), ["allow", "allow"], "both yeses hold");
+  assert.deepEqual(Object.keys(session.allowedTools).sort(), ["browser:mcp__mine__browser_only", "mcp__stand__ping"]);
+  session.queryInstance.close();
+  await idle();
+  delete session.ownerId;
+  contextOf(H, "grants").sm.saveSessionFile(session);
+  abe.ws.close();
+
+  var ada = await open("grants", "ada", session);
+  await reportBrowser(ada);
+  await ask(ada, takeOver(session), "session_has_owner");
+  assert.deepEqual(await callBoth(await startedBy(ada), ada, "deny"), ["asked", "asked"]);
+  assert.deepEqual((await ask(ada, { type: "list_session_grants" }, "session_grants")).grants, []);
+  assert.equal(stored("grants", session).meta.allowedTools, undefined);
+
+  // The project is loaded anew from what is on disk.
+  session.queryInstance.close();
+  await idle();
+  ada.ws.close();
+  H.relay.removeProject("grants");
+  H.relay.addProject(H.dirs.grants, "grants", "grants", null, H.people.uma.id);
+  var sm = contextOf(H, "grants").sm;
+  var again = Array.from(sm.sessions.values()).filter(function (s) { return s.cliSessionId === session.cliSessionId; })[0];
+  assert.equal(again.ownerId, H.people.ada.id);
+  var back = await open("grants", "ada", again);
+  await reportBrowser(back);
+  await back.waitFor(function (m) {
+    return m.type === "mcp_servers_state" && m.servers.some(function (s) { return s.name === "stand" && !s.hostDown; });
+  });
+  assert.deepEqual(await callBoth(await startedBy(back), back, "deny"), ["asked", "asked"]);
+  assert.deepEqual((await ask(back, { type: "list_session_grants" }, "session_grants")).grants, []);
+  assert.equal(stored("grants", again).meta.allowedTools, undefined);
+  again.queryInstance.close();
+  permissionSettings = {};
 });
 
 // The permission mode of a session of nobody, the project's default (`saved`),
