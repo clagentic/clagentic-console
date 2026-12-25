@@ -520,6 +520,29 @@ function bothBack(h) {
   assert.deepEqual(queuedNow(h), [], "none drawn as queued");
 }
 
+// An earlier message nobody stopped, with a paste and a picture, then a command.
+function followed(initiator) {
+  var history = notStopped();
+  Object.assign(history[0], { initiator: initiator || "human", imageCount: 1, imageRefs: [{ mediaType: "image/png", file: "kept.png" }] });
+  return history;
+}
+function command(h) { h.send({ text: "/review 12" }); }
+
+// The command's turn says something and its stream ends before the text behind it is taken.
+function cutShort(stop) {
+  return function (id, q, h) {
+    q.deliver({ value: frame({ type: "system", subtype: "init", session_id: id }) });
+    q.deliver({ value: frame({ type: "stream_event", session_id: id, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "reviewing" } } }) });
+    if (stop) h.bridge.stopTurn(h.session, true);
+  };
+}
+
+function cameBack(h, texts) {
+  assert.deepEqual(back(h), texts, "once");
+  h.returned().filter(function (m) { return m.text === "first message"; }).forEach(function (m) { assert.deepEqual([m.pastes, m.images.length], [[PASTE], 1]); });
+  assert.deepEqual(queuedNow(h), []);
+}
+
 [
   { name: "a message sent while the first start is under way", run: corrected,
     check: function (h) { takenOnce(h, ID_W, "waiting message"); } },
@@ -599,11 +622,27 @@ function bothBack(h) {
       assert.equal(h.out.completed, 1, "what waits for the turn goes on");
       assert.deepEqual(h.entries("error"), []);
     } },
+  { name: "a command's turn stopped before the text behind it was taken", history: followed(), run: command, second: function (id, q) { cutShort(true)(id, q, q.h); },
+    check: function (h) { cameBack(h, ["first message"]); } },
+  { name: "a command's turn ended before the text behind it was taken", history: followed(), run: command, second: function (id, q) { cutShort(false)(id, q, q.h); },
+    check: function (h) { cameBack(h, ["first message"]); } },
+  { name: "the text behind a command is taken and does not come back", history: followed(), run: command,
+    check: function (h) { assert.deepEqual(pushedTexts(h).length, 2); cameBack(h, []); } },
+  { name: "a stop while the start of a command with a text behind it is made", history: followed(), run: command,
+    onCreate: function (h) { h.bridge.stopTurn(h.session, true); }, check: function (h) { cameBack(h, ["first message"]); } },
+  { name: "an end while the start of a command with a text behind it is made", history: followed(), run: command,
+    onCreate: function (h) { require("../lib/session-end").endLiveSession({ session: h.session, sm: h.sm, slug: "p", source: "user" }); },
+    check: function (h) { cameBack(h, ["first message"]); } },
+  { name: "the start of a command with a text behind it fails", history: followed(), run: command, second: function (id, q) { q.failed(id); },
+    check: function (h) { cameBack(h, ["/review 12", "first message"]); } },
+  { name: "a trigger's text behind a command is not handed back", history: followed("trigger"), run: command,
+    onCreate: function (h) { h.bridge.stopTurn(h.session, true); }, check: function (h) { cameBack(h, []); } },
 ].forEach(function (row) {
   test("each message ends one way: " + row.name, async function () {
     var h = null;
     var live = Object.assign({}, row, { history: row.history || stopped() });
     ["onPush", "onCreate"].forEach(function (hook) { if (row[hook]) live[hook] = function () { row[hook](h); }; });
+    if (row.second) live.second = function (id, q) { row.second(id, Object.assign({ h: h }, q)); };
     h = await harness(live);
     try {
       var result = await row.run(h, live);
