@@ -11,6 +11,7 @@ var path = require("path");
 
 var claudeAdapter = require("../lib/yoke/adapters/claude");
 var missingConversation = require("../lib/yoke/adapters/claude-missing-conversation");
+var pictureLimits = require("../lib/session-lost-conversation").PICTURE_LIMITS;
 
 var OLD_ID = "old-conversation";
 var PLAIN = /Clagentic: Console cannot continue this session, because the agent no longer has its conversation/;
@@ -543,6 +544,34 @@ function cameBack(h, texts) {
   assert.deepEqual(queuedNow(h), []);
 }
 
+// Stored messages with pictures, oldest first: each named number of bytes.
+function pictured(messages) {
+  return messages.reduce(function (history, sizes, m) {
+    var entry = Object.assign({}, stopped()[0], { messageId: "88888888-8888-4888-8888-88888888888" + m, text: "message " + m, pastes: [], imageCount: sizes.length });
+    entry.imageRefs = sizes.map(function (size, i) { return { mediaType: "image/png", file: "m" + m + "-" + i + "-" + size + ".png" }; });
+    return history.concat([entry, { type: "thinking_stop" }, { type: "done", code: 0 }]);
+  }, []);
+}
+
+async function sendOverPictures(h) {
+  h.entries("user_message").forEach(function (e) {
+    e.imageRefs.forEach(function (r) { fs.writeFileSync(path.join(h.imagesDir, r.file), Buffer.alloc(Number(/-(\d+)\.png$/.exec(r.file)[1]))); });
+  });
+  var read = [];
+  var original = fs.readFileSync;
+  fs.readFileSync = function (file) {
+    if (String(file).indexOf(h.imagesDir) === 0) read.push(path.basename(String(file)));
+    return original.apply(fs, arguments);
+  };
+  try {
+    h.send({ text: "corrected message", images: [{ mediaType: "image/png", data: "aGk=" }, { mediaType: "image/png", data: "aGk=" }] });
+    await settle();
+  } finally { fs.readFileSync = original; }
+  return read.filter(function (name) { return /^m\d/.test(name); });
+}
+
+function ten(n) { return Array.from({ length: n }, function () { return 3; }); }
+
 [
   { name: "a message sent while the first start is under way", run: corrected,
     check: function (h) { takenOnce(h, ID_W, "waiting message"); } },
@@ -586,6 +615,19 @@ function cameBack(h, texts) {
     check: function (h) { assert.deepEqual(pushedTexts(h), ["/review 12", "waiting message"]); takenOnce(h, ID_W, "waiting message"); } },
   { name: "a command that is the only message", history: [], run: function (h) { h.send({ text: "/review 12" }); },
     check: function (h) { assert.deepEqual(pushedTexts(h), ["/review 12"]); } },
+  { name: "more earlier pictures than one message holds", history: pictured([ten(10), ten(10), ten(10)]), run: sendOverPictures,
+    check: function (h, read) {
+      assert.equal(h.out.starts[1].pushed[0].images.length, 20);
+      assert.equal(read.length, 18);
+      assert.ok(read.every(function (name) { return !/^m0-/.test(name); }), "the newest go along");
+      assert.equal(lines(h, /12 pictures .* not sent/).length, 1);
+    } },
+  { name: "bigger earlier pictures than one message holds", history: pictured([[7000000], [7000000]]), run: sendOverPictures,
+    check: function (h, read) {
+      assert.deepEqual(read, ["m1-0-7000000.png"]);
+      assert.equal(h.out.starts[1].pushed[0].images.length, 3);
+      assert.equal(lines(h, /1 picture.* not sent/).length, 1);
+    } },
   { name: "a text that came back is not sent with its correction, also after a restart", second: function (id, q) { q.failed(id); },
     run: async function (h, row) {
       h.send({ text: "returned once", messageId: ID_S });
@@ -622,6 +664,10 @@ function cameBack(h, texts) {
       assert.equal(h.out.completed, 1, "what waits for the turn goes on");
       assert.deepEqual(h.entries("error"), []);
     } },
+  { name: "earlier pictures that fill the size limit exactly go along", history: pictured([[3]]), limit: 12, run: sendOverPictures,
+    check: function (h, read) { assert.equal(read.length, 1); assert.equal(lines(h, /not sent/).length, 0); } },
+  { name: "earlier pictures one byte above the size limit do not", history: pictured([[3]]), limit: 11, run: sendOverPictures,
+    check: function (h, read) { assert.deepEqual(read, []); assert.equal(lines(h, /1 picture .* not sent/).length, 1); } },
   { name: "a command's turn stopped before the text behind it was taken", history: followed(), run: command, second: function (id, q) { cutShort(true)(id, q, q.h); },
     check: function (h) { cameBack(h, ["first message"]); } },
   { name: "a command's turn ended before the text behind it was taken", history: followed(), run: command, second: function (id, q) { cutShort(false)(id, q, q.h); },
@@ -644,10 +690,12 @@ function cameBack(h, texts) {
     ["onPush", "onCreate"].forEach(function (hook) { if (row[hook]) live[hook] = function () { row[hook](h); }; });
     if (row.second) live.second = function (id, q) { row.second(id, Object.assign({ h: h }, q)); };
     h = await harness(live);
+    var whole = pictureLimits.encodedBytes;
+    if (row.limit) pictureLimits.encodedBytes = row.limit;
     try {
       var result = await row.run(h, live);
       await settle();
       row.check(h, result);
-    } finally { h.done(); }
+    } finally { pictureLimits.encodedBytes = whole; h.done(); }
   });
 });
