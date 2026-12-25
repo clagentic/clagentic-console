@@ -137,15 +137,17 @@ test("MCP servers panel: a row says which server each agent gets", async functio
       text: /Claude uses your browser's server.*not started.*Codex uses the console host's server/ },
     { name: "both, switched off", server: host("s", { browserServerLeftOut: true, projectEnabled: false }), text: /off for both/ },
   ];
-  mcp.setExtensionConnected(true);
-  mcp.handleMcpServersState({ servers: [rows[0].server], hostConnected: true });
+  mcp.handleMcpServersState({ servers: [rows[0].server], hostConnected: false });
   doc.getElementById("mcp-btn").click();
   for (var row of rows) {
     for (var on of [true, false]) {
       var server = Object.assign({}, row.server, row.name === "both, switched off" ? {} : { projectEnabled: on });
-      mcp.handleMcpServersState({ servers: [server], hostConnected: true });
+      // With no server switched on the console's note names it, as for a
+      // project that has used Codex.
+      mcp.handleMcpServersState({ servers: [server], hostConnected: false, codexUnswitched: on ? [] : ["s"] });
       var content = doc.getElementById("mcp-content");
       assert.equal(content.querySelectorAll(".mcp-server-row input").length, 1, row.name + ": the switch");
+      assert.ok(content.querySelectorAll(".mcp-step").length > 0, row.name + ": the steps below");
       if (on) assert.match(content.querySelector(".mcp-server-meta").textContent, row.text, row.name);
     }
   }

@@ -241,7 +241,7 @@ The modal shows a 3-step wizard when setup is incomplete:
 2. **Install MCP Bridge** - `npx clay-mcp-bridge install <extension-id>` (remote only, local auto-completes)
 3. **Add MCP Servers** - via Extension popup (+) button or import existing config
 
-When all steps are done, wizard hides and shows server toggle list.
+When all steps are done, wizard hides and shows server toggle list. A host server needs none of the steps: with one listed the toggle list is always shown, and the steps that are not done stand below it.
 
 State tracked by: `_extensionConnected`, `_nativeHostConnected` (from hostConnected in mcp_servers_state), server count.
 
