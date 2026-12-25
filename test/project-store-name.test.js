@@ -170,7 +170,7 @@ test.before(async function () {
   fs.writeFileSync(path.join(home.home, "ssh"),
     "#!/bin/sh\nfor last; do :; done\nwhile [ -f '" + holdFile + "' ]; do sleep 0.1; done\ncd '" + remotes + "' && exec sh -c \"$last\"\n",
     { mode: 0o700 });
-  ["by_clone.git", "late-clone.git", "plain-clone.git"].forEach(function (name) { makeRepo(path.join(remotes, "r", name)); });
+  ["by_clone.git", "late-clone.git", "plain-clone.git", "for-worktree.git"].forEach(function (name) { makeRepo(path.join(remotes, "r", name)); });
   fs.mkdirSync(projectsDir, { recursive: true });
   fs.mkdirSync(at("lobby"), { recursive: true });
   makeRepo(at("repo"));
@@ -266,16 +266,52 @@ test("nothing of the other project's stored session reaches the person who was r
   assert.equal(titles.indexOf("title of acme-secret"), -1, titles.join());
 });
 
+// A search that is over has registered the worktrees it saw, so each new
+// worktree that appears proves one more search. No wait has a fixed length.
 test("a worktree with the stored name of a project is left out by the search, at the start and later, and named once", async function () {
   addWorktree(at("repo"), "later");
-  addWorktree(at("repo"), "other");
-  await until(function () { return linesWith("repo--other").length; }, "the later search", 30000);
+  for (var next of ["other", "another"]) {
+    addWorktree(at("repo"), next);
+    await until(function () { return linesWith("repo--" + next).length; }, "a later search", 90000);
+  }
   for (var name of ["boot", "later"]) {
     assert.equal(await connect("root", "repo--" + name), null, name);
+    assert.equal(linesWith("Left out worktree", at("repo/" + name)).length, 1, name);
   }
-  await new Promise(function (resolve) { setTimeout(resolve, 10500); });
-  assert.equal(linesWith("Left out worktree", at("repo/boot")).length, 1);
-  assert.equal(linesWith("Left out worktree", at("repo/later")).length, 1);
+});
+
+// --- the path of a worktree that is running ---
+
+var clonedSlug = null;
+var WORKTREE_PATHS = [
+  { of: "a project in the config", dir: function () { return at("repo/shared"); }, from: "bob-lobby" },
+  {
+    of: "a cloned project, before a restart",
+    make: async function () {
+      var cloned = await ask("bob", "lobby", { type: "clone_project", url: "git@example.invalid:r/for-worktree.git" });
+      assert.equal(cloned.ok, true, JSON.stringify(cloned));
+      clonedSlug = cloned.slug;
+      var wt = await ask("root", clonedSlug, { type: "create_worktree", branch: "side", dirName: "side", baseBranch: "main" });
+      assert.equal(wt.ok, true, JSON.stringify(wt));
+    },
+    dir: function () { return made("for-worktree/side"); },
+  },
+];
+
+WORKTREE_PATHS.forEach(function (row) {
+  // The other person first: once the owner has added the path it is in the config.
+  test("a running worktree of " + row.of + ": another person cannot add its path", async function () {
+    if (row.make) await row.make();
+    var answer = await ask("alice", "acme-secret", { type: "add_project", path: row.dir() });
+    assert.equal(answer.error, ADMIN_CAN, JSON.stringify(answer));
+    assert.equal(registered(row.dir()), false);
+  });
+
+  test("a running worktree of " + row.of + ": the project's owner adds its path", async function () {
+    var answer = await ask("bob", "lobby", { type: "add_project", path: row.dir() });
+    assert.equal(answer.ok, true, JSON.stringify(answer));
+    assert.equal(registered(row.dir()), true);
+  });
 });
 
 // --- stored sessions under a name no project has ---
@@ -312,6 +348,15 @@ test("another person's stored sessions: the socket adds the path", async functio
   fs.mkdirSync(at("gone-socket"));
   store(at("gone-socket"), "gone-socket", "alice");
   assert.equal((await socket({ cmd: "add_project", path: at("gone-socket") })).ok, true);
+});
+
+test("a session whose first line is very long counts as its owner's", async function () {
+  fs.mkdirSync(at("long"));
+  store(at("long"), "long-1", "bob", JSON.stringify({
+    type: "meta", cliSessionId: "long-1", title: "t".repeat(300000), createdAt: 1, ownerId: ids.bob,
+  }));
+  var answer = await ask("bob", "lobby", { type: "add_project", path: at("long") });
+  assert.equal(answer.ok, true, JSON.stringify(answer));
 });
 
 test("a person's own stored sessions come back when they add the path again", async function () {
@@ -366,6 +411,14 @@ test("after a restart a worktree with sessions of two people is there with all o
   assert.ok(await connect("alice", "twin-a"));
   assert.ok(await connect("alice", "twin_a"));
   assert.equal(await connect("root", "repo--made"), null);
+});
+
+test("stored sessions that cannot be listed are not the person's own", async function () {
+  fs.mkdirSync(at("odd"));
+  fs.writeFileSync(path.join(home.consoleDir, "sessions", encodeCwd(at("odd"))), "a file where the folder belongs");
+  var answer = await ask("bob", "lobby", { type: "add_project", path: at("odd") });
+  assert.equal(answer.error, ADMIN_CAN, JSON.stringify(answer));
+  assert.equal(registered(at("odd")), false);
 });
 
 // --- consoles on which no stored session can be another person's ---

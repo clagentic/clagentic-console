@@ -966,6 +966,8 @@ Sessions live at `~/.clagentic/sessions/{encoded-cwd}/{cliSessionId}.jsonl`, one
 
 Append-only. At most the last line is lost on a crash. The daemon replays all session files on restart.
 
+`{encoded-cwd}` is the project's path with every character other than a letter or digit written as a hyphen, so two paths can give one name. A project is therefore not added when another project has that name under another path (on macOS and Windows, names that differ only in case count as the same); a worktree found by the search is left out for the same reason and named in the log, and two such projects already in the config are both kept and named at start. When no project has the name but sessions are stored under it, the path can be added by an administrator, over the control socket, and on a console with one user or without accounts; anyone else can add it only when every stored session there is their own. The path of a running worktree can be added by an ordinary person only when they own the project it belongs to (`lib/project-store-name.js`).
+
 Settings are JSON in `~/.clagentic/`. User-configured MCP servers live in `~/.clagentic/mcp.json`. Scheduled inputs live in `~/.clagentic/console/scheduled-input/{encoded-cwd}.json`, one file per project (see "Scheduled input"). The sender-side record of outbound `open-session`, `send-input` and `schedule-input create` calls, and of the console's own scheduled and loop turns, lives in `~/.clagentic/console/outbound/` (see "Opening sessions and sending input from outside the browser", "Outbound ledger").
 
 ## Multi-Project Routing
