@@ -2157,6 +2157,37 @@
     if (reason === undefined || reason === null || reason === "") return "Unknown error";
     return String(reason);
   }
+  // The mark allows one reload by itself in this tab. It is read and removed at
+  // load, so a second tab or a new visit begins fresh.
+  // A browser that cannot both read and write it gets no reload by itself.
+  var RELOADED = "clagenticConsoleBootReloaded";
+  var mayReload = null; // null: the browser refuses storage, the button stands alone
+  try {
+    mayReload = !sessionStorage.getItem(RELOADED);
+    sessionStorage.setItem(RELOADED, "1"); // throws where the mark could not be kept
+    sessionStorage.removeItem(RELOADED);
+  } catch (e) {
+    mayReload = null;
+  }
+  // Asks with growing pauses until the console answers. The worker passes /api/
+  // by, so no kept copy can answer for a console that is away.
+  function waitForConsole(msg, pause) {
+    setTimeout(function () {
+      if (booted) return;
+      fetch("/api/health", { cache: "no-store", signal: AbortSignal.timeout(10000) }).then(function (r) {
+        if (r.status >= 500) throw new Error("console away");
+        if (booted || !mayReload) return; // the app may have started since the question
+        sessionStorage.setItem(RELOADED, "1");
+        location.reload();
+      }).catch(function () {
+        if (booted) return;
+        // Seen away: this is a new failure, so one reload is due again.
+        mayReload = true;
+        msg.textContent = "Clagentic: Console failed to start. Waiting for the console…";
+        waitForConsole(msg, Math.min(pause * 2, 25000));
+      });
+    }, pause * (1 + Math.random() / 5));
+  }
   function showBootError(detail) {
     if (booted) return;
     var overlay = document.getElementById("connect-overlay");
@@ -2175,6 +2206,8 @@
       }
     }
     overlay.classList.remove("hidden");
+    msg.scrollIntoView(); // a page that failed without styles starts above the message
+    if (mayReload !== null) waitForConsole(msg, 1000);
   }
   function clearBootError() {
     var overlay = document.getElementById("connect-overlay");
