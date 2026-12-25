@@ -428,6 +428,39 @@ test("what somebody else allowed or chose for a session does not go over to its 
   assert.deepEqual([Object.keys(session.allowedTools), meta.allowedTools, meta.permissionMode, meta.settingsFile], [[], undefined, "default", file]);
 });
 
+// The permission mode of a session of nobody, the project's default (`saved`),
+// and the one the new owner gets. `loop` is a mode a loop set for itself.
+var MODES = [
+  { name: "plan, under a default of acceptEdits", own: "plan", saved: "acceptEdits", holds: "plan" },
+  { name: "default, under a default of acceptEdits", own: "default", saved: "acceptEdits", holds: "default" },
+  { name: "plan, under a default of auto", own: "plan", saved: "auto", holds: "plan" },
+  { name: "default, under a default of auto", own: "default", saved: "auto", holds: "default" },
+  { name: "auto, under a default of default", own: "auto", saved: "default", holds: "default" },
+  { name: "acceptEdits, under a default of default", own: "acceptEdits", saved: "default", holds: "default" },
+  { name: "none of its own", own: undefined, saved: "acceptEdits", holds: "acceptEdits" },
+  { name: "a loop's session, whose loop ran in another", own: "acceptEdits", loop: "plan", saved: "default", holds: "default" },
+];
+
+MODES.forEach(function (row) {
+  test("taking over keeps the less approving mode: " + row.name, async function () {
+    var sm = contextOf(H, "choices").sm;
+    var session = seed("choices", null, { vendor: "claude" });
+    sm._savedDefaultMode = sm.currentPermissionMode = row.saved;
+    session.permissionMode = row.own;
+    if (row.loop) Object.assign(session, { loopSettings: { permissionMode: row.loop }, _loopPermissionMode: row.loop });
+    var ada = await open("choices", "ada", session);
+    await ask(ada, takeOver(session), "session_has_owner");
+    await idle();
+    var shown = of(ada, "config_state").pop();
+    var before = claudeQueries.length;
+    ada.send({ type: "message", text: "my turn" });
+    for (var i = 0; i < 50 && claudeQueries.length === before; i++) await harness.settle(20);
+    var started = claudeQueries[before].opts.adapterOptions.CLAUDE.permissionMode || "default";
+    sm._savedDefaultMode = sm.currentPermissionMode = "default";
+    assert.deepEqual([stored("choices", session).meta.permissionMode, shown.mode, started], [row.holds, row.holds, row.holds]);
+  });
+});
+
 // The Codex sandbox and approval policy of a session of nobody, and the ones a
 // new session of the project would get (`saved`, else the built-in ones).
 var CODEX_ACCESS = [
@@ -535,6 +568,9 @@ test("what somebody else scheduled is not sent into a session that was taken ove
   var armed = function () { return service.armedForSession("scheduled", session)[0]; };
   for (var i = 0; i < 50 && !(armed() || {}).notSent; i++) await harness.settle(20);
   assert.match((armed() || {}).notSent || "", /session/);
+  // And the new owner's list of scheduled texts holds it, with that reason.
+  var listed = await ask(ada, { type: "scheduled_input_list_request" }, "scheduled_input_list");
+  assert.deepEqual(listed.inputs.map(function (i) { return [i.text, i.notSent]; }), [["theirs", armed().notSent]]);
   assert.equal(recorded(session).length, 1);
 });
 
