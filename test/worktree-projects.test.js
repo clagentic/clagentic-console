@@ -308,6 +308,7 @@ var LATER = [
     },
     projects: ["repo/one", "repo/two"],
     failures: 1,
+    skipped: 1,
   },
   {
     name: "a project folder that is certainly not there loses its worktrees",
@@ -358,7 +359,45 @@ var LATER = [
     },
     projects: ["repo/two"],
   },
+  {
+    name: "a .git that is a link leading nowhere for the moment removes nothing, and the next good search goes on",
+    build: function (dir, t) { return linkedGit(t, dir, path.join(dir, "repo")); },
+    projects: ["repo/one", "repo/two"],
+    failures: 1,
+    skipped: 1,
+  },
+  {
+    name: "the same inside another repository, which is not taken in its place",
+    build: function (dir, t) {
+      repository(path.join(dir, "above"));
+      return linkedGit(t, dir, path.join(dir, "above", "repo"));
+    },
+    projects: ["above/repo/one", "above/repo/two"],
+    failures: 1,
+    skipped: 1,
+  },
 ];
+
+// A repository whose .git is a link, which `then` leaves leading nowhere.
+function linkedGit(t, dir, at) {
+  // The temp folders above the sandbox are writable for everybody, where the
+  // console follows no link; they read as closed here.
+  var lstat = fs.lstatSync;
+  t.mock.method(fs, "lstatSync", function (p) {
+    var st = lstat.apply(fs, arguments);
+    if (st && p !== SANDBOX && (SANDBOX + path.sep).indexOf(String(p).replace(/\/$/, "") + path.sep) === 0) st.mode &= ~0o022;
+    return st;
+  });
+  var repo = addTwo(repository(at));
+  var store = path.join(dir, "store");
+  fs.renameSync(path.join(repo, ".git"), store);
+  fs.symlinkSync(store, path.join(repo, ".git"));
+  return {
+    parent: repo,
+    then: function () { fs.renameSync(store, store + ".away"); },
+    mended: function () { fs.renameSync(store + ".away", store); },
+  };
+}
 
 function recordingRelay(live) {
   return {
@@ -395,7 +434,7 @@ LATER.forEach(function (row, index) {
     var projects = Array.from(live.values(), function (project) { return path.relative(dir, project.cwd); }).sort();
     assert.deepEqual(projects, row.projects);
     assert.equal(said("Worktree search failed"), row.failures || 0);
-    if (built.mended) assert.equal(said("Skipped worktree"), 1);
+    if (built.mended) assert.equal(said("Skipped worktree"), row.skipped || 0);
   });
 });
 
