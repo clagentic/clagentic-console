@@ -70,7 +70,9 @@ module.exports = function (SANDBOX) {
       if (p.wait) fs.writeFileSync(path.join(dir, ".wait"), "");
       give(dir);
       if (p.before) p.before(dir);
-      var entry = { path: dir, slug: p.slug, addedAt: 1, visibility: p.visibility || "private" };
+      var entry = { path: dir, slug: p.slug, addedAt: 1 };
+      // null: stored without a visibility.
+      if (p.visibility !== null) entry.visibility = p.visibility || "private";
       if (p.ownerId !== null) entry.ownerId = p.ownerId || "own";
       if (p.allowedUsers) entry.allowedUsers = p.allowedUsers;
       return entry;

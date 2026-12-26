@@ -26,6 +26,7 @@ process.env.SETFACL_CALLS = CALLS;
 
 var daemonProjects = require("../lib/daemon-projects");
 var { createWorktree } = require("../lib/worktree");
+var projectGit = require("../lib/project-git");
 var osUsers = require("../lib/os-users");
 
 test.after(function () { fs.rmSync(SANDBOX, { recursive: true, force: true }); });
@@ -228,4 +229,302 @@ ROWS.forEach(function (row, index) {
       assert.deepEqual(granted.map(function (folder) { return path.relative(dir, folder); }).sort(), Object.keys(row.projects).sort());
     }
   });
+});
+
+// What a search that fails, and one that finds something gone, do to the
+// projects already made. One console's worth of scans for each row: `build`
+// returns the parent's path, `then` changes something before the later scans.
+// `projects` is what is registered after them, `mended` undoes `then`.
+function addTwo(repo) {
+  addWorktree(repo, "one");
+  addWorktree(repo, "two");
+  return repo;
+}
+
+// Keeps git from reading the repository until the returned function is called.
+function unreadable(repo) {
+  var objects = path.join(repo, ".git", "objects");
+  fs.renameSync(objects, objects + ".kept");
+  return function () { fs.renameSync(objects + ".kept", objects); };
+}
+
+var LATER = [
+  {
+    name: "a project that is a worktree, whose first search fails, gets no other worktree of its repository",
+    osUsers: true,
+    build: function (dir) {
+      var repo = addTwo(repository(path.join(dir, "repo")));
+      // Inside the worktree, so that os-users mode would take it too.
+      addWorktree(repo, "in", path.join(repo, "one", "in"));
+      return { parent: path.join(repo, "one"), then: unreadable(repo) };
+    },
+    projects: [],
+    failures: 1,
+  },
+  {
+    name: "a project that is a worktree, whose first search fails, gets no other worktree of its repository, without os-users mode",
+    osUsers: false,
+    build: function (dir) {
+      var repo = addTwo(repository(path.join(dir, "repo")));
+      // Inside the worktree, so that os-users mode would take it too.
+      addWorktree(repo, "in", path.join(repo, "one", "in"));
+      return { parent: path.join(repo, "one"), then: unreadable(repo) };
+    },
+    projects: [],
+    failures: 1,
+  },
+  {
+    name: "a project that is a worktree stays without them when the question fails after the list was got, at two searches",
+    osUsers: false,
+    build: function (dir, t) {
+      var repo = addTwo(repository(path.join(dir, "repo")));
+      var start = projectGit.startGit;
+      var last = null;
+      var failed = 0;
+      t.mock.method(projectGit, "startGit", function (step) {
+        var listed = last === "git worktree";
+        last = step;
+        if (step === "git rev-parse" && listed && failed < 2) {
+          failed++;
+          throw new Error("git was not in time");
+        }
+        return start.apply(this, arguments);
+      });
+      // Counted: the questions that failed right after a list.
+      return { parent: path.join(repo, "one"), then: function () {}, calls: function () { return failed; } };
+    },
+    projects: [],
+    calls: 2,
+  },
+  {
+    name: "a project that is no worktree gets its worktrees at the first good search",
+    build: function (dir) {
+      var repo = addTwo(repository(path.join(dir, "repo")));
+      return { parent: repo, then: unreadable(repo) };
+    },
+    projects: ["repo/one", "repo/two"],
+    failures: 1,
+  },
+  {
+    name: "a first search that keeps failing makes one failing git call for each round",
+    osUsers: false,
+    build: function (dir, t) {
+      var repo = addTwo(repository(path.join(dir, "repo")));
+      unreadable(repo);
+      var git = t.mock.method(projectGit, "startGit");
+      return { parent: repo, then: function () {}, calls: function () { return git.mock.callCount(); } };
+    },
+    projects: [],
+    failures: 1,
+    calls: 3,
+  },
+  {
+    name: "a project inside another repository's worktree, its .git link leading nowhere at first, gets its worktrees later",
+    build: function (dir, t) {
+      var above = repository(path.join(dir, "above"));
+      addWorktree(above, "wt");
+      var linked = linkedGit(t, dir, path.join(above, "wt", "repo"));
+      linked.then();
+      return { parent: linked.parent, then: linked.mended };
+    },
+    projects: ["above/wt/repo/one", "above/wt/repo/two"],
+    failures: 1,
+  },
+  {
+    name: "a search that fails takes nothing away, is logged once, and the next good one goes on",
+    build: function (dir) {
+      var repo = addTwo(repository(path.join(dir, "repo")));
+      addWorktree(repo, "far");
+      pointAt(repo, "far", path.join(dir, "elsewhere", "far"));
+      var head = path.join(repo, ".git", "HEAD");
+      return { parent: repo, then: function () { fs.renameSync(head, head + ".kept"); }, mended: function () { fs.renameSync(head + ".kept", head); } };
+    },
+    projects: ["repo/one", "repo/two"],
+    failures: 1,
+    skipped: 1,
+  },
+  {
+    name: "a project folder that is certainly not there loses its worktrees",
+    build: function (dir) {
+      var repo = addTwo(repository(path.join(dir, "repo")));
+      return { parent: repo, then: function () { fs.rmSync(repo, { recursive: true }); } };
+    },
+    projects: [],
+  },
+  {
+    name: "a project folder behind a broken link keeps its worktrees",
+    osUsers: false,
+    build: function (dir) {
+      var repo = addTwo(repository(path.join(dir, "real", "repo")));
+      var link = path.join(dir, "link");
+      fs.symlinkSync(path.join(dir, "real"), link);
+      return { parent: path.join(link, "repo"), then: function () { fs.rmSync(link); fs.symlinkSync(path.join(dir, "nowhere"), link); } };
+    },
+    projects: ["real/repo/one", "real/repo/two"],
+    failures: 1,
+  },
+  {
+    name: "a repository that is gone loses its worktrees",
+    build: function (dir) {
+      var repo = addTwo(repository(path.join(dir, "repo")));
+      return { parent: repo, then: function () { fs.rmSync(path.join(repo, ".git"), { recursive: true }); } };
+    },
+    projects: [],
+  },
+  {
+    name: "a worktree whose folder cannot be looked at stays if it is a project, and is not made one",
+    build: function (dir) {
+      var repo = addTwo(repository(path.join(dir, "repo")));
+      // A link to itself: nothing behind it can be looked at.
+      function shut(name) {
+        fs.rmSync(path.join(repo, name), { recursive: true });
+        fs.symlinkSync(path.join(repo, name), path.join(repo, name));
+      }
+      return { parent: repo, then: function () { shut("one"); addWorktree(repo, "fresh"); shut("fresh"); } };
+    },
+    projects: ["repo/one", "repo/two"],
+  },
+  {
+    name: "one worktree that is gone is removed",
+    build: function (dir) {
+      var repo = addTwo(repository(path.join(dir, "repo")));
+      return { parent: repo, then: function () { git(repo, ["worktree", "remove", path.join(repo, "one")]); } };
+    },
+    projects: ["repo/two"],
+  },
+  {
+    name: "a .git that is a link leading nowhere for the moment removes nothing, and the next good search goes on",
+    build: function (dir, t) { return linkedGit(t, dir, path.join(dir, "repo")); },
+    projects: ["repo/one", "repo/two"],
+    failures: 1,
+    skipped: 1,
+  },
+  {
+    name: "the same inside another repository, which is not taken in its place",
+    build: function (dir, t) {
+      repository(path.join(dir, "above"));
+      return linkedGit(t, dir, path.join(dir, "above", "repo"));
+    },
+    projects: ["above/repo/one", "above/repo/two"],
+    failures: 1,
+    skipped: 1,
+  },
+];
+
+// A repository whose .git is a link, which `then` leaves leading nowhere.
+function linkedGit(t, dir, at) {
+  // The temp folders above the sandbox are writable for everybody, where the
+  // console follows no link; they read as closed here.
+  var lstat = fs.lstatSync;
+  t.mock.method(fs, "lstatSync", function (p) {
+    var st = lstat.apply(fs, arguments);
+    if (st && p !== SANDBOX && (SANDBOX + path.sep).indexOf(String(p).replace(/\/$/, "") + path.sep) === 0) st.mode &= ~0o022;
+    return st;
+  });
+  var repo = addTwo(repository(at));
+  var store = path.join(dir, "store");
+  fs.renameSync(path.join(repo, ".git"), store);
+  fs.symlinkSync(store, path.join(repo, ".git"));
+  return {
+    parent: repo,
+    then: function () { fs.renameSync(store, store + ".away"); },
+    mended: function () { fs.renameSync(store + ".away", store); },
+  };
+}
+
+function recordingRelay(live) {
+  return {
+    addProject: function (cwd, id, title, icon, ownerId, meta) { live.set(id, { cwd: cwd, meta: meta }); },
+    removeProject: function (id) { live.delete(id); },
+    broadcastAll: function () {},
+    getProjects: function () { return []; },
+  };
+}
+
+LATER.forEach(function (row, index) {
+  test(row.name, { timeout: 60000 }, function (t) {
+    var dir = path.join(SANDBOX, "later-" + index);
+    var built = row.build(dir, t);
+    var slug = "later" + index;
+    var config = { osUsers: row.osUsers !== false };
+    var live = new Map();
+    var relay = recordingRelay(live);
+    var lines = [];
+    function note() { lines.push(Array.prototype.join.call(arguments, " ")); }
+    t.mock.method(console, "log", note);
+    t.mock.method(console, "warn", note);
+    t.mock.method(console, "error", note);
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    t.after(function () { daemonProjects.cleanupWorktreesForParent(relay, slug); });
+    // The console's own timer makes the later searches.
+    function search() { t.mock.timers.tick(10000); }
+    function said(what) { return lines.filter(function (line) { return line.indexOf(what) !== -1; }).length; }
+    daemonProjects.scanAndRegisterWorktrees(relay, built.parent, slug, null, null, config);
+    built.then();
+    search();
+    search();
+    if (built.mended) { built.mended(); search(); }
+    var projects = Array.from(live.values(), function (project) { return path.relative(dir, project.cwd); }).sort();
+    assert.deepEqual(projects, row.projects);
+    assert.equal(said("Worktree search failed"), row.failures || 0);
+    if (built.calls) assert.equal(built.calls(), row.calls);
+    if (built.mended) assert.equal(said("Skipped worktree"), row.skipped || 0);
+  });
+});
+
+test("a very long worktree path is resolved with one look-up for each step, not for each part", { timeout: 60000 }, function (t) {
+  var dir = path.join(SANDBOX, "long");
+  var repo = repository(path.join(dir, "repo"));
+  addWorktree(repo, "wt");
+  var there = path.join(dir, Array(1000).fill("a").join("/"));
+  fs.mkdirSync(there, { recursive: true });
+  var named = path.join(there, Array(1000).fill("b").join("/"));
+  fs.writeFileSync(path.join(repo, ".git", "worktrees", "wt", "gitdir"), path.join(named, ".git") + "\n");
+  var plain = fs.realpathSync;
+  var counts = { steps: 0, parts: 0 };
+  // The call that looks at every part of its path by itself, and the one that
+  // hands the whole path to the system.
+  fs.realpathSync = Object.assign(function (p) {
+    if (String(p).length > 2000) counts.parts++;
+    return plain.apply(fs, arguments);
+  }, { native: function (p) {
+    if (String(p).length > 2000) counts.steps++;
+    return plain.native.apply(fs, arguments);
+  } });
+  t.after(function () { fs.realpathSync = plain; });
+  assert.equal(require("../lib/worktree").scanWorktrees(repo).length, 1);
+  assert.equal(counts.parts, 0);
+  assert.ok(counts.steps > 0 && counts.steps <= 1001, "look-ups: " + counts.steps);
+});
+
+test("a lock file left by a git that was ended is named by what is told, and stays", { timeout: 60000 }, function () {
+  var repo = repository(path.join(SANDBOX, "locked", "repo"));
+  var lock = path.join(repo, ".git", "refs", "heads", "one.lock");
+  fs.writeFileSync(lock, "");
+  assert.match(createWorktree(repo, "one", "one", "main").error, /one\.lock/);
+  assert.equal(fs.existsSync(lock), true);
+});
+
+// One slow file only: this says nothing about a checkout of many.
+test("a worktree whose checkout of one slow file outlasts the limit is cleared away, the answer names the limit and it can be made again", { timeout: 60000 }, function (t) {
+  var repo = repository(path.join(SANDBOX, "slow", "repo"));
+  fs.writeFileSync(path.join(repo, ".gitattributes"), "slow.txt filter=slow\n");
+  fs.writeFileSync(path.join(repo, "slow.txt"), "slow\n");
+  git(repo, ["add", ".gitattributes", "slow.txt"]);
+  git(repo, ["commit", "-q", "-m", "slow"]);
+  git(repo, ["config", "filter.slow.smudge", "sleep 3; cat"]);
+  // The console's own signal, at a shorter limit.
+  var start = projectGit.startGit;
+  t.mock.method(projectGit, "startGit", function (step, exec, command, args, options) {
+    return start(step, exec, command, args, Object.assign({}, options, { timeout: 1000 }));
+  });
+  var account = { uid: process.getuid(), gid: process.getgid(), user: "someone", home: SANDBOX, shell: "/bin/sh", groups: [] };
+  function make() { return createWorktree(repo, "late", "late", "main", { osUsers: true, account: account }); }
+  var ended = make();
+  assert.equal(ended.ok, false);
+  assert.match(ended.error, /Git took longer than/);
+  assert.equal(fs.existsSync(path.join(repo, "late")), false);
+  assert.doesNotMatch(git(repo, ["worktree", "list", "--porcelain"]), /late$/m);
+  git(repo, ["config", "--unset", "filter.slow.smudge"]);
+  assert.deepEqual(make(), { ok: true, path: path.join(repo, "late") });
 });

@@ -167,3 +167,28 @@ test("the body helpers have one definition, shared by the settings and admin mod
     assert.doesNotMatch(src, /body \+= chunk/, file);
   });
 });
+
+test("a login that runs out while a change of access is saved: saved, answered, and the console goes on", async function (t) {
+  var logged = [];
+  t.mock.method(console, "error", function () { logged.push(Array.prototype.join.call(arguments, " ")); });
+  var ctx = ctxFor(null);
+  var saved = 0;
+  var admin = ctx.getMultiUserFromReq();
+  ctx.getMultiUserFromReq = function () { return saved ? null : admin; };
+  ctx.onSetProjectVisibility = function () { saved++; return { ok: true, later: Promise.resolve() }; };
+  var row = ADMIN_BODY_ROWS[6];
+  var handler = attachAdmin(ctx).handleRequest;
+  var req = fakeReq(row[0], row[1]);
+  var response = req.answer = res();
+  // As a response that has gone out reads.
+  response.headersSent = response.writableEnded = true;
+  handler(req, response, row[1]);
+  req.listeners.data(JSON.stringify(row[2]));
+  req.listeners.end();
+  await new Promise(function (r) { setImmediate(r); });
+  assert.deepEqual([saved, response.status], [1, 200]);
+  assert.equal(logged.length, 1);
+  saved = 0;
+  ctx.onSetProjectVisibility = function () { return { ok: true }; };
+  assert.equal(send(attachAdmin(ctx).handleRequest, row, row[2]).status, 200);
+});
