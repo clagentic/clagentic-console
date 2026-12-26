@@ -509,6 +509,15 @@ var ROWS = [
   } },
   { name: "a refusal on the project's own folder fails the run", run: refusedOwn("setfacl: .: Permission denied") },
   { name: "a refusal of a file of the run's own account that is not about opening it fails the run", run: refusedOwn("setfacl: ./mine: Operation not permitted") },
+  { name: "a failed run names nobody for the card, and an account that cannot be used is named", run: function () {
+    var project = dir(path.join(base(), "project"), P);
+    return saying("setfacl: .: Operation not supported", async function () {
+      var shares = started();
+      function told(result) { return result.notGiven.map(function (entry) { return [entry.names, !!entry.unsure]; }); }
+      assert.deepEqual(told(await all(shares.grantProjectAccess(project, who(P)))), [[[P], true]]);
+      assert.deepEqual(told(await all(shares.grantSessionAccess(project, "no-such-account", who(P)))), [[["no-such-account"], false]]);
+    });
+  } },
   { name: "a file that vanishes during a person's run does not fail it", run: function () { return vanishing(P); } },
   { name: "a file that vanishes during the console's own run does not fail it", run: function () { return vanishing(null); } },
 

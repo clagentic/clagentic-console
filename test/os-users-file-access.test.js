@@ -332,7 +332,7 @@ var ROWS = [
     var dir = newRepo(folder(["main", "owner-home", "add-linked"]));
     refusedLink(dir);
     var added = await c.ask("adm", "fine", { type: "add_project", path: dir }, "add_project_result");
-    assert.match(assertTold(added, "notGiven", ["adm (fa-adm)"]), /^the link /);
+    assert.match(assertTold(added, "notGiven", []), /^the link /);
   } },
   { name: "a failing run for several people, of whom some have access, names nobody", run: async function (c) {
     var answer = await failing("fail-m", function () { return users(c, "adm", "unsure", ["mem", "car"]); });
@@ -340,13 +340,13 @@ var ROWS = [
   } },
   { name: "a failing setfacl, a project created", run: async function (c) {
     var created = await failing("fail-m", function () { return c.ask("own", "fine", { type: "create_project", name: "made" }, "add_project_result"); });
-    assert.match(assertTold(created, "notGiven", ["own (fa-own)"]), REASON);
+    assert.match(assertTold(created, "notGiven", []), REASON);
   } },
   { name: "a failing setfacl, a project cloned", run: async function (c) {
     var cloned = await failing("fail-m", function () {
       return c.ask("own", "fine", { type: "clone_project", url: "https://example.invalid/cloned.git" }, "add_project_result");
     });
-    assert.match(assertTold(cloned, "notGiven", ["own (fa-own)"]), REASON);
+    assert.match(assertTold(cloned, "notGiven", []), REASON);
   } },
   { name: "files of an account without access are counted, five of them named", run: async function (c) {
     var answer = await users(c, "adm", "files", ["mem"]);
