@@ -503,7 +503,8 @@ test("stored sessions that cannot be listed are not the person's own", async fun
 });
 
 test("a project or worktree whose path is too long to be stored is left out, and everything else starts", async function () {
-  var deep = path.join("d".repeat(100), "e".repeat(100));
+  // Three names of 100: too long to be stored however short the temp folder is.
+  var deep = path.join("d".repeat(100), "e".repeat(100), "f".repeat(100));
   var worktree = at(path.join("repo", deep, "deepest"));
   var project = at(path.join(deep, "configured"));
   fs.mkdirSync(project, { recursive: true });
