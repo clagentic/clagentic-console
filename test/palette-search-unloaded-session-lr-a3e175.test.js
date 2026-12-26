@@ -117,3 +117,22 @@ test("lr-a3e175: palette search falls back to session.history when no getHistory
   assert.ok(hit, "palette search must still work against in-heap session.history when getHistory is not supplied");
   assert.equal(hit.matchType, "content");
 });
+
+test("palette search passes over a stored entry whose text is not text", function () {
+  var history = [{ type: "user_message", text: ["a list"] }, { type: "user_message", text: "findable ordinary phrase" }];
+  var tmpHome = makeTempHome();
+  try {
+    var sm = makeSessionManager(tmpHome);
+    var sess = sm.createSessionRaw({});
+    sess.cliSessionId = "sess-odd-palette";
+    sm.saveSessionFile(sess);
+    history.forEach(function (entry) { sm.sendAndRecord(sess, entry); });
+    var results = sessionSearch.searchPalette([{ projectSlug: "proj", sessions: [sess] }], "findable ordinary", {
+      getHistory: sm.readSessionHistoryFromDisk,
+    });
+    assert.equal(results[0].matchType, "content");
+    assert.deepEqual(sess.history[0].text, ["a list"], "the entry itself is left as it is");
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});

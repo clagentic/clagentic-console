@@ -9,6 +9,11 @@ var assert = require("node:assert/strict");
 var fs = require("fs");
 var http = require("http");
 var path = require("path");
+var nodeModule = require("node:module");
+var { pathToFileURL } = require("url");
+
+// A turn that runs while requests fail needs the stand-in SDK.
+nodeModule.register(pathToFileURL(path.join(__dirname, "fixtures", "fake-agent-sdk", "resolve-hook.mjs")).href);
 
 var harness = require("./access-harness");
 
@@ -20,6 +25,7 @@ var sent = [];
 var allowedSet = [];
 var access = { visibility: "private", ownerId: null, allowedUsers: [] };
 var lookupFails = false;
+var signInFails = false;
 var PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
 
 // Who sends each row; each row has a person of its own, so one row's loss
@@ -55,6 +61,7 @@ test.before(async function () {
       },
       onSetProjectAllowedUsers: function (slug, users) { allowedSet.push(users); return {}; },
     },
+    beforeServer: standIns,
   });
   usersFile = path.join(H.home, "console", "users.json");
   access.allowedUsers = Object.keys(PEOPLE).map(function (key) { return H.people[key].id; });
@@ -214,6 +221,161 @@ test("a route without a login answers as before, and asks again whether local si
   } finally {
     fs.rmSync(settings, { force: true });
   }
+});
+
+// --- A request that throws ---------------------------------------------------
+// Stand-ins: routes under /stand-in/ that fail, and an external sign-in whose
+// provider rejects. The messages carry a word that no log line may hold.
+
+function boom() { throw new Error("SECRET-in-the-message"); }
+function nothing() {}
+function tooLarge(res) { return function () { res.writeHead(413); res.end(); }; }
+function begun(res) { return function () { res.writeHead(200); res.write("half"); boom(); }; }
+
+var FAILING = {
+  "/stand-in/before": boom,
+  "/stand-in/begun": function (req, res) { res.writeHead(200); res.write("half"); boom(); },
+  "/stand-in/ended": function (req, res) { res.writeHead(200); res.end("whole"); boom(); },
+  "/stand-in/json-gate": function (req, res) { require("../lib/request-body").readJsonObjectBody(req, res, boom, nothing); },
+  "/stand-in/json": function (req, res) { var b = require("../lib/request-body"); b.readJsonObjectBody(req, res, b.OPEN, boom); },
+  "/stand-in/binary-gate": function (req) { require("../lib/request-body").readBinaryBody(req, boom, 10, nothing); },
+  "/stand-in/binary": function (req) { var b = require("../lib/request-body"); b.readBinaryBody(req, b.OPEN, 100, boom); },
+  "/stand-in/capped-gate": function (req, res) { require("../lib/utils").readCappedBody(req, boom).then(nothing).catch(tooLarge(res)); },
+  "/stand-in/capped": function (req, res) { require("../lib/utils").readCappedBody(req, require("../lib/request-body").OPEN).then(boom).catch(tooLarge(res)); },
+  "/stand-in/project": function (req, res) { require("../lib/project-http").parseJsonBody(req, require("../lib/request-body").OPEN).then(boom).catch(tooLarge(res)); },
+  "/stand-in/capped-begun": function (req, res) { require("../lib/utils").readCappedBody(req, require("../lib/request-body").OPEN).then(begun(res)).catch(tooLarge(res)); },
+  "/stand-in/project-begun": function (req, res) { require("../lib/project-http").parseJsonBody(req, require("../lib/request-body").OPEN).then(begun(res)).catch(tooLarge(res)); },
+  "/stand-in/project-gate": function (req, res) { require("../lib/project-http").parseJsonBody(req, boom).then(nothing).catch(tooLarge(res)); },
+};
+
+function standIns() {
+  var serverAuth = require("../lib/server-auth");
+  var attach = serverAuth.attachAuth;
+  serverAuth.attachAuth = function (deps) {
+    var auth = attach(deps);
+    return Object.assign({}, auth, {
+      handleRequest: function (req, res, url) {
+        if (!FAILING[url]) return auth.handleRequest(req, res, url);
+        FAILING[url](req, res);
+        return true;
+      },
+    });
+  };
+  var external = require("../lib/external-signin");
+  var create = external.createExternalSignin;
+  external.createExternalSignin = function (opts) {
+    var core = create(opts);
+    var settings = core.getSettings;
+    core.getSettings = function () { return signInFails ? { enabled: true, localFallback: true, oidc: {} } : settings(); };
+    var reject = function () { return Promise.reject(new Error("SECRET-in-the-message")); };
+    core.provider = Object.assign({}, core.provider, { isAvailable: reject, begin: reject });
+    return core;
+  };
+  var yoke = require("../lib/yoke");
+  yoke.createAdapters = function (opts) {
+    return { adapters: { claude: yoke.createAdapter({ vendor: "claude", cwd: opts.cwd }) }, auth: { claude: true } };
+  };
+}
+
+// What the client gets. `cut`: the connection closed before the answer was whole.
+function hit(row) {
+  return new Promise(function (resolve) {
+    var payload = row.method === "POST" ? row.payload || '{"token":"SECRET-in-the-body"}' : "";
+    var headers = { Cookie: H.cookies[row.who || "boss"], "Content-Length": Buffer.byteLength(payload) };
+    var req = http.request({ host: "127.0.0.1", port: H.port, method: row.method || "GET", path: row.path + (row.plain ? "" : "?q=SECRET-in-the-address"), headers: headers, agent: false }, function (res) {
+      var body = "";
+      res.on("data", function (c) { body += c; });
+      res.on("error", nothing);
+      res.on("close", function () { resolve(res.complete ? { status: res.statusCode, body: body } : { cut: true }); });
+    });
+    req.setTimeout(row.wait || 5000, function () { req.destroy(new Error("no answer")); });
+    req.on("error", function (e) { resolve(e.code === "ECONNRESET" ? { cut: true } : { error: e.message }); });
+    req.end(payload);
+  });
+}
+
+var FAILED = '{"error":"The request failed"}';
+var THROWS = [
+  { path: "/stand-in/before", status: 500, body: FAILED },
+  { path: "/stand-in/begun", cut: true },
+  { path: "/stand-in/ended", status: 200, body: "whole" },
+  { path: "/stand-in/json-gate", method: "POST", status: 500, body: FAILED },
+  { path: "/stand-in/json", method: "POST", status: 500, body: FAILED },
+  { path: "/stand-in/binary-gate", method: "POST", status: 500, body: FAILED },
+  { path: "/stand-in/binary", method: "POST", status: 500, body: FAILED },
+  { path: "/stand-in/capped-gate", method: "POST", status: 500, body: FAILED },
+  // What a route runs from .then() is answered by that route's own .catch.
+  { path: "/stand-in/capped", method: "POST", status: 413, body: "", quiet: true },
+  { path: "/stand-in/project", method: "POST", status: 413, body: "", quiet: true },
+  { path: "/p/alpha/api/upload", method: "POST", payload: "null", plain: true, status: 400, body: "Bad request", quiet: true },
+  { path: "/stand-in/project-gate", method: "POST", status: 500, body: FAILED },
+  { path: "/auth/external/status", signIn: true, status: 500, body: FAILED },
+  { path: "/auth/external/start", signIn: true, status: 500, body: FAILED },
+  { path: "/api/admin/invites/%", method: "DELETE", status: 500, body: FAILED },
+];
+
+var turn = null;
+var other = null;
+
+test("a turn of somebody else runs and a connection is open", { timeout: 30000 }, async function () {
+  turn = alpha.sm.createSessionRaw({ ownerId: H.people.owner.id });
+  turn.isProcessing = true;
+  await alpha.sdk.startQuery(turn, "go", undefined, null);
+  for (var i = 0; i < 100 && !turn.queryInstance; i++) await harness.settle(30);
+  assert.ok(turn.queryInstance);
+  other = await H.connect("alpha", "boss");
+  assert.ok(other.ok);
+});
+
+THROWS.forEach(function (row) {
+  var name = (row.method || "GET") + " " + row.path;
+  test((row.quiet ? "the route's own answer stands: " : "a request that throws ends alone, with one line in the log: ") + name, { timeout: 30000 }, async function (t) {
+    var lines = [];
+    t.mock.method(console, "error", function () { lines.push(Array.from(arguments).join(" ")); });
+    signInFails = !!row.signIn;
+    var got;
+    try {
+      got = await hit(row);
+      await harness.settle(50);
+    } finally {
+      signInFails = false;
+    }
+    assert.deepEqual(got, row.cut ? { cut: true } : { status: row.status, body: row.body });
+    assert.equal(lines.length, row.quiet ? 0 : 1, lines.join("\n"));
+    if (row.quiet) return;
+    assert.match(lines[0], /^\[server\] a request failed: (GET|POST|DELETE) (Error|URIError) at [^\n]+:\d+:\d+\)?$/);
+    assert.ok(!/SECRET|relay_auth_user|\/invites\//.test(lines[0]), lines[0]);
+  });
+});
+
+// daemon.js logs a rejected promise and goes on; the test runner would fail the
+// test instead, so its listeners stand aside for these rows.
+["/stand-in/capped-begun", "/stand-in/project-begun"].forEach(function (url) {
+  test("a throw behind a body's promise, the answer begun, leaves the console answering others: " + url, { timeout: 30000 }, async function () {
+    var runners = process.listeners("unhandledRejection");
+    var rejected = [];
+    process.removeAllListeners("unhandledRejection");
+    process.on("unhandledRejection", function (reason) { rejected.push(reason); });
+    try {
+      await hit({ path: url, method: "POST", wait: 1000 });
+      var next = await hit({ path: "/api/vapid-public-key", plain: true });
+      assert.equal(next.status, 200);
+    } finally {
+      process.removeAllListeners("unhandledRejection");
+      runners.forEach(function (listener) { process.on("unhandledRejection", listener); });
+    }
+  });
+});
+
+test("after those, the turn still runs and ends, and the connection still answers", { timeout: 30000 }, async function () {
+  assert.equal(turn.isProcessing, true);
+  alpha.sdk.pushMessage(turn, "done");
+  for (var j = 0; j < 100 && turn.isProcessing; j++) await harness.settle(30);
+  assert.equal(turn.isProcessing, false);
+  other.inbox.length = 0;
+  other.send({ type: "dm_list" });
+  await other.waitFor(function (m) { return m.type === "dm_list"; });
+  assert.equal(other.ws.readyState, 1);
 });
 
 test("no reader of a body can be called without a gate", function () {
