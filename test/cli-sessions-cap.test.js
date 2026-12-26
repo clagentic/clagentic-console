@@ -7,6 +7,7 @@ var assert = require("node:assert");
 var fs = require("fs");
 var path = require("path");
 var os = require("os");
+var conversationPlace = require("../lib/conversation-place");
 
 // ---------------------------------------------------------------------------
 // Patch config before requiring cli-sessions so REAL_HOME points to our
@@ -53,10 +54,11 @@ var encodeCwd = cliSessions.encodeCwd;
 
 // A minimal valid JSONL session line (one user message so parseSessionFile
 // considers this file non-empty and returns a result).
-function minimalSessionLine(sessionId) {
+function minimalSessionLine(sessionId, cwd) {
   return JSON.stringify({
     type: "user",
     sessionId: sessionId,
+    cwd: cwd,
     timestamp: new Date().toISOString(),
     gitBranch: null,
     message: { role: "user", content: "hello" },
@@ -72,9 +74,9 @@ function makeProjectDir(cwd) {
 }
 
 // Write a .jsonl file at `filePath` and then touch its mtime to `date`.
-function writeSession(filePath, date) {
+function writeSession(filePath, date, cwd) {
   var sessionId = path.basename(filePath, ".jsonl");
-  fs.writeFileSync(filePath, minimalSessionLine(sessionId) + "\n");
+  fs.writeFileSync(filePath, minimalSessionLine(sessionId, cwd) + "\n");
   // Adjust mtime so the recency filter sees the right age.
   fs.utimesSync(filePath, date, date);
 }
@@ -165,6 +167,27 @@ test("listCliSessions: excludes files older than CLI_SESSION_MAX_AGE_MS", functi
 
     done();
   }).catch(done);
+});
+
+// ---------------------------------------------------------------------------
+// A folder cut for a long path: each session is judged by its own folder,
+// whichever candidate was started last.
+// ---------------------------------------------------------------------------
+
+test("listCliSessions: a cut folder's session of another project is left out beside the own folder's", async function () {
+  var cwd = "/fake/project/" + "long".repeat(60);
+  var names = conversationPlace.folderNames(cwd);
+  var projects = path.join(tmpRoot, ".claude", "projects");
+  var own = path.join(projects, names.written);
+  var cut = path.join(projects, names.starts[0] + "other");
+  fs.mkdirSync(own, { recursive: true });
+  fs.mkdirSync(cut, { recursive: true });
+  // The older file is started last.
+  writeSession(path.join(cut, "session-other.jsonl"), new Date(), cwd + "-other");
+  writeSession(path.join(own, "session-own.jsonl"), new Date(Date.now() - 60000), cwd);
+
+  var sessions = await cliSessions.listCliSessions(cwd);
+  assert.deepStrictEqual(sessions.map(function (s) { return s.sessionId; }), ["session-own"]);
 });
 
 // ---------------------------------------------------------------------------
