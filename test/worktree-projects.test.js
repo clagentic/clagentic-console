@@ -26,6 +26,7 @@ process.env.SETFACL_CALLS = CALLS;
 
 var daemonProjects = require("../lib/daemon-projects");
 var { createWorktree } = require("../lib/worktree");
+var projectGit = require("../lib/project-git");
 var osUsers = require("../lib/os-users");
 
 test.after(function () { fs.rmSync(SANDBOX, { recursive: true, force: true }); });
@@ -373,4 +374,27 @@ test("a lock file left by a git that was ended is named by what is told, and sta
   fs.writeFileSync(lock, "");
   assert.match(createWorktree(repo, "one", "one", "main").error, /one\.lock/);
   assert.equal(fs.existsSync(lock), true);
+});
+
+test("a worktree whose checkout outlasts the limit is cleared away, the answer names the limit and it can be made again", { timeout: 60000 }, function (t) {
+  var repo = repository(path.join(SANDBOX, "slow", "repo"));
+  fs.writeFileSync(path.join(repo, ".gitattributes"), "slow.txt filter=slow\n");
+  fs.writeFileSync(path.join(repo, "slow.txt"), "slow\n");
+  git(repo, ["add", ".gitattributes", "slow.txt"]);
+  git(repo, ["commit", "-q", "-m", "slow"]);
+  git(repo, ["config", "filter.slow.smudge", "sleep 3; cat"]);
+  // The console's own signal, at a shorter limit.
+  var start = projectGit.startGit;
+  t.mock.method(projectGit, "startGit", function (step, exec, command, args, options) {
+    return start(step, exec, command, args, Object.assign({}, options, { timeout: 1000 }));
+  });
+  var account = { uid: process.getuid(), gid: process.getgid(), user: "someone", home: SANDBOX, shell: "/bin/sh", groups: [] };
+  function make() { return createWorktree(repo, "late", "late", "main", { osUsers: true, account: account }); }
+  var ended = make();
+  assert.equal(ended.ok, false);
+  assert.match(ended.error, /Git took longer than/);
+  assert.equal(fs.existsSync(path.join(repo, "late")), false);
+  assert.doesNotMatch(git(repo, ["worktree", "list", "--porcelain"]), /late$/m);
+  git(repo, ["config", "--unset", "filter.slow.smudge"]);
+  assert.deepEqual(make(), { ok: true, path: path.join(repo, "late") });
 });

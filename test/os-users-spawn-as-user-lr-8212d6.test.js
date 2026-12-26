@@ -3779,20 +3779,8 @@ var STALL_ROWS = [
       worktreeLib().scanWorktrees(repo, { osUsers: true, asOwner: true });
     },
   },
-  {
-    id: "a worktree made",
-    stall: isGit("add"),
-    drive: function () {
-      worktreeLib().createWorktree(gitRepo("stall-repo-"), "feat", "feat", "main", { osUsers: true, account: osUsers.resolveOsUserInfo(PLAIN.name) });
-    },
-  },
-  {
-    id: "a worktree removed",
-    stall: isGit("remove"),
-    drive: function () {
-      worktreeLib().removeWorktree(gitRepo("stall-repo-"), "wt", { osUsers: true, account: osUsers.resolveOsUserInfo(PLAIN.name) });
-    },
-  },
+  // Adding and removing a worktree and the update of an agent are not here: a
+  // git ended hard while it writes leaves what nobody can make or remove again.
   {
     id: "a skill removed",
     stall: function (cmd, args) { return /rmSync/.test(String(args[1])); },
@@ -3810,12 +3798,6 @@ var STALL_ROWS = [
   {
     id: "the look-up of Claude Code for an account's updates",
     stall: function (cmd, args) { return /claude-binary/.test(String(args[2])); },
-    drive: function () { return updateTick(); },
-  },
-  {
-    id: "the version read of an account's Claude Code",
-    output: "/opt/claude/bin/claude",
-    stall: function (cmd, args) { return args[0] === "--version"; },
     drive: function () { return updateTick(); },
   },
 ];
@@ -3865,6 +3847,35 @@ STALL_ROWS.forEach(function (row) {
       W.stalled.forEach(function (seen) {
         assert.ok(seen.limit > 0, "the call has a limit");
         assert.ok(seen.took < STALL_CUT_MS + STALL_SLACK_MS, "came back after " + seen.took + " ms");
+      });
+    } finally {
+      restore();
+      W = null;
+    }
+  });
+});
+
+function worktreeAccount() { return { osUsers: true, account: osUsers.resolveOsUserInfo(PLAIN.name) }; }
+
+var ORDINARY_END_ROWS = [
+  { id: "adding a worktree", pick: isGit("add"), drive: function () { worktreeLib().createWorktree(gitRepo("ordinary-"), "feat", "feat", "main", worktreeAccount()); } },
+  { id: "removing a worktree", pick: isGit("remove"), drive: function () { worktreeLib().removeWorktree(gitRepo("ordinary-"), "wt", worktreeAccount()); } },
+  { id: "the version read for an account's updates", pick: function (cmd, args) { return args[0] === "--version"; }, drive: updateTick },
+  { id: "the update of an account's Claude Code", pick: function (cmd, args) { return args[0] === "update"; }, drive: updateTick },
+];
+
+ORDINARY_END_ROWS.forEach(function (row) {
+  test("a call with a time limit that keeps the ordinary end: " + row.id, async function () {
+    var lines = [];
+    var restore = collectLog(lines);
+    try {
+      W = newWorld({ accounts: [PLAIN], output: "/opt/claude/bin/claude" });
+      await row.drive();
+      var made = W.calls.filter(function (call) { return row.pick(call.command, call.args); });
+      assert.ok(made.length > 0, "the call was made");
+      made.forEach(function (call) {
+        assert.ok(call.options.timeout > 0, "the call has a limit");
+        assert.equal(call.options.killSignal, "SIGTERM");
       });
     } finally {
       restore();
