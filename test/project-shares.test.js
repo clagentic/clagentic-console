@@ -355,6 +355,11 @@ var ROWS = [
       var bin = dir(path.join(base(), "bin"), null);
       var found = saved.split(path.delimiter).map(function (d) { return path.join(d, "setfacl"); }).find(function (f) { return fs.existsSync(f); });
       fs.symlinkSync(found, path.join(bin, "setfacl"));
+      // Looking up a real account needs these as well.
+      for (var name of ["getent", "id", "setpriv"]) {
+        var tool = saved.split(path.delimiter).map(function (d) { return path.join(d, name); }).find(function (f) { return fs.existsSync(f); });
+        if (tool) fs.symlinkSync(tool, path.join(bin, name));
+      }
       if (!REAL) fs.copyFileSync(path.join(BIN, "names.json"), path.join(bin, "names.json"));
       if (bins[kind]) fs.writeFileSync(path.join(bin, "getfacl"), bins[kind], { mode: 0o755 });
       var w = linkBelow(null)();
