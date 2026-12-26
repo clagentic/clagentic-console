@@ -131,3 +131,29 @@ test("lr-6fe5fc: updateLoopInputVisibility() and the reactive path converge on i
   assert.strictEqual(store.get("loopQueueMode"), false,
     "direct-call path: viewing a session that is not the loop's current session must not arm queue mode");
 });
+
+// --- The preview that opens by itself when a loop is ready -------------------
+
+var AUTO_PREVIEW_ROWS = [
+  { name: "a member without the permission for scheduled tasks", permissions: { scheduledTasks: false }, opens: false },
+  { name: "a member with it", permissions: { scheduledTasks: true }, opens: true },
+  { name: "a page that does not know its permissions", permissions: null, opens: true },
+];
+
+test("the preview opens by itself only for a page that may use scheduled tasks", async function (t) {
+  installDomStubs();
+  var store = (await import("../lib/public/modules/store.js")).store;
+  var createStore = (await import("../lib/public/modules/store.js")).createStore;
+  var setWs = (await import("../lib/public/modules/ws-ref.js")).setWs;
+  var loopUiMod = await import("../lib/public/modules/app-loop-ui.js");
+  for (var row of AUTO_PREVIEW_ROWS) {
+    await t.test(row.name, function () {
+      var sent = [];
+      setWs({ readyState: 1, send: function (body) { sent.push(JSON.parse(body).type); } });
+      createStore({ permissions: row.permissions, execModalShown: false });
+      loopUiMod.showExecModal();
+      assert.deepStrictEqual(sent, row.opens ? ["ralph_preview_files"] : []);
+      assert.strictEqual(store.get("execModalShown"), row.opens);
+    });
+  }
+});

@@ -78,6 +78,18 @@ test.after(async function () {
 
 // --- single-user mode: the owner loses nothing ----------------------------------
 
+test("single-user: the owner prepares, previews and cancels a loop", async function () {
+  mode.multiUser = false;
+  var other = await H.connect("other", null);
+  var wizard = { name: "w", task: "w", mode: "own", promptText: "do it", loopMode: "simple" };
+  for (var cancel of ["ralph_cancel_crafting", "ralph_wizard_cancel"]) {
+    var made = await ask(other, { type: "ralph_wizard_complete", formId: 1, data: wizard }, "loop_form_result");
+    assert.equal(made.ok, true, made.text);
+    assert.equal((await ask(other, { type: "ralph_preview_files" }, "ralph_files_content")).prompt, "do it");
+    await ask(other, { type: cancel }, "ralph_phase");
+  }
+});
+
 test("single-user: the WebSocket upgrade admits the owner into every project, worktrees included", async function () {
   mode.multiUser = false;
   var mine = await H.connect("mine", null);
