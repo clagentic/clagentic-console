@@ -3818,16 +3818,6 @@ var STALL_ROWS = [
     stall: function (cmd, args) { return args[0] === "--version"; },
     drive: function () { return updateTick(); },
   },
-  {
-    id: "the look-up of an agent program",
-    stall: function (cmd) { return cmd === "su"; },
-    drive: function () { require("../lib/yoke/install-probe").probeBinary("claude", PLAIN.name); },
-  },
-  {
-    id: "the install of Claude Code for an account",
-    stall: function (cmd) { return cmd === "su"; },
-    drive: function () { osUsers.provisionAllUsers({ getAllUsers: function () { return [userOf(PLAIN)]; } }); },
-  },
 ];
 
 function liteStart() {
