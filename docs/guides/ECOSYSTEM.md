@@ -79,7 +79,9 @@ Console integrates with [Clagentic: Lite](https://clagentic.ai) as an optional c
 
 **Console surfaces:**
 - **Project settings** — enroll/unenroll the active project via `clagentic-lite enroll|unenroll <path>`
-- **System settings** — `liteAutoEnroll` toggle: when on, Console auto-enrolls every project when it is added to the daemon
+- **System settings** — `liteAutoEnroll` toggle: when on, Console auto-enrolls projects that are not enrolled yet, when they are added or created and at each start
+
+In OS-level mode `clagentic-lite` runs as the account of the project's owner, and only a private project that names no other person is enrolled without being asked. A shared one takes one click by its owner in Project Settings. See [security-architecture.md](./security-architecture.md#3-mode-matrix).
 
 **Nothing changes** if Lite is not installed — detection is passive, all UI sections are hidden.
 

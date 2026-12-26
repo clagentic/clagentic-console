@@ -209,6 +209,28 @@ test("the panel lists the session's armed inputs with send now and cancel for ea
   assert.match(el.querySelector(".schedule-preview").textContent, /reached its limit/);
 });
 
+test("the panel offers send now and cancel only on a text the reader may change", async function () {
+  var env = await boot();
+  env.store.set({ cachedAllUsers: [{ id: "me", username: "reader", role: "user" }] });
+  var { createSchedulePanel } = await import(dom.moduleUrl("schedule-panel.js"));
+  var panel = createSchedulePanel({
+    anchorEl: new dom.FakeElement("button"),
+    getInputs: function () {
+      return [{ id: "si_1", kind: "once", createdBy: "browser:other", author: "other", sessionOwner: "owner", nextAt: NOW + 1000 },
+        { id: "si_2", kind: "once", createdBy: "browser:reader", author: "reader", sessionOwner: "owner", nextAt: NOW + 1000 }];
+    },
+    canArm: function () { return true; },
+    onArm: function () {},
+    onSendNow: function () {},
+    onCancel: function () {},
+    now: function () { return NOW; },
+  });
+  panel.toggle();
+  var rows = document.body.querySelector(".schedule-panel").querySelectorAll(".schedule-list-row");
+  assert.deepEqual(rows.map(function (r) { return r.querySelectorAll(".scheduled-msg-cancel").length; }), [0, 1]);
+  panel.close();
+});
+
 test("a session already at the cap can still open the panel; only arming is off, send now and cancel work", async function () {
   await boot();
   var { createSchedulePanel } = await import(dom.moduleUrl("schedule-panel.js"));

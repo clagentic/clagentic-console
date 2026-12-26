@@ -27,24 +27,36 @@ fs.writeFileSync(path.join(BIN, "setfacl"), [
   "for last; do :; done",
   "if [ -n \"$FAILURE\" ]; then echo \"$FAILURE\" >&2; exit 1; fi",
   "if [ -n \"$EXCHANGE\" ] && [ ! -e \"$EXCHANGE.before\" ]; then mv \"$EXCHANGE\" \"$EXCHANGE.before\" && mkdir \"$EXCHANGE\"; fi",
+  "if [ -e .refuse ]; then echo 'setfacl: ./.refuse: Operation not permitted' >&2; exit 1; fi",
   "echo \"$*|$(stat -L -c %i \"$last\")\" >> \"$SETFACL_CALLS\"",
   "",
 ].join("\n"), { mode: 0o755 });
+// A folder without entries beyond its mode.
+fs.writeFileSync(path.join(BIN, "getfacl"), "#!/bin/sh\nprintf 'user::rwx\\ngroup::r-x\\nother::r-x\\n'\n", { mode: 0o755 });
 process.env.PATH = BIN + path.delimiter + process.env.PATH;
 process.env.SETFACL_CALLS = CALLS;
 
 var osUsers = require("../lib/os-users");
+var shares = require("../lib/project-shares");
 
 var OWNER_UID = 61001;
 var OTHER_UID = 61002;
 var CONSOLE_UID = 61003;
+
+// alice owns the folders of the rows. Her runs keep the identity of this
+// process, so no account is needed on the host.
+osUsers.resolveOsUserInfo = function (name) { return { uid: OWNER_UID, gid: OWNER_UID, user: name, groups: [] }; };
+osUsers.resolveOsUserInfoByUid = function (uid) { return { uid: uid, gid: uid, user: String(uid), groups: [] }; };
+osUsers.asUser = function (info, command, args, options) {
+  return { command: command, args: args, options: Object.assign({}, options, { env: process.env }) };
+};
 // A home directory by its path. A link into HOME_FOLDER reads as leading
 // there, and opening that path opens HOME_FOLDER.
 var HOME_PATH = "/home/project-access-nobody";
 var HOME_FOLDER = path.join(SANDBOX, "home-stand-in");
 fs.mkdirSync(HOME_FOLDER);
 
-var GRANT = ["-R -m u:alice:rwX", "-R -d -m u:alice:rwX"];
+var GRANT = ["-R -m u:alice:rwX,d:u:alice:rwX"];
 var REVOKE = ["-R -x u:alice", "-R -d -x u:alice"];
 
 // `w.linkOwners` and `w.folderOwners` map a path to the uid it reads as
@@ -185,13 +197,13 @@ var ROWS = [
     results: function () { return [{ ok: false, reason: "home directory, skipped" }]; } },
   { name: "a link of uid 0 to a home directory: revoked there", make: homeLink, linkUid: 0, run: "r", calls: REVOKE,
     lines: function (s) { return [revoked(s)]; } },
-  { name: "setfacl fails", make: plain, run: "gr", failure: "setfacl: .: Operation not permitted", calls: [],
+  { name: "setfacl fails", make: plain, run: "gr", failure: "setfacl: .: Read-only file system", calls: [],
     lines: function (s) {
       return ["grant", "revoke"].map(function (what) {
-        return "[os-users] Failed to " + what + " ACL access for alice on " + s.project + ": setfacl: .: Operation not permitted\n";
+        return "[os-users] Failed to " + what + " ACL access for alice on " + s.project + ": setfacl: .: Read-only file system";
       });
     },
-    results: function () { return new Array(2).fill({ ok: false, reason: "setfacl: .: Operation not permitted" }); } },
+    results: function () { return new Array(2).fill({ ok: false, reason: "setfacl: .: Read-only file system" }); } },
   { name: "setfacl is not installed", make: plain, run: "g", path: path.join(SANDBOX, "no-programs"), calls: [],
     results: function () { return [{ ok: false, reason: "setfacl is not installed" }]; } },
 ];
@@ -217,8 +229,8 @@ test("setfacl for a project: where it runs, and when it is not started", async f
       try {
         inWorld(w, function () {
           row.run.split("").forEach(function (step) {
-            var run = step === "g" ? osUsers.grantProjectAccess : osUsers.revokeProjectAccess;
-            results.push(run(s.project, "alice"));
+            results.push(step === "g" ? shares.grantSessionAccess(s.project, "alice", function () { return []; })
+              : shares.revokeProjectAccess(s.project, "alice"));
           });
         });
       } finally {
@@ -243,6 +255,8 @@ test("the os-users set-up shows a project's reason in place of the done mark", a
   var base = fs.mkdtempSync(path.join(SANDBOX, "menu-"));
   var refused = lastPartLink(base);
   var granted = plain(fs.mkdtempSync(path.join(SANDBOX, "menu-")));
+  var partly = plain(fs.mkdtempSync(path.join(SANDBOX, "menu-")));
+  fs.writeFileSync(path.join(partly.folder, ".refuse"), "");
   var shown = [];
   var finished;
   var done = new Promise(function (resolve) { finished = resolve; });
@@ -267,6 +281,7 @@ test("the os-users set-up shows a project's reason in place of the done mark", a
     return { projects: [
       { slug: "refused", path: refused.project, ownerId: "u1", visibility: "public" },
       { slug: "granted", path: granted.project, ownerId: "u1" },
+      { slug: "partly", path: partly.project, ownerId: "u1" },
     ] };
   };
   users.getAllUsers = function () { return [{ id: "u1", username: "alice", linuxUser: "alice" }]; };
@@ -280,6 +295,7 @@ test("the os-users set-up shows a project's reason in place of the done mark", a
   var platform = Object.getOwnPropertyDescriptor(process, "platform");
   var w = { linkOwners: {}, folderOwners: {}, lines: [] };
   w.linkOwners[refused.link] = OTHER_UID;
+  w.folderOwners[partly.folder] = OWNER_UID;
   process.getuid = function () { return 0; };
   Object.defineProperty(process, "platform", { value: "linux" });
   console.clear = function () {};
@@ -294,8 +310,9 @@ test("the os-users set-up shows a project's reason in place of the done mark", a
     Object.defineProperty(process, "platform", platform);
   }
 
-  var projectLines = shown.filter(function (line) { return /^\W+(refused|granted)(:|$)/.test(line); });
-  assert.equal(projectLines.length, 2, shown.join("\n"));
+  var projectLines = shown.filter(function (line) { return /^\W+(refused|granted|partly)(:|$)/.test(line); });
+  assert.equal(projectLines.length, 3, shown.join("\n"));
   assert.match(projectLines[0], /▲ refused: the link .*\/project belongs to another account$/);
   assert.match(projectLines[1], /◇ granted$/);
+  assert.match(projectLines[2], /▲ partly: 1 entries of other accounts left as they are, for example \.refuse \(/);
 });

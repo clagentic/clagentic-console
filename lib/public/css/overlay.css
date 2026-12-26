@@ -208,6 +208,8 @@
   flex-direction: column;
   gap: var(--overlay-toast-gap);
 }
+/* Names and paths of any length stay inside the card. */
+.file-access-notice { overflow-wrap: anywhere; }
 .overlay-banner {
   flex-direction: row;
   align-items: center;

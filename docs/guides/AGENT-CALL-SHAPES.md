@@ -62,7 +62,10 @@ clagentic-console open-session --project my-project --agent <agent> --prompt "Re
 clagentic-console open-session --to <agent>@my-project --prompt "Review the open change."
 clagentic-console open-session --to <agent>@my-project/pass-2 --prompt "Second pass."
 clagentic-console open-session --project my-project --vendor codex --name lane-a --prompt "Start the migration."
+clagentic-console open-session --project my-project --user <username> --prompt "Nightly check."
 ```
+
+In os-users mode every open names the user the session belongs to with `--user`.
 
 ## Send input
 

@@ -299,6 +299,15 @@
   flex: 1;
   min-width: 0;
 }
+.loop-people {
+  color: var(--text-muted);
+  font-size: var(--font-size-2xs);
+  overflow-wrap: anywhere;
+}
+.loop-people-detail {
+  padding: 0 var(--space-4) var(--space-3);
+}
+
 .scheduler-task-row {
   display: flex;
   align-items: center;

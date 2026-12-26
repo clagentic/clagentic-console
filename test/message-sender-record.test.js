@@ -684,7 +684,7 @@ async function withLoopEngine(w, vendor, maxIterations, fn) {
     var sent = [];
     var engine = require("../lib/project-loop").attachLoop({
       cwd: cwd, slug: "p", sm: loopSm, sdk: w.sdk,
-      send: function (m) { sent.push(m); }, sendTo: noop, sendToSession: noop, pushModule: null, notificationsModule: null,
+      send: function (m) { sent.push(m); }, sendTo: noop, sendToSession: noop, pushModule: null, notificationsModule: null, rights: require("./helpers/every-right"),
       getHubSchedules: function () { return []; }, getAllProjectSessions: function () { return []; },
       getStatus: noop, getLinuxUserForSession: function () { return null; }, onProcessingChanged: noop, hydrateImageRefs: noop,
     });

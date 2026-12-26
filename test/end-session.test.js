@@ -833,34 +833,115 @@ limitRows.forEach(function (row) {
 
 // ---- a plan approved with a cleared context ----
 
+// What a session holds of its own, and saved defaults that differ from each.
+var OWN = {
+  vendor: "claude", agentName: "agent-a", model: "model-own", effort: "high", betas: [], thinking: "enabled",
+  thinkingBudget: 4321, promptExpiryMinutes: 0, codexApproval: "never", codexSandbox: "read-only", codexWebSearch: "disabled",
+};
+var DEFAULTS = {
+  _savedDefaultEffort: "low", _savedDefaultBetas: ["beta-default"], _savedDefaultThinking: "disabled",
+  _savedDefaultThinkingBudget: 1111, _savedDefaultCodexApproval: "on-request", _savedDefaultCodexSandbox: "danger-full-access",
+  _savedDefaultCodexWebSearch: "live",
+};
+
+function ownOf(session) {
+  return Object.fromEntries(Object.keys(OWN).concat("settingsFile").map(function (k) { return [k, session[k]]; }));
+}
+
+function refusal(reason) {
+  return function (t) {
+    var errors = fs.readFileSync(path.join(t.w.store.sessionsDir, "sess-plan.jsonl"), "utf8").split("\n")
+      .filter(Boolean).map(JSON.parse).filter(function (m) { return m.type === "error"; });
+    assert.equal(errors.length, 1, "one error, kept with the session");
+    assert.match(errors[0].text, reason);
+    assert.equal(t.w.store.sessions.size, t.before, "no session is made");
+    assert.equal(t.s.permissionMode, undefined, "the session is left as it is");
+    assert.equal(t.s.isProcessing, true);
+  };
+}
+
 [
-  { name: "ended", close: function (w, s) { endIt(w, s); }, opened: 0 },
+  { name: "ended", close: endIt, opened: 0 },
   { name: "deleted", close: function (w, s) { w.store.deleteSession(s.localId); }, opened: 0 },
-  { name: "left as it is", close: function () {}, opened: 1 },
+  { name: "left as it is", opened: 1 },
+  {
+    name: "with settings of its own",
+    opened: 1,
+    prepare: function (s, home) {
+      var file = path.join(home, "session-settings.json");
+      fs.writeFileSync(file, "{}");
+      Object.assign(s, OWN, { settingsFile: file });
+    },
+    check: function (t) {
+      var next = t.started[0];
+      var expected = ownOf(t.s);
+      assert.deepEqual(ownOf(next), expected, "the new session, as its turn is started");
+      var meta = metaOf(t.w.store, "sess-plan-new");
+      assert.deepEqual(ownOf(meta), expected, "its meta line");
+      assert.deepEqual(ownOf(reloaded(t.home).find(function (x) { return x.cliSessionId === "sess-plan-new"; })), expected, "after a restart");
+      var told = t.pushed.filter(function (p) { return p.id === next.localId; }).map(function (p) { return p.msg; });
+      var config = told.find(function (m) { return m.type === "config_state"; });
+      assert.deepEqual([config.model, config.effort, config.betas, config.thinking, config.thinkingBudget], ["model-own", "high", [], "enabled", 4321]);
+      var codex = told.find(function (m) { return m.type === "codex_config"; });
+      assert.deepEqual([codex.approval, codex.sandbox, codex.webSearch], ["never", "read-only", "disabled"]);
+    },
+  },
+  {
+    name: "with none of its own",
+    opened: 1,
+    prepare: function (s) { s.agentName = null; s.vendor = null; },
+    check: function (t) {
+      var next = t.started[0];
+      assert.deepEqual([next.vendor, next.agentName, next.settingsFile, next.model], [null, null, null, undefined]);
+      assert.deepEqual([next.effort, next.betas, next.thinking, next.codexSandbox], ["low", ["beta-default"], "disabled", "danger-full-access"]);
+    },
+  },
+  {
+    name: "naming a settings file that is gone",
+    opened: 0,
+    refused: true,
+    prepare: function (s, home) { s.settingsFile = path.join(home, "gone.json"); },
+    check: refusal(/plan was not started: settings file .*gone\.json.* does not exist/),
+  },
+  {
+    name: "naming a directory as its settings file",
+    opened: 0,
+    refused: true,
+    prepare: function (s, home) { s.settingsFile = home; },
+    check: refusal(/plan was not started: settings file .* is not a regular file/),
+  },
 ].forEach(function (row) {
   test("a plan approved with a cleared context, its session " + row.name + " before the new one is opened", async function () {
     var home = fs.mkdtempSync(path.join(os.tmpdir(), "end-plan-"));
     try {
       var w = storeWorld(home);
+      Object.assign(w.store, DEFAULTS);
       var s = storedSession(w.store, "sess-plan");
+      if (row.prepare) row.prepare(s, home);
+      s.isProcessing = true;
+      var before = w.store.sessions.size;
       var release;
       s.streamPromise = new Promise(function (resolve) { release = resolve; });
       var started = [];
       var told = [];
+      var pushed = [];
       var ws = {};
       var responses = attachPromptResponses({
-        sm: w.store, sdk: { startQuery: function (x) { started.push(x); } },
-        send: function () {}, sendTo: function (to, m) { told.push(m); }, sendToSession: function () {},
+        // Stands in for the runtime, which names the new session and saves it.
+        sm: w.store, sdk: { startQuery: function (x) { started.push(x); x.cliSessionId = "sess-plan-new"; w.store.saveSessionFile(x); } },
+        send: function () {}, sendTo: function (to, m) { told.push(m); },
+        sendToSession: function (id, msg) { pushed.push({ id: id, msg: msg }); },
         getSessionForWs: function () { return s; }, ensureProjectAccessForSession: function () { return null; },
       });
       var prompt = promptsFor(w.store).open(s, "plan", { toolName: "ExitPlanMode", toolInput: { plan: "p" } }, { toolUseId: "tu-plan" });
       responses.handlePromptMessage(ws, { type: "prompt_response", kind: "plan", requestId: prompt.requestId, decision: "allow_clear_context", planContent: "step one" });
-      row.close(w, s);
+      if (row.close) row.close(w, s);
       release();
       await settle();
       assert.equal(started.length, row.opened);
       var why = told.filter(function (m) { return m.type === "error" && /plan was not started/.test(m.text); });
-      assert.equal(why.length, row.opened ? 0 : 1);
+      assert.equal(why.length, row.opened || row.refused ? 0 : 1);
+      if (row.check) row.check({ w: w, s: s, before: before, home: home, started: started, pushed: pushed });
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }

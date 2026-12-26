@@ -558,7 +558,8 @@ test("preparing and cancelling a loop ask for the permission for scheduled tasks
   for (var who of [["a member with it", alice], ["an administrator", boss]]) {
     for (var allowed of PREPARING) {
       await t.test(allowed.type + " from " + who[0] + " is done", async function () {
-        await prepareLoop(boss);
+        // A loop is its person's to cancel, so each one cancels what they prepared.
+        await prepareLoop(who[1]);
         var answer = await ask(who[1], Object.assign({ type: allowed.type }, allowed.extra), allowed.done);
         if (allowed.form) assert.equal(answer.ok, true, answer.text);
         assert.equal(who[1].inbox.some(function (m) { return m.type === "error"; }), false);

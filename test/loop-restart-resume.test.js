@@ -345,7 +345,9 @@ test("a scheduled loop that fails to start leaves no schedule behind", async fun
   var browser = await H.connect("no-start");
   await addSchedule(browser, loop, loop.name);
   context.polls.forEach(function (poll) { poll(); });
-  await browser.waitFor(function (m) { return m.type === "loop_error"; });
+  // The schedule's own start is refused, and that is told and recorded as its run.
+  var refused = await browser.waitFor(function (m) { return m.type === "schedule_run_finished"; });
+  assert.match(refused.reason, /^Failed to get git HEAD: /);
 
   git(loop.dir, ["init", "-q"]);
   git(loop.dir, ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "base"]);
@@ -354,7 +356,8 @@ test("a scheduled loop that fails to start leaves no schedule behind", async fun
   turn.onQueryComplete(turn);
   await browser.waitFor(function (m) { return m.type === "loop_finished"; });
   await harness.settle(200);
-  assert.deepEqual(browser.inbox.filter(function (m) { return m.type === "schedule_run_finished"; }), []);
+  assert.deepEqual(browser.inbox.filter(function (m) { return m.type === "schedule_run_finished"; }), [refused], "the run started by hand is not told as the schedule's");
+  assert.equal(lastRunResult(loop.dir), refused.reason, "nor recorded as one");
   browser.ws.terminate();
 });
 

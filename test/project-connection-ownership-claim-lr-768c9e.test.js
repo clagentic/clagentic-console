@@ -149,7 +149,13 @@ function makeConnectionCtx(overrides) {
 // harness defect fixed, this test's flake rate was re-measured empirically
 // under repeated full-suite runs before un-skipping (see PR body for the
 // stress-run evidence); it did not reproduce.
-test("lr-768c9e: admin connecting to an evicted, unowned session does not truncate on-disk history", function () {
+var CONNECTIONS = [
+  { name: "one person claims it", several: false, owner: "admin-user-1" },
+  { name: "with several people nothing is written", several: true, owner: null },
+];
+
+CONNECTIONS.forEach(function (row) {
+test("lr-768c9e: admin connecting to an evicted, unowned session does not truncate on-disk history: " + row.name, function () {
   var tmpHome = makeTempHome();
   try {
     var adminId = "admin-user-1";
@@ -191,6 +197,7 @@ test("lr-768c9e: admin connecting to an evicted, unowned session does not trunca
     // Simulate an admin's first WS connection to this unowned session.
     var sendToCalls = [];
     var ctx = makeConnectionCtx({
+      severalPeople: function () { return row.several; },
       cwd: tmpHome,
       sm: sm,
       tm: { list: function () { return []; } },
@@ -225,8 +232,7 @@ test("lr-768c9e: admin connecting to an evicted, unowned session does not trunca
 
     attachment.handleConnection(ws, wsUser, function () {}, function () {});
 
-    // Ownership should now be claimed by the connecting admin.
-    assert.equal(session.ownerId, adminId, "admin claims ownership of the unowned session");
+    assert.equal(session.ownerId, row.owner);
 
     // The regression: history on disk must still be present — NOT truncated
     // to just the meta line.
@@ -244,4 +250,5 @@ test("lr-768c9e: admin connecting to an evicted, unowned session does not trunca
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
+});
 });

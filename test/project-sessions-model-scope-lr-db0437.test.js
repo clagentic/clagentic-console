@@ -270,24 +270,24 @@ DEFAULT_SETTER_ROWS.forEach(function (row) {
   { type: "set_thinking", msg: { thinking: "budget", budgetTokens: 8192 }, field: "thinking", expect: "budget", told: 1, budget: 8192 },
   // The Codex picks are saved with the session (codex: the one send is a
   // codex_config carrying the pick) and written to no other session.
-  { type: "set_codex_approval", msg: { approval: "never" }, field: "codexApproval", expect: "never", told: 1, codex: { approval: "never", sandbox: "workspace-write", webSearch: "live" } },
-  { type: "set_codex_sandbox", msg: { sandbox: "danger-full-access" }, field: "codexSandbox", expect: "danger-full-access", told: 1, codex: { approval: "on-request", sandbox: "danger-full-access", webSearch: "live" } },
+  { type: "set_codex_approval", msg: { approval: "never" }, field: "codexApproval", expect: "never", told: 1, codex: { approval: "never", sandbox: "workspace-write", webSearch: "" } },
+  { type: "set_codex_sandbox", msg: { sandbox: "danger-full-access" }, field: "codexSandbox", expect: "danger-full-access", told: 1, codex: { approval: "on-request", sandbox: "danger-full-access", webSearch: "" } },
   { type: "set_codex_websearch", msg: { webSearch: "disabled" }, field: "codexWebSearch", expect: "disabled", told: 1, codex: { approval: "on-request", sandbox: "workspace-write", webSearch: "disabled" } },
   // A clear removes the session's own value (own: what it held), so it inherits
   // the project default (saved) in the pushed config and in the next query's
   // adapterOptions, which sdk-bridge builds from getCodexConfig.
-  { type: "set_codex_sandbox", msg: { sandbox: "" }, field: "codexSandbox", expect: undefined, told: 1, own: { codexSandbox: "danger-full-access" }, saved: { _savedDefaultCodexSandbox: "read-only" }, codex: { approval: "on-request", sandbox: "read-only", webSearch: "live" } },
+  { type: "set_codex_sandbox", msg: { sandbox: "" }, field: "codexSandbox", expect: undefined, told: 1, own: { codexSandbox: "danger-full-access" }, saved: { _savedDefaultCodexSandbox: "read-only" }, codex: { approval: "on-request", sandbox: "read-only", webSearch: "" } },
   // noSession: with no session viewed a pick has nothing to set; the requester
   // alone is sent the saved-default config (the sandbox default is
   // "danger-full-access" here) and nothing is saved.
-  { type: "set_codex_approval", msg: { approval: "never" }, noSession: { approval: "on-request", sandbox: "danger-full-access", webSearch: "live" } },
-  { type: "set_codex_sandbox", msg: { sandbox: "read-only" }, noSession: { approval: "on-request", sandbox: "danger-full-access", webSearch: "live" } },
-  { type: "set_codex_websearch", msg: { webSearch: "cached" }, noSession: { approval: "on-request", sandbox: "danger-full-access", webSearch: "live" } },
+  { type: "set_codex_approval", msg: { approval: "never" }, noSession: { approval: "on-request", sandbox: "danger-full-access", webSearch: "" } },
+  { type: "set_codex_sandbox", msg: { sandbox: "read-only" }, noSession: { approval: "on-request", sandbox: "danger-full-access", webSearch: "" } },
+  { type: "set_codex_websearch", msg: { webSearch: "cached" }, noSession: { approval: "on-request", sandbox: "danger-full-access", webSearch: "" } },
   // refused: a value outside the allowed ones is answered with an error and the
   // session's own config, to the requester alone, and is not saved.
-  { type: "set_codex_approval", msg: { approval: "yolo" }, field: "codexApproval", expect: undefined, refused: { approval: "on-request", sandbox: "workspace-write", webSearch: "live" } },
-  { type: "set_codex_sandbox", msg: { sandbox: "everything" }, field: "codexSandbox", expect: undefined, refused: { approval: "on-request", sandbox: "workspace-write", webSearch: "live" } },
-  { type: "set_codex_websearch", msg: { webSearch: ["live"] }, field: "codexWebSearch", expect: undefined, refused: { approval: "on-request", sandbox: "workspace-write", webSearch: "live" } },
+  { type: "set_codex_approval", msg: { approval: "yolo" }, field: "codexApproval", expect: undefined, refused: { approval: "on-request", sandbox: "workspace-write", webSearch: "" } },
+  { type: "set_codex_sandbox", msg: { sandbox: "everything" }, field: "codexSandbox", expect: undefined, refused: { approval: "on-request", sandbox: "workspace-write", webSearch: "" } },
+  { type: "set_codex_websearch", msg: { webSearch: ["live"] }, field: "codexWebSearch", expect: undefined, refused: { approval: "on-request", sandbox: "workspace-write", webSearch: "" } },
 ].forEach(function (row) {
   test(row.type + " " + (row.noSession ? "with no session viewed answers the requester with the saved defaults" : row.refused ? "refuses " + JSON.stringify(row.msg) : "writes the viewed session only"), function () {
     var viewed = row.noSession ? null : Object.assign({ localId: 1 }, row.own);
@@ -361,7 +361,7 @@ DEFAULT_SETTER_ROWS.forEach(function (row) {
 // own, else the saved defaults), never another session's.
 [
   { name: "a session with its own values", id: 2, expect: { approval: "never", sandbox: "read-only", webSearch: "cached" } },
-  { name: "a session with none takes the saved defaults", id: 3, expect: { approval: "on-request", sandbox: "danger-full-access", webSearch: "live" } },
+  { name: "a session with none takes the saved defaults", id: 3, expect: { approval: "on-request", sandbox: "danger-full-access", webSearch: "" } },
 ].forEach(function (row) {
   test("switch_session sends codex_config: " + row.name, function () {
     var ctx = makeCtx();

@@ -143,7 +143,7 @@ function configStates(c, type) {
 var CODEX_ROWS = [
   { type: "set_codex_approval", key: "approval", field: "codexApproval", option: "approvalPolicy", value: "never", fallback: "on-request", bad: "yolo" },
   { type: "set_codex_sandbox", key: "sandbox", field: "codexSandbox", option: "sandboxMode", value: "danger-full-access", fallback: "workspace-write", bad: "everything" },
-  { type: "set_codex_websearch", key: "webSearch", field: "codexWebSearch", option: "webSearchMode", value: "disabled", fallback: "live", bad: "bing" },
+  { type: "set_codex_websearch", key: "webSearch", field: "codexWebSearch", option: "webSearchMode", value: "disabled", fallback: "", bad: "bing" },
 ];
 
 function codexOptions(server, index) {

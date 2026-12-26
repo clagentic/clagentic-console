@@ -721,6 +721,8 @@ REWIND_ROWS.forEach(function (row) {
       assert.equal(server.bridge.getMemoryStats().activeLiveCount, baseline + 1, "the live query holds one slot");
 
       var c = world.client();
+      // As every connection that passed the sign-in check is marked.
+      c.ws._clagenticAuthenticated = true;
       server.connect(c.ws);
       server.session.messageUUIDs = [];
       server.handlers.handleSessionsMessage(c.ws, { type: "rewind_execute", uuid: "u-1", mode: "chat" });

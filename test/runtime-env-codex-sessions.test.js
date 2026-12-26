@@ -17,6 +17,7 @@ var path = require("path");
 // The Codex adapter takes its app-server class when it is loaded: swap in a
 // recording one before anything loads it.
 var codexAppServerModule = require("../lib/yoke/codex-app-server");
+var RealCodexAppServer = codexAppServerModule.CodexAppServer;
 var appServers = [];
 
 // Codex's thread store as the app-server protocol exposes it: threads of turn
@@ -71,7 +72,8 @@ function storeAnswer(method, params) {
       if (at < 0) return Promise.reject(new Error("turn not found"));
       through = at + 1;
     }
-    if (threadStore.onFork) threadStore.onFork();
+    // The answer waits for what the row lets happen meanwhile.
+    var meanwhile = threadStore.onFork ? threadStore.onFork() : null;
     var id = threadStore.forkId || "fork-" + threadStore.nextFork++;
     var copied = thread.turns.slice(0, through);
     // How a server may number a fork's turns, and where it says so.
@@ -80,8 +82,11 @@ function storeAnswer(method, params) {
     seedThread(id, copied, null);
     threadStore.threads[id].hidesTurns = mode === "renumber-none";
     var inResponse = mode === "keep" || mode === "renumber";
-    return Promise.resolve({ thread: inResponse ? { id: id, turns: copied.map(function (t) { return { id: t }; }) } : { id: id } });
+    return Promise.resolve(meanwhile).then(function () {
+      return { thread: inResponse ? { id: id, turns: copied.map(function (t) { return { id: t }; }) } : { id: id } };
+    });
   }
+  if (method === "thread/resume") return Promise.resolve({ thread: { id: params.threadId } });
   if (method === "thread/revert") {
     thread.turns = thread.turns.slice(0, thread.turns.indexOf(params.beforeTurnId));
     return Promise.resolve({ thread: { id: params.threadId } });
@@ -103,8 +108,16 @@ function FakeAppServer(executablePath, opts) {
   this.started = false;
   this.proc = null;
   this.calls = [];
+  this._eventHandlers = [];
+  this.eventHandler = null;
+  this.serverLevelListener = null;
   appServers.push(this);
 }
+// What the app-server says on its own reaches the adapter the way the client
+// routes it.
+FakeAppServer.prototype.says = function (method, params) {
+  RealCodexAppServer.prototype._dispatchEvent.call(this, { method: method, params: params });
+};
 FakeAppServer.prototype.start = function () { this.started = true; return Promise.resolve(); };
 FakeAppServer.prototype.stop = function () { this.started = false; };
 FakeAppServer.prototype.notify = function () {};
@@ -120,9 +133,9 @@ FakeAppServer.prototype.send = function (method, params) {
   if (answered) return answered;
   return Promise.resolve({});
 };
-FakeAppServer.prototype.addEventHandler = function () { return {}; };
-FakeAppServer.prototype.removeEventHandler = function () {};
-FakeAppServer.prototype.updateHandlerThreadId = function () {};
+["addEventHandler", "removeEventHandler", "updateHandlerThreadId"].forEach(function (name) {
+  FakeAppServer.prototype[name] = RealCodexAppServer.prototype[name];
+});
 codexAppServerModule.CodexAppServer = FakeAppServer;
 
 var harness = require("./access-harness");
@@ -162,7 +175,8 @@ function modelValues(models) {
 // thread of those two turns (t1, t2) behind it. Each turn has a user message and
 // a reply, both naming the turn; `named: false` is a session recorded before turn
 // ids were kept.
-function sessionWithTwoTurns(threadId, named) {
+// `filler` lengthens the first reply by that many entries.
+function sessionWithTwoTurns(threadId, named, filler) {
   var session = alpha.sm.createSessionRaw({ ownerId: server.people.owner.id });
   session.vendor = "codex";
   session.cliSessionId = threadId;
@@ -177,11 +191,13 @@ function sessionWithTwoTurns(threadId, named) {
     { type: "delta", text: "answer two" },
     Object.assign({ type: "message_uuid", uuid: "a2", messageType: "assistant" }, turn("t2")),
   ];
+  var more = filler || 0;
+  for (var i = 0; i < more; i++) session.history.splice(3, 0, { type: "delta", text: "and on" });
   session.messageUUIDs = [
     Object.assign({ uuid: "u1", type: "user", historyIndex: 1 }, turn("t1")),
-    Object.assign({ uuid: "a1", type: "assistant", historyIndex: 3 }, turn("t1")),
-    Object.assign({ uuid: "u2", type: "user", historyIndex: 5 }, turn("t2")),
-    Object.assign({ uuid: "a2", type: "assistant", historyIndex: 7 }, turn("t2")),
+    Object.assign({ uuid: "a1", type: "assistant", historyIndex: 3 + more }, turn("t1")),
+    Object.assign({ uuid: "u2", type: "user", historyIndex: 5 + more }, turn("t2")),
+    Object.assign({ uuid: "a2", type: "assistant", historyIndex: 7 + more }, turn("t2")),
   ];
   seedThread(threadId, ["t1", "t2"]);
   // A rewind reads the full history back from the session's file.
@@ -220,6 +236,50 @@ async function rewind(session, uuid) {
   ownerWs.send({ type: "rewind_execute", uuid: uuid, mode: "chat" });
   return ownerWs.waitFor(function (m) { return m.type === "rewind_complete" || m.type === "rewind_error"; });
 }
+
+// Leaves the session idle with its query still listening, as after a turn that
+// has just ended, and answers with the app-server it listens to.
+async function listening(session) {
+  var threadId = session.cliSessionId;
+  var agent = null;
+  await alpha.sdk.startQuery(session, "go", null, null);
+  await until(function () {
+    agent = appServers.find(function (s) {
+      return s.calls.some(function (c) { return c.method === "turn/start" && c.params.threadId === threadId; });
+    });
+    return agent;
+  }, "the turn to be sent");
+  agent.says("turn/completed", { threadId: threadId, turn: { id: "t3", status: "completed" } });
+  await until(function () {
+    return !session.isProcessing && !session.streamTurnOpen && session.history.some(function (e) { return e.type === "done"; });
+  }, "the turn to end");
+  return agent;
+}
+
+// Has the app-server send the notices and waits until the session recorded them.
+async function notify(agent, session, notices) {
+  var recorded = 0;
+  var send = alpha.sm.sendAndRecord;
+  alpha.sm.sendAndRecord = function (target, entry) {
+    if (target === session && entry.type === "diagnostic") recorded++;
+    return send.apply(this, arguments);
+  };
+  try {
+    notices.forEach(function (notice) { agent.says(notice[0], notice[1]); });
+    await until(function () { return recorded === notices.length; }, "the notices to be recorded");
+  } finally {
+    alpha.sm.sendAndRecord = send;
+  }
+}
+
+function runTurnMeanwhile(session, threadId) {
+  alpha.sdk.processSDKMessage(session, { yokeType: "turn_start", uuid: "u-mid", messageType: "user", turnId: "t-mid" });
+  alpha.sdk.processSDKMessage(session, { yokeType: "result", uuid: "a-mid", messageType: "assistant", turnId: "t-mid", cost: null, duration: null, usage: null, sessionId: threadId });
+}
+
+var DEPRECATION = ["deprecationNotice", { summary: "Full-history hydration is deprecated for paginated threads" }];
+var WARNING = ["warning", { message: "a warning of the agent" }];
+var CONFIG_WARNING = ["configWarning", { summary: "a configuration warning", details: "its details" }];
 
 test.before(async function () {
   server = await harness.start({
@@ -316,19 +376,35 @@ test("the old revert approach loses a turn another writer appended between its r
   { name: "D: a turn is running", appendBefore: function (id, session) { session.isProcessing = true; },
     refused: /A turn is running/, noServerCall: true, expectSource: ["t1", "t2"] },
   { name: "D: a turn runs and completes while the fork runs, and is not lost from the session", appendBefore: function (id, session) {
-    threadStore.onFork = function () {
-      alpha.sdk.processSDKMessage(session, { yokeType: "turn_start", uuid: "u-mid", messageType: "user", turnId: "t-mid" });
-      alpha.sdk.processSDKMessage(session, { yokeType: "result", uuid: "a-mid", messageType: "assistant", turnId: "t-mid", cost: null, duration: null, usage: null, sessionId: id });
-    };
+    threadStore.onFork = function () { runTurnMeanwhile(session, id); };
   }, refused: /ran in this session while the thread was being rewound/, midFork: true, expectSource: ["t1", "t2"] },
   { name: "a message whose turn is not named", named: false, refused: /cannot be cut there/, noServerCall: true, expectSource: ["t1", "t2"] },
   { name: "the first message: a new thread, nothing resumed", target: "u1", firstMessage: true, expectSource: ["t1", "t2"] },
+  { name: "a deprecation notice arrives while the fork runs", notices: [DEPRECATION], expectSource: ["t1", "t2"] },
+  { name: "a warning arrives while the fork runs", notices: [WARNING], expectSource: ["t1", "t2"] },
+  { name: "a configuration warning arrives while the fork runs", notices: [CONFIG_WARNING], expectSource: ["t1", "t2"] },
+  { name: "several notices arrive while the fork runs", notices: [DEPRECATION, WARNING, CONFIG_WARNING], expectSource: ["t1", "t2"] },
+  { name: "a notice in a session longer than the history kept in memory", filler: 1200, notices: [DEPRECATION], expectSource: ["t1", "t2"] },
+  { name: "D: a notice, and a turn that runs and completes while the fork runs", notices: [DEPRECATION], turnMeanwhile: true,
+    refused: /ran in this session while the thread was being rewound/, midFork: true, expectSource: ["t1", "t2"] },
+  { name: "D: more notices than the history kept in memory holds, so what ran cannot be looked at", notices: new Array(1001).fill(DEPRECATION),
+    refused: /ran in this session while the thread was being rewound/, headTrimmed: true, expectSource: ["t1", "t2"] },
+  { name: "D: a turn is still open when the fork comes back", appendBefore: function (id, session) {
+    threadStore.onFork = function () { session.isProcessing = true; };
+  }, refused: /ran in this session while the thread was being rewound/, expectSource: ["t1", "t2"] },
 ].forEach(function (row, n) {
   test("a rewind forks before the target and leaves the source thread whole: " + row.name, async function () {
     var threadId = "thread-rewind-" + n;
-    var session = sessionWithTwoTurns(threadId, row.named);
+    var session = sessionWithTwoTurns(threadId, row.named, row.filler);
     var before = callCounts();
     if (row.appendBefore) await row.appendBefore(threadId, session);
+    if (row.notices) {
+      var agent = await listening(session);
+      threadStore.onFork = async function () {
+        await notify(agent, session, row.notices);
+        if (row.turnMeanwhile) runTurnMeanwhile(session, threadId);
+      };
+    }
 
     var outcome = await rewind(session, row.target || "u2");
     session.isProcessing = false;
@@ -340,8 +416,10 @@ test("the old revert approach loses a turn another writer appended between its r
       if (row.noServerCall) assert.deepEqual(sentSince(before), [], "the server was sent nothing");
       assert.equal(session.cliSessionId, threadId, "the session stays on its thread");
       assert.deepEqual(turnsOf(threadId), row.expectSource, "the source thread is untouched");
-      var kept = session.messageUUIDs.map(function (m) { return m.uuid; });
+      // The turn that left a row's query listening has an entry of its own.
+      var kept = session.messageUUIDs.map(function (m) { return m.uuid; }).filter(function (uuid) { return !/^codex-/.test(uuid); });
       if (row.midFork) assert.deepEqual(kept, ["u1", "a1", "u2", "a2", "u-mid", "a-mid"], "the turn that ran meanwhile is still in the session");
+      else if (row.headTrimmed) assert.equal(sessionFilesOf(session.localId)[0].entries[0].text, "first", "the history is whole");
       else assert.equal(session.history.length, 8, "no entry was dropped");
       return;
     }
@@ -371,7 +449,10 @@ test("the old revert approach loses a turn another writer appended between its r
     assert.deepEqual(turnsOf(threadId), row.expectSource, "every turn of the source thread is still there");
     assert.match(session.cliSessionId, /^fork-/, "the session moved to the fork");
     assert.deepEqual(turnsOf(session.cliSessionId), ["t1"], "the fork holds the turns before the target");
-    assert.equal(conversationOf(session.history).length, 4, "the local history is cut before the target's message");
+    // A long history is held whole by the file only.
+    var cut = conversationOf(row.filler ? sessionFilesOf(session.localId)[0].entries : session.history);
+    assert.equal(cut.length, 4 + (row.filler || 0), "the local history is cut before the target's message");
+    assert.equal(cut[0].text, "first", "from its first entry");
     assert.deepEqual(session.messageUUIDs.map(function (m) { return m.uuid; }), ["u1", "a1"]);
     assert.equal(session.lastRewindUuid, null, "no Claude resume point is kept");
   });
@@ -468,16 +549,22 @@ test("a rewound session is one session on the new thread after a reload, with th
   { name: "a Codex fork is refused and makes no session", vendor: "codex", ask: "fork" },
   { name: "a Claude fork is refused and makes no session", vendor: "claude", ask: "fork" },
   { name: "a Codex rewind fails and the session stays on its thread", vendor: "codex", ask: "rewind" },
+  { name: "a Codex rewind onto another session's thread fails the same way", vendor: "codex", ask: "rewind", held: "thread-of-another" },
 ].forEach(function (row, n) {
   test("a new thread's id that does not pass is not used: " + row.name, async function () {
     var threadId = "thread-unsafe-" + n;
     var session = sessionWithTwoTurns(threadId);
     session.vendor = row.vendor;
     alpha.sm.saveSessionFile(session);
+    if (row.held) {
+      var other = sessionWithTwoTurns(row.held);
+      other.vendor = row.vendor;
+      alpha.sm.saveSessionFile(other);
+    }
     var history = session.history.length;
     var sessions = alpha.sm.sessions.size;
     var done;
-    threadStore.forkId = "../outside";
+    threadStore.forkId = row.held || "../outside";
     if (row.vendor === "claude") adaptersOfProject.claude = { vendor: "claude", forkSession: function () { return Promise.resolve({ sessionId: "../outside" }); } };
     try {
       if (row.ask === "rewind") {
@@ -494,7 +581,9 @@ test("a rewound session is one session on the new thread after a reload, with th
       delete threadStore.forkId;
       delete adaptersOfProject.claude;
     }
-    assert.match(done.text, row.ask === "rewind" ? /^Rewind failed: unsafe session id/ : /^Fork failed: unsafe session id/);
+    var refused = row.held ? /^Rewind failed: Another session of this project uses that conversation/
+      : row.ask === "rewind" ? /^Rewind failed: unsafe session id/ : /^Fork failed: unsafe session id/;
+    assert.match(done.text, refused);
     assert.equal(alpha.sm.sessions.size, sessions, "no session was made");
     assert.equal(session.cliSessionId, threadId);
     assert.equal(session.history.length, history, "the conversation is whole");

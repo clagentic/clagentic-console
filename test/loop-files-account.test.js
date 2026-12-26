@@ -205,7 +205,7 @@ function engine(repo) {
   var sent = [];
   var noop = function () {};
   var made = require("../lib/project-loop").attachLoop({
-    cwd: repo, slug: "loop-files", osUsers: true,
+    cwd: repo, slug: "loop-files", osUsers: true, rights: require("./helpers/every-right"),
     sm: { sessions: new Map(), setResolveLoopInfo: noop, saveSessionFile: noop, broadcastSessionList: noop },
     sdk: {}, send: function (m) { sent.push(m); }, sendTo: function (ws, m) { sent.push(m); }, sendToSession: noop,
     pushModule: null, getHubSchedules: function () { return []; }, getAllProjectSessions: function () { return []; },

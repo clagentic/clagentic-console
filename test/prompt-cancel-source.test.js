@@ -245,6 +245,8 @@ test("a rewind cancels the session's prompts with source user", async function (
   captureLog(t);
   await withServer(async function (server) {
     var c = client();
+    // As every connection that passed the sign-in check is marked.
+    c.ws._clagenticAuthenticated = true;
     server.connect(c.ws);
     server.session.cliSessionId = "cli-1";
     server.session.messageUUIDs = [];

@@ -97,7 +97,7 @@ function answer(url, opts) {
     var body = opts && opts.body ? JSON.parse(opts.body) : null;
     world.sent.push(body ? [method, url, body] : [method, url]);
     if (world.fail) { status = 400; data = { error: "refused" }; }
-    else data = { ok: true, permissions: body && body.permissions };
+    else data = { ok: true, permissions: body && body.permissions, fileAccess: world.fileAccess };
   } else if (url === "/api/admin/users") data = { users: world.users };
   else if (url === "/api/me") data = { user: { id: "u-root", role: "admin" } };
   else if (/\/access$/.test(url)) data = world.access;
@@ -391,6 +391,144 @@ test("Project Settings of a project the page is not on names no owner and offers
   // An owner change of the project the page is on says nothing about this one.
   modules.settings.handleProjectOwnerChanged({ ownerId: "u-bob", ownerName: "bob" });
   shown();
+});
+
+// --- What the page says when the access to the project's files did not follow ---
+
+var TOLD = {
+  kept: [{ people: ["<img src=x> (bob)", "Carl (carl)"], reason: "setfacl is not installed" }],
+  notGiven: [{ people: ["Dan (dan)"], reason: "the link /x belongs to another account." }],
+  leftOut: { count: 12, entries: [{ name: "build/out.log", owner: "root" }, { name: "b", owner: "uid 7" }] },
+};
+var CARD_TEXT = [
+  "<img src=x> (bob) and Carl (carl) can still open the files of Alpha on this host.",
+  "The access could not be taken away: setfacl is not installed. When that is solved, add them to the project and remove them again.",
+  "Dan (dan) did not get access to the files of Alpha: the link /x belongs to another account.",
+  "12 files of Alpha belong to other accounts and were not shared, for example build/out.log (root), b (uid 7). To share one, give it to the project's owner with chown.",
+];
+
+function cards() { return doc.querySelectorAll(".overlay-stack .file-access-notice:not(.hide)"); }
+function cardText(card) { return Array.prototype.map.call(card.querySelectorAll(".overlay-text"), function (el) { return el.textContent; }); }
+async function clearCards() {
+  Array.prototype.forEach.call(doc.querySelectorAll(".overlay-stack .overlay-close"), function (b) { b.click(); });
+  await new Promise(function (resolve) { setTimeout(resolve, 400); });
+}
+function added(mode) {
+  return function () {
+    modules.projects.setCachedProjects([{ slug: "alpha", title: "Alpha" }]);
+    modules.projects.handleAddProjectResult(Object.assign({ type: "add_project_result", ok: true, existing: mode }, { slug: "alpha" }, world.fileAccess && { fileAccess: world.fileAccess }));
+  };
+}
+
+var TELLING = [
+  "project list: another owner", "project list: made private", "project list: made public",
+  "project access dialog: two people taken off", "project access dialog: a person added",
+  "access popover: made private", "access popover: made public", "access popover: a person taken off", "access popover: a person added",
+].map(function (name) { return ROWS.find(function (row) { return row.name === name; }); }).concat([
+  { name: "a project added, created or cloned", question: null, run: added(true) },
+  { name: "the message of its own, as after a hand-over", question: null, run: function () {
+    modules.projects.setCachedProjects([{ slug: "alpha", title: "Alpha" }]);
+    if (world.fileAccess) modules.messages.processMessage({ type: "project_file_access", slug: "alpha", fileAccess: world.fileAccess });
+  } },
+]);
+
+test("what did not follow is said in one card that stays until it is closed", async function (t) {
+  modules.projects = await load("app-projects.js");
+  modules.messages = await load("app-messages.js");
+  modules.projects.initProjects();
+  modules.admin.initAdmin({ projectList: [{ slug: "alpha", title: "Alpha" }] });
+  async function make(row, told) {
+    closeAll();
+    await clearCards();
+    await ask(row, { fileAccess: told });
+    if (row.question === null) return;
+    await until(confirmBox, "the question");
+    confirmBox().querySelector(".confirm-delete").click();
+  }
+  for (var row of TELLING) {
+    await t.test(row.name, async function () {
+      await make(row, TOLD);
+      await until(function () { return cards().length; }, "the card");
+      await settle();
+      assert.equal(cards().length, 1);
+      assert.deepEqual(cardText(cards()[0]), CARD_TEXT);
+      assert.equal(cards()[0].querySelector("img"), null, "names are text");
+      assert.equal(cards()[0].getAttribute("data-severity"), "warn");
+      assert.ok(cards()[0].querySelector(".overlay-close"));
+      await make(row, undefined);
+      await settle();
+      assert.equal(cards().length, 0, "nothing is told");
+    });
+  }
+  closeAll();
+  await clearCards();
+});
+
+test("the card stays when other messages arrive, and on another project, until it is closed", async function (t) {
+  var notice = await load("file-access-notice.js");
+  var toast = (await load("utils.js")).showToast;
+  var width = win.innerWidth;
+  function others() {
+    return Array.prototype.map.call(doc.querySelectorAll(".overlay-stack .overlay:not(.hide):not(.file-access-notice)"), function (el) { return el.textContent; });
+  }
+  for (var row of [{ name: "on a phone", width: 390, shown: ["five"] }, { name: "on a wide page", width: 1280, shown: ["three", "four", "five"] }]) {
+    await t.test(row.name, async function () {
+      await clearCards();
+      win.sessionStorage.clear();
+      Object.defineProperty(win, "innerWidth", { value: row.width, configurable: true, writable: true });
+      notice.showFileAccess(TOLD, "Alpha");
+      ["one", "two", "three", "four"].forEach(function (text) { toast(text); });
+      toast("five", "error");
+      // Beside the card, the newest of the others is shown as ever.
+      assert.deepEqual(others(), row.shown);
+      await new Promise(function (resolve) { setTimeout(resolve, 2000); });
+      assert.equal(cards().length, 1);
+      // A page that is loaded again, as for somebody sent to another project.
+      doc.getElementById("overlay-stack").innerHTML = "";
+      notice.restoreFileAccessNotices();
+      assert.equal(cards().length, 1);
+      assert.deepEqual(cardText(cards()[0]), CARD_TEXT);
+      cards()[0].querySelector(".overlay-close").click();
+      await new Promise(function (resolve) { setTimeout(resolve, 400); });
+      notice.restoreFileAccessNotices();
+      assert.equal(cards().length, 0, "a closed card does not come back");
+    });
+  }
+  Object.defineProperty(win, "innerWidth", { value: width, configurable: true, writable: true });
+});
+
+var STILL = [
+  { name: "two named people", stillOpen: { people: ["Bob (bob)", "Carl (carl)"], count: 2, public: false },
+    says: "Bob (bob) and Carl (carl) can still open its files on this host afterwards. If you do not want that, take them off the project first." },
+  { name: "a public project", stillOpen: { people: ["a (a)", "b (b)", "c (c)", "d (d)", "e (e)"], count: 8, public: true },
+    says: "a (a), b (b), c (c), d (d), e (e) and 3 more can still open its files on this host afterwards. If you do not want that, make it private first." },
+  { name: "nobody else", says: null },
+];
+
+test("the question before a project is removed says who can still open its files", async function (t) {
+  for (var row of STILL) {
+    for (var count of [0, 2]) {
+      await t.test(row.name + (count ? ", with schedules" : ""), async function () {
+        closeAll();
+        modules.projects.handleRemoveProjectCheckResult({ slug: "alpha", name: "Alpha", count: count, stillOpen: row.stillOpen });
+        var box = await (async function () {
+          var selector = count ? ".remove-project-task-dialog" : "#confirm-modal";
+          await until(function () { return q(selector); }, "the question");
+          return q(selector);
+        })();
+        if (count) {
+          var said = box.querySelector(".remove-project-still-open");
+          assert.equal(said && said.textContent, row.says);
+        } else {
+          assert.equal(box.querySelector(".confirm-text").textContent,
+            'Remove "Alpha"? You can re-add it later.' + (row.says ? "\n\n" + row.says : ""));
+        }
+        var close = box.querySelector("#rpt-cancel-btn, .confirm-cancel");
+        close.click();
+        await settle();
+      });
+    }
+  }
 });
 
 // --- The permissions dialog against the real admin route ---

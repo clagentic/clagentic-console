@@ -193,6 +193,24 @@ test("the pending card's sizes: 38 px row and 28 px buttons on a fine pointer, 5
   assert.match(coarse, /width: var\(--msg-touch-target\);\s*height: var\(--msg-touch-target\)/);
 });
 
+test("the users list arriving after the rows: another person's text loses Fire now and Cancel, the reader's own keeps them", async function () {
+  var env = await boot();
+  try {
+    env.rl.applyScheduledInputList(list("A", [
+      Object.assign(once("si_1", "theirs"), { author: "other", sessionOwner: "owner" }),
+      Object.assign(once("si_2", "mine"), { author: "reader", sessionOwner: "owner" }),
+    ]));
+    var offered = function () {
+      return rows(env).map(function (r) {
+        return r.querySelectorAll(".scheduled-queued-fire").length + r.querySelectorAll(".scheduled-queued-cancel").length;
+      });
+    };
+    assert.deepEqual(offered(), [2, 2], "offered while the page cannot tell");
+    env.store.set({ cachedAllUsers: [{ id: "me", username: "reader", role: "user" }] });
+    assert.deepEqual(offered(), [0, 2]);
+  } finally { done(env); }
+});
+
 test("one rendering per schedule: the pending card is replaced by the outbox item", async function () {
   var env = await boot();
   try {

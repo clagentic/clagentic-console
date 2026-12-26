@@ -156,6 +156,7 @@ function standInsFor(top, account) {
     programs.setfacl = "#!/bin/sh\n";
     console.log("This host has no setfacl; a stand-in takes its place, and project ACLs are not looked at.");
   }
+  if (!has("getfacl")) programs.getfacl = "#!/bin/sh\nprintf 'user::rwx\\ngroup::r-x\\nother::r-x\\n'\n";
   Object.keys(programs).forEach(function (name) {
     fs.writeFileSync(path.join(bin, name), programs[name]);
     fs.chmodSync(path.join(bin, name), 0o755);
@@ -181,6 +182,9 @@ function prepareHome(top, pkg, env, account, port, pin) {
   var project = path.join(top, "project");
   fs.mkdirSync(data, { recursive: true, mode: 0o700 });
   fs.mkdirSync(project, { mode: 0o755 });
+  // The person's own folder: a folder of root under a temporary directory is
+  // not one the console shares.
+  fs.chownSync(project, account.uid, account.gid);
   fs.writeFileSync(path.join(data, "daemon.json"), JSON.stringify({
     port: port, host: "127.0.0.1", tls: false, osUsers: true, mode: "multi", setupCompleted: true,
     projects: [{ path: project, slug: SLUG, visibility: "public" }],

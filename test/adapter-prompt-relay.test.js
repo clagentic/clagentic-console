@@ -97,6 +97,40 @@ test("a prompt the worker's SDK cancelled, or every prompt once the worker's que
   assert.equal(elicit.calls[0].signal.aborted, true);
 });
 
+// ends: which of the three open prompts the cancel ends, by its place in the list.
+var CANCELS = [
+  { what: "a permission ask", msg: { kind: "permission", id: "w4" }, ends: 0 },
+  { what: "a question", msg: { kind: "ask_user", id: "tu-ask" }, ends: 1 },
+  { what: "an elicitation", msg: { kind: "elicitation", id: "e3" }, ends: 2 },
+  { what: "an unknown kind", msg: { kind: "other", id: "w4" } },
+  { what: "no id", msg: { kind: "permission" } },
+  { what: "an id that is a list", msg: { kind: "ask_user", id: ["tu-ask"] } },
+  { what: "an id that cannot be made text", msg: { kind: "permission", id: { toString: 1 } } },
+  { what: "a kind that cannot be made text", msg: { kind: { toString: 1 }, id: "w4" } },
+];
+
+test("a cancel from the worker ends the prompt it names and nothing else", async function (ctx) {
+  for (var i = 0; i < CANCELS.length; i++) {
+    var row = CANCELS[i];
+    await ctx.test(row.what, function (sub) {
+      var worker = fakeWorker();
+      var cb = controlledCallback();
+      var elicit = controlledCallback();
+      claudeAdapter._test_createWorkerQueryHandle(worker, cb.callback, elicit.callback, null);
+      worker.handler({ type: "permission_request", requestId: "w4", toolName: "Bash", input: {}, toolUseId: "tu" });
+      worker.handler({ type: "ask_user_request", toolUseId: "tu-ask", input: { questions: [] } });
+      worker.handler({ type: "elicitation_request", requestId: "e3", serverName: "srv", message: "?" });
+      var logged = sub.mock.method(console, "warn", function () {});
+
+      worker.handler(Object.assign({ type: "prompt_cancelled" }, row.msg));
+
+      var aborted = [cb.calls[0], cb.calls[1], elicit.calls[0]].map(function (c) { return c.signal.aborted; });
+      assert.deepEqual(aborted, [0, 1, 2].map(function (n) { return n === row.ends; }));
+      assert.equal(logged.mock.callCount(), row.ends === undefined ? 1 : 0);
+    });
+  }
+});
+
 test("the worker's AskUserQuestion and elicitation prompts get a real abort signal too", function () {
   var worker = fakeWorker();
   var ask = controlledCallback();

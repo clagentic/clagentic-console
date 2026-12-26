@@ -490,6 +490,7 @@ test("a plan answer changes the answering session's mode (and the new session's)
     await accept.answer;
 
     server.session.permissionMode = "plan";
+    server.session.allowedTools.Bash = true;
     var clear = server.sm.prompts.open(server.session, "plan", { toolName: "ExitPlanMode", toolInput: { plan: "p" } });
     responses.handlePromptMessage({}, { type: "prompt_response", kind: "plan", requestId: clear.requestId, decision: "allow_clear_context", planContent: "step one" });
     assert.equal(server.session.permissionMode, "acceptEdits");
@@ -498,6 +499,7 @@ test("a plan answer changes the answering session's mode (and the new session's)
     while (started.length === 0 && Date.now() < deadline) await new Promise(function (r) { setTimeout(r, 50); });
     assert.equal(started.length, 1);
     assert.equal(started[0].permissionMode, "acceptEdits", "the new session runs with edits accepted");
+    assert.deepEqual(Object.keys(started[0].allowedTools), [], "what was allowed for the old session is asked again");
     assert.equal(server.sm.currentPermissionMode, "default");
     assert.equal(bystander.permissionMode, undefined);
     await clear.answer;
