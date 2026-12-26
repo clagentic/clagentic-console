@@ -505,7 +505,8 @@ test("a lock file left by a git that was ended is named by what is told, and sta
   assert.equal(fs.existsSync(lock), true);
 });
 
-test("a worktree whose checkout outlasts the limit is cleared away, the answer names the limit and it can be made again", { timeout: 60000 }, function (t) {
+// One slow file only: this says nothing about a checkout of many.
+test("a worktree whose checkout of one slow file outlasts the limit is cleared away, the answer names the limit and it can be made again", { timeout: 60000 }, function (t) {
   var repo = repository(path.join(SANDBOX, "slow", "repo"));
   fs.writeFileSync(path.join(repo, ".gitattributes"), "slow.txt filter=slow\n");
   fs.writeFileSync(path.join(repo, "slow.txt"), "slow\n");
