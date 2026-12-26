@@ -241,7 +241,62 @@ function addTwo(repo) {
   return repo;
 }
 
+// Keeps git from reading the repository until the returned function is called.
+function unreadable(repo) {
+  var objects = path.join(repo, ".git", "objects");
+  fs.renameSync(objects, objects + ".kept");
+  return function () { fs.renameSync(objects + ".kept", objects); };
+}
+
 var LATER = [
+  {
+    name: "a project that is a worktree, whose first search fails, gets no other worktree of its repository",
+    osUsers: true,
+    build: function (dir) {
+      var repo = addTwo(repository(path.join(dir, "repo")));
+      // Inside the worktree, so that os-users mode would take it too.
+      addWorktree(repo, "in", path.join(repo, "one", "in"));
+      return { parent: path.join(repo, "one"), then: unreadable(repo) };
+    },
+    projects: [],
+    failures: 1,
+  },
+  {
+    name: "a project that is a worktree, whose first search fails, gets no other worktree of its repository, without os-users mode",
+    osUsers: false,
+    build: function (dir) {
+      var repo = addTwo(repository(path.join(dir, "repo")));
+      // Inside the worktree, so that os-users mode would take it too.
+      addWorktree(repo, "in", path.join(repo, "one", "in"));
+      return { parent: path.join(repo, "one"), then: unreadable(repo) };
+    },
+    projects: [],
+    failures: 1,
+  },
+  {
+    name: "a project that is a worktree stays without them when only that question failed",
+    osUsers: false,
+    build: function (dir, t) {
+      var repo = addTwo(repository(path.join(dir, "repo")));
+      var start = projectGit.startGit;
+      var asked = 0;
+      t.mock.method(projectGit, "startGit", function (step) {
+        if (step === "git rev-parse" && !asked++) throw new Error("git was not in time");
+        return start.apply(this, arguments);
+      });
+      return { parent: path.join(repo, "one"), then: function () {} };
+    },
+    projects: [],
+  },
+  {
+    name: "a project that is no worktree gets its worktrees at the first good search",
+    build: function (dir) {
+      var repo = addTwo(repository(path.join(dir, "repo")));
+      return { parent: repo, then: unreadable(repo) };
+    },
+    projects: ["repo/one", "repo/two"],
+    failures: 1,
+  },
   {
     name: "a search that fails takes nothing away, is logged once, and the next good one goes on",
     build: function (dir) {
@@ -317,7 +372,7 @@ function recordingRelay(live) {
 LATER.forEach(function (row, index) {
   test(row.name, { timeout: 60000 }, function (t) {
     var dir = path.join(SANDBOX, "later-" + index);
-    var built = row.build(dir);
+    var built = row.build(dir, t);
     var slug = "later" + index;
     var config = { osUsers: row.osUsers !== false };
     var live = new Map();
@@ -329,7 +384,8 @@ LATER.forEach(function (row, index) {
     t.mock.method(console, "error", note);
     t.mock.timers.enable({ apis: ["setInterval"] });
     t.after(function () { daemonProjects.cleanupWorktreesForParent(relay, slug); });
-    function search() { daemonProjects.rescanWorktrees(relay, built.parent, slug, null, null, config); }
+    // The console's own timer makes the later searches.
+    function search() { t.mock.timers.tick(10000); }
     function said(what) { return lines.filter(function (line) { return line.indexOf(what) !== -1; }).length; }
     daemonProjects.scanAndRegisterWorktrees(relay, built.parent, slug, null, null, config);
     built.then();
