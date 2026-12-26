@@ -1109,6 +1109,8 @@ The browser keeps one WebSocket per tab (`lib/public/modules/app-connection.js`,
 
 A page does not always know which session is on its screen: from a press that asks for another one, and from every new connection, until `session_switched` names it, chat messages, `!` commands, scheduled messages, mentions, loop messages and Stop stay on the page (`ws-ref.js`). A press that gets no word within the set time makes the connection anew, once; no set time runs on a new connection. Other controls, and a move the server makes without a press, are not held.
 
+The server picks the session of a new connection from `lib/user-presence.js`, which remembers, per person and project, the session last shown by its lasting id (`cliSessionId`), at once at every change. Access to that session is checked again on the return.
+
 ## Team View
 
 The icon-strip Team button opens `#team-view`, a main-panels view that takes the place of the chat pane (the same way project settings does) instead of a small popup in the `#info-panels` stack. It hosts sections; each section is one kind of agentic activity.
