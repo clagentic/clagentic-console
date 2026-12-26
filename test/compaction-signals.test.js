@@ -322,7 +322,7 @@ test("session_switched carries the session's compacting flag and the client hydr
   assert.ok(line && line.indexOf("compacting: !!session.compacting") !== -1, "payload carries compacting");
   var client = fs.readFileSync(path.join(__dirname, "..", "lib", "public", "modules", "app-messages.js"), "utf8");
   var idx = client.indexOf("session_switched: function");
-  var seg = client.slice(idx, idx + 1500);
+  var seg = client.slice(idx, client.indexOf("\n  session_id: function", idx));
   assert.ok(seg.indexOf("sessionCompacting: !!msg.compacting") !== -1, "client sets chip from payload");
   assert.equal(seg.indexOf("sessionCompacting: false"), -1, "no unconditional reset");
 });

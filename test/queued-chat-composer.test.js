@@ -84,7 +84,19 @@ async function setup(caps) {
     messageUuidMap: function () { return []; },
   };
   input.initInput(env.ctx);
+  env.wsRef = await import(dom.moduleUrl("ws-ref.js"));
+  named(env, sid);
   return env;
+}
+
+// A press that asks for another session, and the server naming one.
+function ask(env) {
+  if (env.wsRef.noteAsking) env.wsRef.noteAsking(JSON.stringify({ type: "switch_session", id: env.sid + 1 }), function () {});
+}
+function named(env, id) {
+  if (!env.wsRef.waitForConnection) return;
+  env.wsRef.waitForConnection();
+  env.wsRef.heard(id);
 }
 
 function type(env, text) { env.ctx.inputEl.value = text; env.input.sendMessage(); }
@@ -962,5 +974,200 @@ test("a fork control already drawn follows what the server says when the session
     assert.equal(!!button.disabled, false, row.name + ": takes a press");
     assert.equal(registry.capabilityGate("fork").enabled, !row.off, row.name);
     assert.equal(String(button.title).indexOf(row.says || "Fork") !== -1, true, row.name);
+  });
+});
+
+// From the press that asks for another session until the server names one, what
+// a person writes, and Stop, stay on the page.
+function written(env) { return env.sent.filter(function (f) { return f.type !== "input_sync"; }); }
+function saidWaiting() { return global.document.body.textContent; }
+var NOT_SENT = /Waiting for the console\. Your text was not sent and is still in the composer\./;
+var NOT_STOPPED = /Waiting for the console\. Nothing was stopped, and the turn runs on\./;
+
+var HELD_ROWS = [
+  { name: "a text, by Enter", text: "for the session on screen", act: function (env) { press(env, { key: "Enter" }); } },
+  { name: "a text, by the send button", text: "for the session on screen", act: function (env) { env.ctx.sendBtn.click(); } },
+  { name: "a ! command", text: "!true", act: function (env) { env.input.sendMessage(); } },
+  { name: "a command that clears the composer", text: "/clear", act: function (env) { env.input.sendMessage(); } },
+  { name: "a text for a loop's queue", text: "next round", arrange: function (env) { env.store.set({ loopQueueMode: true }); }, act: function (env) { env.input.sendMessage(); }, sends: "loop_message" },
+  {
+    name: "a text with a schedule set", text: "later", sends: "schedule_message",
+    arrange: async function (env) { (await import(dom.moduleUrl("rate-limit-state.js"))).setArmedSchedule(env.sid, { delayMs: 60000 }); },
+    act: function (env) { env.input.sendMessage(); },
+  },
+  {
+    name: "a text for a chosen person", text: "for one person", sends: "user_mention",
+    arrange: async function (env) {
+      var mention = await import(dom.moduleUrl("mention.js"));
+      mention.initMention({ inputEl: env.ctx.inputEl, ws: env.ctx.ws, connected: true, allUsers: function () { return [{ id: "u2", displayName: "Bo" }]; } });
+      // What the chip of a chosen person asks of the DOM.
+      global.document.documentElement.classList = { contains: function () { return false; } };
+      var make = global.document.createElement;
+      global.document.createElement = function (tag) {
+        var el = make(tag);
+        var find = el.querySelector.bind(el);
+        el.querySelector = function (sel) { return sel === ".input-mention-chip-remove" ? new FakeElement("button") : find(sel); };
+        return el;
+      };
+      mention.showMentionMenu("bo");
+      mention.mentionMenuKeydown({ key: "Tab", preventDefault: function () {} });
+      env.done = mention.clearMentionState;
+    },
+    act: function (env) { env.input.sendMessage(); },
+  },
+  { name: "Stop", text: "", stop: true, act: function (env) { env.ctx.sendBtn.click(); } },
+];
+
+HELD_ROWS.forEach(function (row) {
+  test("nothing leaves while the session is not named: " + row.name, async function (t) {
+    var env = await setup(CAN_CANCEL);
+    t.after(function () { if (env.done) env.done(); env.store.set({ loopQueueMode: false }); });
+    env.ctx.processing = true;
+    env.store.set({ processing: !!row.stop, loopQueueMode: false });
+    if (row.arrange) await row.arrange(env);
+    global.document.body._children = [];
+    ask(env);
+    env.ctx.inputEl.value = row.text;
+    row.act(env);
+    assert.deepEqual(written(env), []);
+    assert.equal(env.ctx.inputEl.value, row.text);
+    assert.deepEqual(env.shown, []);
+    assert.match(saidWaiting(), row.stop ? NOT_STOPPED : NOT_SENT);
+    named(env, env.sid);
+    row.act(env);
+    assert.equal(written(env).length, 1, "free again, with everything as it was");
+    if (row.sends) assert.equal(written(env)[0].type, row.sends);
+  });
+});
+
+test("attachments are not used up by a send that waits", async function () {
+  var env = await setup(CAN_CANCEL);
+  var originalFetch = global.fetch;
+  var originalReader = global.FileReader;
+  global.fetch = function () { return Promise.resolve({ ok: true, blob: function () { return Promise.resolve("blob"); } }); };
+  global.FileReader = function () {
+    var reader = this;
+    reader.readAsDataURL = function () { reader.result = "data:image/png;base64,aGk="; setImmediate(reader.onload); };
+  };
+  try {
+    env.us.handleQueuedMessageCancelled({ type: "queued_message_cancelled", messageId: freshId(), result: "dropped", cause: "conversation_gone", sessionId: env.sid, text: "with things", pastes: ["a paste"], imageCount: 1, images: [{ mediaType: "image/png", url: "/p/p/images/a.png" }] });
+    for (var i = 0; i < 6; i++) await new Promise(function (resolve) { setImmediate(resolve); });
+    env.store.set({ processing: false });
+    env.sent.length = 0;
+    ask(env);
+    env.input.sendMessage();
+    assert.deepEqual(written(env), []);
+    named(env, env.sid);
+    env.input.sendMessage();
+    assert.deepEqual([chat(env)[0].pastes, chat(env)[0].images], [["a paste"], [{ mediaType: "image/png", data: "aGk=" }]]);
+  } finally {
+    global.fetch = originalFetch;
+    global.FileReader = originalReader;
+  }
+});
+
+test("the Stop of the question about taking a session over waits too", async function () {
+  var env = await nobodysSession(true);
+  ask(env);
+  click(".confirm-ok");
+  assert.equal(frames(env, "stop").length, 0);
+  named(env, env.sid);
+  // The question is over with the session shown again.
+  env.takeover.handleTakeoverSessionShown({ needsOwner: false });
+});
+
+test("the page's own queue sends nothing while waiting, marks nothing as not sent, and goes on afterwards", async function () {
+  var env = await setup(CAN_CANCEL);
+  type(env, "!queued");
+  ask(env);
+  env.store.set({ processing: false });
+  assert.deepEqual(written(env), []);
+  assert.deepEqual(queuedTexts(), ["!queued"]);
+  assert.equal(els.messages.querySelectorAll(".shell-queued-tag")[0].textContent, "Queued");
+  named(env, env.sid);
+  env.us.handleHistoryReplayed();
+  assert.deepEqual(frames(env, "shell").map(function (f) { return f.command; }), ["queued"]);
+});
+
+test("cancelling a queued message is not held while waiting", async function () {
+  var env = await setup(CAN_CANCEL);
+  type(env, "queued at the agent");
+  ask(env);
+  btn(queuedEls()[0], "shell-queued-cancel").click();
+  assert.equal(frames(env, "cancel_queued_message").length, 1);
+  named(env, env.sid);
+});
+
+// A queued entry is sent only into the conversation it was typed for. A restart
+// can give the session on screen's number to another conversation.
+var reloads = 0;
+async function queuedFor(id) {
+  var env = await setup(CAN_CANCEL);
+  env.store.set({ cliSessionId: id, processing: true });
+  els.messages._children = [];
+  type(env, "!queued");
+  type(env, "chat behind it");
+  env.sent.length = 0;
+  return env;
+}
+// The session is shown again with the history rebuilt, and the turn is over.
+function shownAgain(env, us, cliSessionId) {
+  els.messages._children = [];
+  env.store.set({ cliSessionId: cliSessionId });
+  us.handleSessionShown(new FakeElement("textarea"));
+  us.handleHistoryReplayed();
+  env.store.set({ processing: false });
+}
+function newSocket(env) { env.ctx.ws = { readyState: 1, send: function (b) { env.sent.push(JSON.parse(b)); } }; }
+function shells(env) { return frames(env, "shell").map(function (f) { return f.command; }); }
+
+var QUEUE_ROWS = [
+  { name: "the same number, another conversation", made: "one", arrange: newSocket, shown: "two", sent: [] },
+  { name: "the same conversation on a new connection", made: "one", arrange: newSocket, shown: "one", sent: ["queued"] },
+  { name: "another conversation id on the same connection, as after a rewind of a thread", made: "one", shown: "rewound", sent: [] },
+  { name: "typed before the session had an id, which it then gets on the same connection", made: null, shown: "one", sent: ["queued"] },
+  { name: "typed before the session had an id, then a new connection", made: null, arrange: newSocket, shown: null, sent: [] },
+  { name: "typed before the session had an id, then a new connection that names one", made: null, arrange: newSocket, shown: "one", sent: [] },
+];
+
+QUEUE_ROWS.forEach(function (row) {
+  test("a queued ! entry: " + row.name, async function () {
+    var env = await queuedFor(row.made);
+    if (row.arrange) row.arrange(env);
+    shownAgain(env, env.us, row.shown);
+    assert.deepEqual(shells(env), row.sent);
+    assert.deepEqual(chat(env), [], "nothing behind it goes first");
+    if (row.sent.length) return;
+    assert.deepEqual(queuedTexts(), ["!queued", "chat behind it"], "held and shown");
+    queuedEls().forEach(function (el) { assert.ok(btn(el, "shell-queued-edit") && btn(el, "shell-queued-cancel"), "Edit and Cancel"); });
+    btn(queuedEls()[1], "shell-queued-edit").click();
+    assert.equal(env.ctx.inputEl.value, "chat behind it");
+    btn(queuedEls()[0], "shell-queued-cancel").click();
+    assert.deepEqual(queuedTexts(), []);
+  });
+});
+
+var RELOAD_ROWS = [
+  { name: "another conversation under the number", made: "one", shown: "two", sent: [] },
+  { name: "the same conversation", made: "one", shown: "one", sent: ["queued"] },
+  { name: "typed before the session had an id", made: null, shown: null, sent: [] },
+  { name: "stored without the field", made: "one", strip: true, shown: "one", sent: [] },
+];
+
+RELOAD_ROWS.forEach(function (row) {
+  test("a reload keeps what a queued ! entry was typed for: " + row.name, async function () {
+    var env = await queuedFor(row.made);
+    var saved = global.window.sessionStorage;
+    if (row.strip) {
+      var key = "clagentic-console-shell-queue";
+      saved.setItem(key, saved.getItem(key).replace(/,"cli":"one"/g, ""));
+    }
+    newSocket(env);
+    var fresh = await import(dom.moduleUrl("user-shell.js") + "?lasting=" + (++reloads));
+    var sent = [];
+    fresh.registerSocketProbe(function () { return env.ctx.ws; });
+    fresh.registerChatSender(function (entry) { sent.push(entry.command || entry.text); return true; });
+    shownAgain(env, fresh, row.shown);
+    assert.deepEqual(sent.slice(0, 1), row.sent);
   });
 });

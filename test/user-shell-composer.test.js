@@ -275,7 +275,7 @@ test("a mixed queue of chat, !, chat keeps the typed order, the trailing chat af
 
 test("a reload restores queued ! entries, none lost and none doubled", async function () {
   var env = await setup();
-  env.store.set({ processing: true });
+  env.store.set({ processing: true, cliSessionId: "kept" });
   type(env, "!sleep 30");
   type(env, "then chat");
   els.messages._children = [];

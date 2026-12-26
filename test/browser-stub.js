@@ -13,7 +13,7 @@ function makeElement(id) {
   var listeners = {};
   var el = {
     id: id,
-    style: {},
+    style: { setProperty: function () {}, removeProperty: function () {} },
     dataset: {},
     children: [],
     classes: classes,
@@ -36,6 +36,8 @@ function makeElement(id) {
     removeEventListener: function () {},
     appendChild: function (c) { el.children.push(c); return c; },
     removeChild: function () {},
+    replaceChild: function () {},
+    normalize: function () {},
     insertBefore: function (c) { return c; },
     querySelector: function () { return makeElement(); },
     querySelectorAll: function () { return [makeElement()]; },
@@ -63,6 +65,7 @@ function makeElement(id) {
     set: function (v) { el._html = v; },
   });
   Object.defineProperty(el, "parentElement", { get: function () { return el; } });
+  Object.defineProperty(el, "parentNode", { get: function () { return el; } });
   return el;
 }
 
@@ -85,6 +88,7 @@ function installBrowserGlobals(opts) {
     querySelector: function () { return makeElement(); },
     querySelectorAll: function () { return [makeElement()]; },
     createElement: function () { return makeElement(); },
+    createTextNode: function () { return makeElement(); },
     addEventListener: function () {},
     removeEventListener: function () {},
     body: makeElement(),
@@ -119,7 +123,7 @@ function installBrowserGlobals(opts) {
   };
   global.lucide = { createIcons: function () {} };
   global.marked = { parse: function (s) { return s; }, setOptions: function () {}, use: function () {} };
-  global.mermaid = { initialize: function () {}, run: function () {} };
+  global.mermaid = { initialize: function () {}, run: function () {}, mermaidAPI: { defaultConfig: { secure: [] } } };
   global.requestAnimationFrame = function (fn) { return setTimeout(fn, 0); };
   global.cancelAnimationFrame = function () {};
   global.matchMedia = function () { return { matches: false, addListener: function () {}, addEventListener: function () {} }; };
