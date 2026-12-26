@@ -17,6 +17,7 @@ var { removeTempHome } = require("./helpers/remove-temp-home");
 var users = require("../lib/users");
 var { createSessionManager } = require("../lib/sessions");
 var { createSessionInput } = require("../lib/session-input");
+var { createProjectBrowser } = require("../lib/project-browser");
 var { attachExternalTrigger } = require("../lib/project-external-trigger");
 
 test.after(function () { removeTempHome(home); });
@@ -24,11 +25,18 @@ test.after(function () { removeTempHome(home); });
 var PRIVATE_TITLE = "alice private";
 var PRIVATE_TEXT = "text of alice only";
 
+// Two people with accounts, so that the console serves several.
+var PEOPLE = {};
+["alice", "bob"].forEach(function (name) {
+  PEOPLE[name] = users.createUser({ username: name, pin: "123456" }).user.id;
+});
+
 function nextTick() { return new Promise(function (r) { setImmediate(r); }); }
 
 // Each page: [name, person, the session it is on when the start fails]. A page
-// named in `leaves` disconnects after it went there. `expect` names the session
-// each remaining page is on afterwards; "new" is one made for its person.
+// named in `leaves` disconnects after it went there, one in `closing` is still
+// listed but its socket is no longer open. `expect` names the session each
+// remaining page is on afterwards; "new" is one made for its person.
 var ROWS = [
   { name: "a second person's page moves to a session they may read",
     pages: [["bob", "bob", "opened"], ["alice", "alice", "private"]],
@@ -54,6 +62,12 @@ var ROWS = [
   { name: "without accounts and with nothing left the page gets a new one", noAccounts: true, onlyOpened: true,
     pages: [["one", null, "opened"]],
     expect: { one: "new" } },
+  { name: "nobody is on it and nothing is left: no new session", noAccounts: true, onlyOpened: true, leaves: ["one"],
+    pages: [["one", null, "opened"]],
+    expect: {} },
+  { name: "no new session is made for a page that is closing", noAccounts: true, onlyOpened: true, closing: ["one"],
+    pages: [["one", null, "opened"]],
+    expect: { one: "opened" } },
 ];
 
 async function runRow(row, dir) {
@@ -62,15 +76,17 @@ async function runRow(row, dir) {
     if (!ws._clagenticUser) return null;
     return function (s) { return users.canAccessSession(ws._clagenticUser.id, s, { visibility: "public" }); };
   }
+  var browser = createProjectBrowser({ isMultiUser: function () { return !row.noAccounts; }, getAllUsers: users.getAllUsers });
   var sm = createSessionManager({
     cwd: dir,
+    severalPeople: browser.severalPeople,
     send: function (obj) { pages.forEach(function (ws) { ws.send(JSON.stringify(obj)); }); },
     sendTo: function (ws, obj) { ws.send(JSON.stringify(obj)); },
     sendEach: function (fn) { pages.forEach(function (ws) { fn(ws, mayRead(ws)); }); },
   });
   var initial = sm.getActiveSession();
   var ids = {};
-  var owner = function (person) { return row.noAccounts ? null : person; };
+  var owner = function (person) { return row.noAccounts ? null : PEOPLE[person]; };
   if (!row.noShared) ids.shared = sm.createSession({ ownerId: owner("bob"), activate: false }).localId;
   var secret = sm.createSession({ ownerId: owner("alice"), sessionVisibility: "private", activate: false });
   secret.title = PRIVATE_TITLE;
@@ -108,22 +124,25 @@ async function runRow(row, dir) {
   if (row.onlyOpened) [initial.localId, ids.shared, ids.private].forEach(function (id) { sm.deleteSessionQuiet(id); });
 
   row.pages.forEach(function (spec) {
-    var ws = { name: spec[0], readyState: 1, frames: [], _clagenticUser: row.noAccounts ? null : { id: spec[1], role: "user" } };
+    var ws = { name: spec[0], readyState: 1, frames: [], _clagenticUser: row.noAccounts ? null : { id: PEOPLE[spec[1]], role: "user" } };
     ws.send = function (data) { ws.frames.push(JSON.parse(data)); };
     pages.push(ws);
     sm.switchSession(ids[spec[2]], ws);
     assert.equal(ws._clagenticActiveSession, ids[spec[2]], ws.name + " got there");
     if ((row.leaves || []).indexOf(ws.name) !== -1) pages.pop();
+    if ((row.closing || []).indexOf(ws.name) !== -1) ws.readyState = 2;
   });
   var before = {};
   pages.forEach(function (ws) { before[ws.name] = ws._clagenticActiveSession; ws.frames.length = 0; });
 
+  var count = sm.sessions.size;
   fail(new Error("no worker"));
   if (result) assert.equal((await result).result, "error");
   await nextTick();
 
   assert.ok(!sm.sessions.has(ids.opened), "the opened session is removed");
-  assert.ok(sm.sessions.has(sm.activeSessionId), "the last opened session is one that exists");
+  if (sm.sessions.size) assert.ok(sm.sessions.has(sm.activeSessionId), "the last opened session is one that exists");
+  else assert.equal(sm.activeSessionId, null, "no last opened session is left");
   var made = {};
   pages.forEach(function (ws) {
     var on = ws._clagenticActiveSession;
@@ -139,12 +158,14 @@ async function runRow(row, dir) {
     }
     var switched = ws.frames.filter(function (f) { return f.type === "session_switched"; }).map(function (f) { return f.id; });
     assert.deepEqual(switched, on === before[ws.name] ? [] : [on], ws.name + " is switched once if it moved");
-    if (on === before[ws.name]) assert.ok(!ws.frames.some(function (f) { return f.type === "history_meta"; }), ws.name + " is sent no history");
-    if (!row.noAccounts && ws._clagenticUser.id !== "alice") {
+    var histories = ws.frames.filter(function (f) { return f.type === "history_done"; }).length;
+    assert.equal(histories, on === before[ws.name] ? 0 : 1, ws.name + " is sent history once if it moved");
+    if (!row.noAccounts && ws._clagenticUser.id !== PEOPLE.alice) {
       var sent = JSON.stringify(ws.frames);
       assert.ok(sent.indexOf(PRIVATE_TEXT) === -1 && sent.indexOf(PRIVATE_TITLE) === -1, ws.name + " is sent nothing of the private session");
     }
   });
+  assert.equal(sm.sessions.size, count - 1 + Object.keys(made).length, "no session is made beyond those the pages are on");
   sm.destroy();
 }
 
