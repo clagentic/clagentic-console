@@ -40,6 +40,40 @@ function makePackage(sha) {
   return root;
 }
 
+// Moves makePackage's package to where npx puts one: node_modules/<name>/ with
+// its libraries beside it, not inside. `libraries` are those package.json names.
+function layBeside(pkg, name, libraries) {
+  var modules = path.join(path.dirname(pkg), "node_modules");
+  fs.renameSync(path.join(pkg, "node_modules"), modules);
+  var root = path.join(modules, name);
+  fs.mkdirSync(path.dirname(root), { recursive: true });
+  fs.renameSync(pkg, root);
+  nameLibraries(root, libraries);
+  return root;
+}
+
+function nameLibraries(root, libraries) {
+  var dependencies = {};
+  libraries.forEach(function (name) { dependencies[name] = "*"; });
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name: "p", version: "1.0.0", files: ["bin/", "lib/"], dependencies: dependencies }));
+}
+
+function writeLibrary(modules, name, body) {
+  fs.mkdirSync(path.join(modules, name), { recursive: true });
+  fs.writeFileSync(path.join(modules, name, "index.js"), body);
+}
+
+// The start of `root`, which must go the way back and say so.
+function assertNoCopy(root, home, why) {
+  var lines = [];
+  var launch = releaseDir.resolveDaemonLaunch({ packageRoot: root, consoleDir: home, log: function (l) { lines.push(l); } });
+  assert.equal(launch.releaseDir, null, why);
+  assert.equal(launch.script, path.join(root, "lib", "daemon.js"), why);
+  assert.equal(lines.length, 1, why + ": " + lines.join("\n"));
+  assert.match(lines[0], /an install will affect this process until it restarts/, why);
+  assert.deepEqual(releasesIn(home), [], why);
+}
+
 function releasesIn(consoleDir) {
   var root = releaseDir.releasesRootOf(consoleDir);
   return fs.existsSync(root) ? fs.readdirSync(root).sort() : [];
@@ -226,6 +260,78 @@ var TABLE = [
       var direct = { installedRoot: null };
       assert.equal(releaseDir.INSTALLED_ROOT_ENV in releaseDir.withLaunchEnv({ [releaseDir.INSTALLED_ROOT_ENV]: "/stale" }, direct), false);
     } },
+  { name: "libraries beside the package, as npx lays them out, are copied into the release, and the next start uses it again",
+    run: function (pkg, root, home) {
+      var installed = layBeside(pkg, "@s/p", ["dep"]);
+      var lines = [];
+      function launch() { return releaseDir.resolveDaemonLaunch({ packageRoot: installed, consoleDir: home, log: function (l) { lines.push(l); } }); }
+      var first = launch();
+      assert.ok(first.releaseDir, lines.join("\n"));
+      assert.equal(fs.readFileSync(path.join(first.releaseDir, "node_modules", "dep", "index.js"), "utf8"), "module.exports = 1;\n");
+      lines.length = 0;
+      assert.equal(launch().releaseDir, first.releaseDir);
+      assert.deepEqual(lines, []);
+      assert.equal(releasesIn(home).length, 1);
+    } },
+  { name: "libraries partly inside the package and partly beside it are not copied; the installed package keeps its own version",
+    run: function (pkg, root, home) {
+      var installed = layBeside(pkg, "@s/p", ["dep", "other"]);
+      var beside = path.dirname(path.dirname(installed));
+      writeLibrary(beside, "other", "module.exports = 1;\n");
+      writeLibrary(path.join(installed, "node_modules"), "dep", "module.exports = 2;\n");
+      assertNoCopy(installed, home, "mixed");
+      assert.equal(require(require.resolve("dep", { paths: [path.join(installed, "lib")] })), 2);
+    } },
+  { name: "a named library that is missing beside the package, or is a link there, leaves no copy",
+    run: function (pkg, root, home) {
+      var installed = layBeside(pkg, "@s/p", ["dep", "@o/other"]);
+      var beside = path.dirname(path.dirname(installed));
+      assertNoCopy(installed, home, "missing");
+      var elsewhere = path.join(home, "elsewhere");
+      writeLibrary(elsewhere, "@o/other", "module.exports = 1;\n");
+      fs.mkdirSync(path.join(beside, "@o"));
+      fs.symlinkSync(path.join(elsewhere, "@o", "other"), path.join(beside, "@o", "other"));
+      assertNoCopy(installed, home, "the library is a link");
+      fs.rmSync(path.join(beside, "@o"), { recursive: true });
+      fs.symlinkSync(path.join(elsewhere, "@o"), path.join(beside, "@o"));
+      assertNoCopy(installed, home, "its scope folder is a link");
+    } },
+  { name: "a change beside the package during the copy never yields a complete release",
+    run: function (pkg, root) {
+      var installed = layBeside(pkg, "@s/p", ["dep"]);
+      var changes = 0;
+      var racing = Object.assign({}, fs, {
+        cpSync: function (src, dest, opts) {
+          if (path.basename(src) === "node_modules") {
+            fs.writeFileSync(path.join(src, "dep", "index.js"), "module.exports = 1;" + " ".repeat(++changes) + "\n");
+          }
+          return fs.cpSync(src, dest, opts);
+        },
+      });
+      assert.throws(function () { releaseDir.materialise({ packageRoot: installed, releasesRoot: root, fs: racing }); }, /changed while they were being copied/);
+      assert.deepEqual(fs.readdirSync(root), []);
+    } },
+  { name: "two installs of one version with different libraries beside them get different release directories",
+    run: function (pkg, root) {
+      var other = makePackage(SHA_A);
+      try {
+        var first = releaseDir.materialise({ packageRoot: layBeside(pkg, "p", ["dep"]), releasesRoot: root });
+        var installed = layBeside(other, "p", ["dep"]);
+        writeLibrary(path.dirname(installed), "dep", "module.exports = 'another';\n");
+        var second = releaseDir.materialise({ packageRoot: installed, releasesRoot: root });
+        assert.notEqual(second.dir, first.dir);
+      } finally {
+        fs.rmSync(path.dirname(other), { recursive: true, force: true });
+      }
+    } },
+  { name: "nothing is copied from a folder around the package that is not named node_modules",
+    run: function (pkg, root) {
+      fs.renameSync(path.join(pkg, "node_modules", "dep"), path.join(path.dirname(pkg), "dep"));
+      fs.rmSync(path.join(pkg, "node_modules"), { recursive: true });
+      nameLibraries(pkg, ["dep"]);
+      var r = releaseDir.materialise({ packageRoot: pkg, releasesRoot: root });
+      assert.deepEqual(fs.readdirSync(r.dir).sort(), [releaseDir.COMPLETE_MARKER, "bin", "lib", "package.json"]);
+    } },
 ];
 
 TABLE.forEach(function (row) {
@@ -317,6 +423,38 @@ test("daemon from `bin/cli.js daemon`: an install under it changes nothing it se
     assert.deepEqual(kept, [SHA_B.slice(0, 12), SHA_C.slice(0, 12)]);
   } finally {
     await d.cleanup();
+    inst.cleanup();
+  }
+});
+
+test("daemon of a package with its libraries beside it: it runs from its copy, an install there changes nothing until a restart", { timeout: 300000 }, async function () {
+  var inst = makeInstall(SHA_A, { beside: true });
+  var d;
+  try {
+    d = await bootDaemon({ script: inst.cliScript, args: ["daemon"], readyMs: 90000 });
+    assert.match(d.journal(), /Running from release directory/);
+    var copy = path.join(releaseDir.releasesRootOf(d.consoleDir), releasesIn(d.consoleDir)[0]);
+    assert.ok(fs.lstatSync(path.join(copy, "node_modules", "ws")).isDirectory());
+    var css = (await httpRequest({ hostname: "127.0.0.1", port: d.port, path: "/style.css", method: "GET" })).body;
+
+    inst.installBuild(SHA_B, "marker-b");
+    assert.equal((await httpRequest({ hostname: "127.0.0.1", port: d.port, path: "/style.css", method: "GET" })).body, css);
+    assert.equal((await sendIPCCommand(d.sock, { cmd: "settings_list" })).ok, true);
+    await d.waitForJournal(/IPC: settings_list/);
+    await d.journalBarrier();
+    assert.doesNotMatch(d.journal(), /BUILD-MARKER-LAZY/);
+    var stale = await status(d);
+    assert.equal(stale.loadedBuildSha, SHA_A, JSON.stringify(stale));
+    assert.equal(stale.installedBuildSha, SHA_B);
+    assert.equal(stale.staleInodes, false, JSON.stringify(stale));
+
+    await stopDaemon(d);
+    await d.respawn(inst.cliScript, 90000);
+    var b = await status(d);
+    assert.equal(b.loadedBuildSha, SHA_B, JSON.stringify(b));
+    assert.match((await httpRequest({ hostname: "127.0.0.1", port: d.port, path: "/style.css", method: "GET" })).body, /BUILD-MARKER marker-b/);
+  } finally {
+    if (d) await d.cleanup();
     inst.cleanup();
   }
 });

@@ -5,6 +5,10 @@
 // daemon keeps mapped) is a real copy inside the install. Every other
 // dependency is a symlink to this checkout's, so the copy stays small.
 //
+// With `beside` it is laid out as npx does it: node_modules/@clagentic/console/
+// with the libraries beside the package, each a real folder whose contents are
+// links, so that nothing large is copied.
+//
 // reinstallIdentical() replaces the files the way `npm install -g` does (new
 // inodes, same bytes); installBuild() replaces them with a different build.
 
@@ -39,6 +43,17 @@ function linkDependencies(nodeModules, repoModules) {
   copyTree(path.join(repoModules, NATIVE_SCOPE), path.join(nodeModules, NATIVE_SCOPE));
 }
 
+function folderDependencies(nodeModules, repoModules) {
+  fs.readdirSync(repoModules).forEach(function (name) {
+    if (name === NATIVE_SCOPE || name.charAt(0) === ".") return;
+    var from = path.join(repoModules, name);
+    var to = path.join(nodeModules, name);
+    fs.mkdirSync(to, { recursive: true });
+    if (name.charAt(0) === "@") return folderDependencies(to, from);
+    fs.readdirSync(from).forEach(function (child) { fs.symlinkSync(path.join(from, child), path.join(to, child)); });
+  });
+}
+
 function writeFiles(root, sha, marker) {
   copyTree(path.join(REPO_ROOT, "lib"), path.join(root, "lib"));
   copyTree(path.join(REPO_ROOT, "bin"), path.join(root, "bin"));
@@ -60,13 +75,21 @@ function removeFiles(root) {
   fs.rmSync(path.join(root, "lib"), { recursive: true, force: true });
   fs.rmSync(path.join(root, "bin"), { recursive: true, force: true });
   fs.rmSync(path.join(root, "package.json"), { force: true });
-  fs.rmSync(path.join(root, "node_modules", NATIVE_SCOPE), { recursive: true, force: true });
 }
 
-function makeInstall(sha) {
-  var root = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-install-"));
+function makeInstall(sha, o) {
+  var top = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-install-"));
+  var beside = Boolean(o && o.beside);
+  var root = beside ? path.join(top, "node_modules", "@clagentic", "console") : top;
+  var modules = path.join(top, "node_modules");
+  fs.mkdirSync(root, { recursive: true });
   writeFiles(root, sha, null);
-  linkDependencies(path.join(root, "node_modules"));
+  if (beside) {
+    folderDependencies(modules, path.join(REPO_ROOT, "node_modules"));
+    copyTree(path.join(REPO_ROOT, "node_modules", NATIVE_SCOPE), path.join(modules, NATIVE_SCOPE));
+  } else {
+    linkDependencies(modules);
+  }
   var install = {
     root: root,
     daemonScript: path.join(root, "lib", "daemon.js"),
@@ -80,10 +103,11 @@ function makeInstall(sha) {
       fs.mkdirSync(path.join(staging, "node_modules"));
       copyTree(path.join(REPO_ROOT, "node_modules", NATIVE_SCOPE), path.join(staging, "node_modules", NATIVE_SCOPE));
       removeFiles(root);
+      fs.rmSync(path.join(modules, NATIVE_SCOPE), { recursive: true, force: true });
       fs.renameSync(path.join(staging, "lib"), path.join(root, "lib"));
       fs.renameSync(path.join(staging, "bin"), path.join(root, "bin"));
       fs.renameSync(path.join(staging, "package.json"), path.join(root, "package.json"));
-      fs.renameSync(path.join(staging, "node_modules", NATIVE_SCOPE), path.join(root, "node_modules", NATIVE_SCOPE));
+      fs.renameSync(path.join(staging, "node_modules", NATIVE_SCOPE), path.join(modules, NATIVE_SCOPE));
       fs.rmSync(staging, { recursive: true, force: true });
     },
     installBuild: function (newSha, marker) {
@@ -92,7 +116,7 @@ function makeInstall(sha) {
       install.reinstallIdentical();
     },
     cleanup: function () {
-      fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      fs.rmSync(top, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     },
   };
   return install;
