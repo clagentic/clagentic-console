@@ -62,6 +62,7 @@ function makeCtx(overrides) {
       saveSessionFile: function () {},
       loadSessionHistory: function () {},
       replayHistory: function () {},
+      sendWaitingChat: function () {},
       buildSessionSwitchedMessage: function (s, hasHistory) {
         return { type: "session_switched", id: s.localId, hasHistory: !!hasHistory, isProcessing: !!s.isProcessing };
       },
