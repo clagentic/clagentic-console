@@ -45,6 +45,7 @@ codexAppServerModule.CodexAppServer = FakeAppServer;
 
 var harness = require("./access-harness");
 var { browser, credentialOf, bridgeNames } = require("./helpers/session-browser");
+var standIn = require("./helpers/mcp-stand-in");
 
 // --- helper ---
 
@@ -87,11 +88,12 @@ var ACTION = { action: "no-such-action" };
 
 test.before(async function () {
   // The projects load the Codex adapter, over the stand-in, on a host without
-  // Codex too.
+  // Codex too. Claude is found as well, so it is the default agent.
   var codex = null;
   var realProbe = null;
   H = await harness.start({
     beforeServer: function () {
+      standIn.standInClaude();
       var yoke = require("../lib/yoke");
       codex = yoke.registry.get("codex");
       realProbe = codex.probeInstalled;

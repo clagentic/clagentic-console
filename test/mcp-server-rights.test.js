@@ -46,6 +46,7 @@ test.before(async function () {
     beforeServer: function () {
       standIn.writeConfig(["stand", "other"]);
       standIn.standInCodex();
+      standIn.standInClaude();
       codex.install();
       seedCodexSession("beta");
     },

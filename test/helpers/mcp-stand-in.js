@@ -42,4 +42,24 @@ function standInCodex() {
   process.env.CLAGENTIC_CONSOLE_CODEX_PATH = binary;
 }
 
-module.exports = { writeConfig: writeConfig, standInCodex: standInCodex };
+// A claude for a host without one, so that Claude is offered and is the default
+// agent, which makes the console's own tools. The program is only there to be
+// found: what a warmup asks of Claude's adapter is answered here, so a warmup
+// starts no claude. The rest of the adapter is the real one. The sign-in check
+// is not stood in for: it runs `claude auth status` by name, so it reaches an
+// installed claude where PATH has one. Call before the server is loaded.
+function standInClaude() {
+  var binary = path.join(process.env.CLAGENTIC_CONSOLE_HOME, "claude");
+  fs.writeFileSync(binary, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  process.env.CLAUDE_CODE_PATH = binary;
+  var claude = require("../../lib/yoke/adapters/claude");
+  var create = claude.createClaudeAdapter;
+  claude.createClaudeAdapter = function (opts) {
+    var adapter = create(opts);
+    adapter.init = function () { return Promise.resolve({ models: [], skills: [], slashCommands: [], capabilities: {} }); };
+    adapter.supportedModels = function () { return Promise.resolve([]); };
+    return adapter;
+  };
+}
+
+module.exports = { writeConfig: writeConfig, standInCodex: standInCodex, standInClaude: standInClaude };
