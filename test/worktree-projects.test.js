@@ -1,0 +1,231 @@
+"use strict";
+// Which of a repository's worktrees the console makes projects of, and which
+// folders it then grants access to.
+//
+// One table, each row over real repositories and real git: a scan, then the
+// grant that a session start makes for each project the scan registered. A
+// stand-in setfacl, first on PATH, writes down the folder it is run in, so no
+// row needs root, a second account or the acl tools.
+
+var test = require("node:test");
+var assert = require("node:assert/strict");
+var fs = require("fs");
+var os = require("os");
+var path = require("path");
+var { execFileSync } = require("child_process");
+
+var SANDBOX = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "worktree-projects-")));
+process.env.CLAGENTIC_CONSOLE_HOME = path.join(SANDBOX, "console-home");
+
+var BIN = path.join(SANDBOX, "bin");
+var CALLS = path.join(SANDBOX, "setfacl-calls");
+fs.mkdirSync(BIN);
+fs.writeFileSync(path.join(BIN, "setfacl"), "#!/bin/sh\npwd -P >> \"$SETFACL_CALLS\"\n", { mode: 0o755 });
+process.env.PATH = BIN + path.delimiter + process.env.PATH;
+process.env.SETFACL_CALLS = CALLS;
+
+var daemonProjects = require("../lib/daemon-projects");
+var { createWorktree } = require("../lib/worktree");
+var osUsers = require("../lib/os-users");
+
+test.after(function () { fs.rmSync(SANDBOX, { recursive: true, force: true }); });
+
+function git(cwd, args) {
+  return execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "protocol.file.allow=always"].concat(args), { cwd: cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+}
+
+function repository(at) {
+  fs.mkdirSync(at, { recursive: true });
+  git(at, ["init", "-q", "-b", "main"]);
+  git(at, ["commit", "-q", "--allow-empty", "-m", "init"]);
+  return at;
+}
+
+function addWorktree(repo, name, at) {
+  git(repo, ["worktree", "add", "-q", at || path.join(repo, name), "-b", name]);
+}
+
+// Writes where the repository says the worktree `name` is, as its text file
+// allows, and makes that folder.
+function pointAt(repo, name, folder) {
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(repo, ".git", "worktrees", name, "gitdir"), path.join(folder, ".git") + "\n");
+}
+
+// `build(dir)` returns the parent project's path, and `then`, when the row has
+// a change that happens between the first scan and the later ones. `projects`
+// is what is registered at the end, relative to `dir`, with the accessible mark
+// of each; `skipped` what is logged as skipped.
+var ROWS = [
+  {
+    name: "a worktree inside the project, made by hand, is a project and is granted",
+    osUsers: true,
+    build: function (dir) {
+      var repo = repository(path.join(dir, "repo"));
+      addWorktree(repo, "wt", path.join(repo, "trees", "wt"));
+      return { parent: repo };
+    },
+    projects: { "repo/trees/wt": true },
+  },
+  {
+    name: "a worktree the repository places outside the project is not a project and gets no grant",
+    osUsers: true,
+    build: function (dir) {
+      var repo = repository(path.join(dir, "repo"));
+      addWorktree(repo, "kept");
+      addWorktree(repo, "moved");
+      pointAt(repo, "moved", path.join(dir, "elsewhere", "moved"));
+      return { parent: repo };
+    },
+    projects: { "repo/kept": true },
+    skipped: ["elsewhere/moved"],
+  },
+  {
+    name: "a worktree placed outside after its registration is removed, and said once",
+    osUsers: true,
+    build: function (dir) {
+      var repo = repository(path.join(dir, "repo"));
+      addWorktree(repo, "wt");
+      return { parent: repo, then: function () { pointAt(repo, "wt", path.join(dir, "elsewhere", "wt")); } };
+    },
+    projects: {},
+    skipped: ["elsewhere/wt"],
+  },
+  {
+    name: "without os-users mode a worktree outside the project is a project marked as not accessible",
+    osUsers: false,
+    build: function (dir) {
+      var repo = repository(path.join(dir, "repo"));
+      addWorktree(repo, "beside", path.join(dir, "beside"));
+      return { parent: repo };
+    },
+    projects: { "beside": false },
+  },
+  {
+    name: "a submodule's own worktree is a project, and its git folder is not one",
+    osUsers: true,
+    build: function (dir) {
+      repository(path.join(dir, "library"));
+      var above = repository(path.join(dir, "above"));
+      git(above, ["submodule", "add", "-q", path.join(dir, "library"), "module"]);
+      addWorktree(path.join(above, "module"), "wt");
+      return { parent: path.join(above, "module") };
+    },
+    projects: { "above/module/wt": true },
+    skipped: ["above/.git/modules/module"],
+  },
+  {
+    name: "a project in a subdirectory has the worktrees inside it, not the repository's root",
+    osUsers: true,
+    build: function (dir) {
+      var repo = repository(path.join(dir, "repo"));
+      var sub = path.join(repo, "sub");
+      fs.mkdirSync(sub);
+      addWorktree(repo, "wt", path.join(sub, "wt"));
+      return { parent: sub };
+    },
+    projects: { "repo/sub/wt": true },
+    skipped: ["repo"],
+  },
+  {
+    name: "a project reached through a link has its worktrees inside it, and is not its own worktree",
+    osUsers: false,
+    build: function (dir) {
+      var repo = repository(path.join(dir, "real", "repo"));
+      addWorktree(repo, "wt");
+      fs.symlinkSync(repo, path.join(dir, "link"));
+      return { parent: path.join(dir, "link") };
+    },
+    projects: { "real/repo/wt": true },
+  },
+  {
+    name: "a worktree whose path leads out of the project through a link is outside",
+    osUsers: true,
+    build: function (dir) {
+      var repo = repository(path.join(dir, "repo"));
+      addWorktree(repo, "wt");
+      fs.mkdirSync(path.join(dir, "elsewhere"));
+      fs.symlinkSync(path.join(dir, "elsewhere"), path.join(repo, "out"));
+      pointAt(repo, "wt", path.join(repo, "out", "wt"));
+      return { parent: repo };
+    },
+    projects: {},
+    skipped: ["repo/out/wt"],
+  },
+  {
+    name: "a worktree path written with '..' is outside",
+    osUsers: true,
+    build: function (dir) {
+      var repo = repository(path.join(dir, "repo"));
+      addWorktree(repo, "wt");
+      fs.mkdirSync(path.join(dir, "elsewhere", "wt"), { recursive: true });
+      fs.writeFileSync(path.join(repo, ".git", "worktrees", "wt", "gitdir"), repo + "/../elsewhere/wt/.git\n");
+      return { parent: repo };
+    },
+    projects: {},
+    skipped: ["repo/../elsewhere/wt"],
+  },
+  {
+    name: "the app adds no worktree under a name that leads out of the project",
+    osUsers: true,
+    build: function (dir) {
+      var repo = repository(path.join(dir, "repo"));
+      fs.mkdirSync(path.join(dir, "elsewhere"));
+      fs.symlinkSync(path.join(dir, "elsewhere"), path.join(repo, "out"));
+      var account = osUsers.resolveOsUserInfoByUid(process.getuid());
+      assert.equal(createWorktree(repo, "out", "out", "main", { osUsers: true, account: account }).ok, false);
+      return { parent: repo };
+    },
+    projects: {},
+  },
+];
+
+ROWS.forEach(function (row, index) {
+  test(row.name, { timeout: 60000 }, function (t) {
+    var dir = path.join(SANDBOX, "row-" + index);
+    var built = row.build(dir);
+    var slug = "row" + index;
+    var config = { osUsers: row.osUsers };
+    var live = new Map();
+    var relay = {
+      addProject: function (cwd, id, title, icon, ownerId, meta) { live.set(id, { cwd: cwd, meta: meta }); },
+      removeProject: function (id) { live.delete(id); },
+      broadcastAll: function () {},
+      getProjects: function () { return []; },
+    };
+    var lines = [];
+    t.mock.method(console, "log", function () { lines.push(Array.prototype.join.call(arguments, " ")); });
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    t.after(function () { daemonProjects.cleanupWorktreesForParent(relay, slug); });
+    fs.writeFileSync(CALLS, "");
+
+    daemonProjects.scanAndRegisterWorktrees(relay, built.parent, slug, null, null, config);
+    if (built.then) built.then();
+    daemonProjects.rescanWorktrees(relay, built.parent, slug, null, null, config);
+    daemonProjects.rescanWorktrees(relay, built.parent, slug, null, null, config);
+
+    var projects = {};
+    live.forEach(function (project) { projects[path.relative(dir, project.cwd)] = project.meta.accessible; });
+    assert.deepEqual(projects, row.projects);
+
+    var skipped = lines.filter(function (line) { return line.indexOf("Skipped worktree") !== -1; })
+      .map(function (line) { return line.slice(line.indexOf(dir + "/") + dir.length + 1); });
+    assert.deepEqual(skipped, row.skipped || []);
+
+    if (row.osUsers) {
+      // The folders read as a person's, who keeps the identity of this process,
+      // so no row needs an account on the host.
+      var person = { uid: 61001, gid: 61001, user: "someone", groups: [] };
+      var fstat = fs.fstatSync;
+      t.mock.method(fs, "fstatSync", function () { return Object.assign(fstat.apply(fs, arguments), { uid: person.uid }); });
+      t.mock.method(osUsers, "resolveOsUserInfo", function () { return person; });
+      t.mock.method(osUsers, "resolveOsUserInfoByUid", function () { return person; });
+      t.mock.method(osUsers, "asUser", function (info, command, args, options) {
+        return { command: command, args: args, options: Object.assign({}, options, { env: process.env }) };
+      });
+      live.forEach(function (project) { assert.equal(require("../lib/project-shares").grantSessionAccess(project.cwd, "someone", function () { return []; }).ok, true); });
+      var granted = Array.from(new Set(fs.readFileSync(CALLS, "utf8").split("\n").filter(Boolean)));
+      assert.deepEqual(granted.map(function (folder) { return path.relative(dir, folder); }).sort(), Object.keys(row.projects).sort());
+    }
+  });
+});

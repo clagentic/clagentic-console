@@ -146,7 +146,7 @@ test("app-messages.js: session_deleted dispatch calls forgetSessionRateLimitStat
 
 test("lib/project-loop.js: delete_loop_group broadcasts session_deleted for every session it removes", function () {
   var src = readMod("lib/project-loop.js");
-  var idx = src.indexOf('msg.type === "delete_loop_group"');
+  var idx = src.indexOf('handlers.delete_loop_group = function');
   assert.ok(idx !== -1);
   var block = src.slice(idx, idx + 800);
   assert.match(

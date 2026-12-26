@@ -71,7 +71,7 @@ async function setup(caps) {
   });
   var input = await import(dom.moduleUrl("input.js"));
   var us = await import(dom.moduleUrl("user-shell.js"));
-  var env = { sid: sid, sent: [], shown: [], notes: [], store: storeMod.store, us: us, input: input };
+  var env = { sid: sid, sent: [], shown: [], notes: [], errors: [], store: storeMod.store, us: us, input: input };
   env.ctx = {
     ws: { readyState: 1, send: function (b) { env.sent.push(JSON.parse(b)); } },
     connected: true,
@@ -79,7 +79,7 @@ async function setup(caps) {
     sendBtn: new FakeElement("button"),
     slashMenu: new FakeElement("div"),
     imagePreviewBar: new FakeElement("div"),
-    addSystemMessage: function (text) { env.notes.push(text); },
+    addSystemMessage: function (text, isError) { env.notes.push(text); if (isError) env.errors.push(text); },
     addUserMessage: function (text) { env.shown.push(text); },
     messageUuidMap: function () { return []; },
   };
@@ -798,4 +798,182 @@ test("Send now: a tracked frame with sendNow (a reload, a switch back, a second 
   assert.deepEqual(sendNowItem(), { tag: "Sending", actionsShown: false }, "a page reloaded mid-flight draws it as sending");
   sendNowAnswer(reloaded, midFlight, "error", { message: "worker gone" });
   assert.deepEqual(sendNowItem(), { tag: "Queued", actionsShown: true }, "the error the interrupt's rejection sends to every page gives the controls back");
+});
+
+// A message into a session that belongs to nobody stays in the composer until
+// the person has taken the session over.
+function inPage(sel) { return global.document.body.querySelector(sel); }
+function click(sel) { inPage(sel).click(); }
+
+async function nobodysSession(processing) {
+  var env = await setup(CAN_CANCEL);
+  env.takeover = await import(dom.moduleUrl("session-takeover.js"));
+  env.takeover.handleTakeoverSessionShown({ needsOwner: true });
+  env.store.set({ processing: !!processing });
+  type(env, "carry on");
+  env.answer = function (type, extra) {
+    if (type === "done") return env.takeover.handleTakeoverTurnEnded();
+    var handlers = { session_unowned: "handleSessionUnowned", session_has_owner: "handleSessionHasOwner", session_takeover_refused: "handleTakeoverRefused" };
+    env.takeover[handlers[type]](Object.assign({ type: type, localId: env.sid }, extra || {}));
+  };
+  env.answer("session_unowned", { processing: !!processing, stoppable: !!processing, account: false, scheduled: [{ id: "in-1", preview: "nightly report", kind: "once", nextAt: 1000 }] });
+  return env;
+}
+
+var OWNED_NOW_SAID = "This session has an owner now, so your message was not sent.";
+
+var ENDINGS = [
+  { name: "the question is cancelled", act: function () { click(".confirm-cancel"); } },
+  { name: "the question is closed", act: function () { click(".overlay-close"); } },
+  { name: "the connection is lost and the session is shown again", act: function (env) { env.takeover.handleTakeoverSessionShown({ needsOwner: true }); } },
+  { name: "another person was first", act: function (env) { env.answer("session_has_owner", { mine: false }); }, says: OWNED_NOW_SAID },
+  { name: "another person was first after the yes", act: function (env) { click(".confirm-ok"); env.answer("session_has_owner", { mine: false }); }, says: OWNED_NOW_SAID, yes: true },
+  { name: "the server refuses", act: function (env) { click(".confirm-ok"); env.answer("session_takeover_refused", { text: "This session is not available." }); }, note: /not available/, yes: true },
+  { name: "there is no connection for the yes", act: function (env) { env.ctx.ws.readyState = 3; click(".confirm-ok"); }, says: "Not connected: your message was not sent." },
+  {
+    title: "a message into a session of nobody is said not to be sent when another person's typing has replaced it and the session gets an owner",
+    act: function (env) { env.input.handleInputSync("their words"); env.answer("session_has_owner", { mine: false }); },
+    composer: "their words",
+    says: OWNED_NOW_SAID,
+  },
+];
+
+ENDINGS.forEach(function (row) {
+  test(row.title || "a message into a session of nobody stays in the composer when " + row.name, async function () {
+    var env = await nobodysSession(false);
+    assert.match(inPage(".confirm-text").textContent, /belongs to nobody[\s\S]*your browser and your tool servers[\s\S]*- nightly report/);
+    row.act(env);
+    assert.equal(env.ctx.inputEl.value, row.composer || "carry on");
+    assert.deepEqual(env.shown, []);
+    assert.equal(chat(env).length, 1, "nothing more was sent");
+    assert.equal(frames(env, "take_over_session").length, row.yes ? 1 : 0);
+    assert.equal(inPage(".confirm-text"), null, "no question is left");
+    if (row.note) assert.match(env.notes.join("\n"), row.note);
+    if (row.says) assert.deepEqual(env.notes, [row.says]);
+  });
+});
+
+test("after a yes the held message is sent as it was, once, and the composer is cleared", async function () {
+  var env = await nobodysSession(false);
+  click(".confirm-ok");
+  assert.deepEqual(frames(env, "take_over_session")[0].scheduled, ["in-1"]);
+  assert.equal(env.ctx.inputEl.value, "carry on", "kept until the session is theirs");
+  assert.equal(chat(env)[0].askFirst, true, "sent to be asked about");
+  env.answer("session_has_owner", { mine: true });
+  assert.equal(chat(env).length, 2);
+  assert.deepEqual(chat(env)[1], { type: "message", text: "carry on" }, "sent to be carried out");
+  assert.deepEqual(env.shown, ["carry on"]);
+  assert.equal(env.ctx.inputEl.value, "");
+  type(env, "and more");
+  assert.equal(env.shown.length, 2, "the next one goes as any other");
+});
+
+test("the question says that background work ends, when there is any", async function () {
+  var env = await nobodysSession(false);
+  assert.doesNotMatch(inPage(".confirm-text").textContent, /Background work/);
+  env.answer("session_unowned", { processing: false, background: true, account: false, scheduled: [] });
+  assert.match(inPage(".confirm-text").textContent, /Background work that is still running in this session ends when you take it over\./);
+  click(".confirm-ok");
+  assert.equal(frames(env, "take_over_session")[0].background, true);
+});
+
+test("a message held back unasked goes back to the composer beside what was typed since", async function () {
+  var env = await setup(CAN_CANCEL);
+  var takeover = await import(dom.moduleUrl("session-takeover.js"));
+  takeover.handleTakeoverSessionShown({ needsOwner: false });
+  env.store.set({ processing: false });
+  type(env, "first words");
+  env.ctx.inputEl.value = "a later draft";
+  takeover.handleSessionUnowned({ localId: env.sid, processing: false, scheduled: [] });
+  assert.equal(env.ctx.inputEl.value, "first words\n\na later draft");
+});
+
+// The stop goes out whatever the page's own state says, and what is asked after
+// it is the server's fresh answer.
+var STOPS = [
+  { name: "the page shows the turn", own: true, end: function (env) { env.store.set({ processing: false }); } },
+  { name: "the page does not show the turn", own: false, end: function (env) { env.answer("done"); } },
+  { name: "the turn ended while the question was open", own: true, before: function (env) { env.answer("done"); }, end: function () {} },
+];
+
+STOPS.forEach(function (row) {
+  test("while a turn runs the page stops it and then asks again: " + row.name, async function () {
+    var env = await nobodysSession(true);
+    env.store.set({ processing: row.own });
+    assert.equal(inPage(".confirm-text").textContent, "This session belongs to nobody and a turn is running in it, so it cannot be taken over now. " +
+      "Stop the turn, and you are asked about taking it over. Your message has not been sent.");
+    if (row.before) row.before(env);
+    click(".confirm-ok");
+    assert.equal(frames(env, "stop").length, 1);
+    assert.equal(frames(env, "take_over_session").length, 0);
+    assert.equal(inPage(".confirm-text"), null, "nothing is asked from the old answer");
+    row.end(env);
+    env.answer("done");
+    assert.equal(chat(env).length, 2, "asked again, once");
+    assert.equal(chat(env)[1].askFirst, true);
+    assert.equal(inPage(".confirm-text"), null);
+    env.answer("session_unowned", { processing: false, scheduled: [] });
+    assert.match(inPage(".confirm-text").textContent, /If you take it over/);
+    assert.equal(env.ctx.inputEl.value, "carry on");
+    assert.deepEqual(env.errors, [], "information, not an error");
+  });
+});
+
+test("a turn that cannot be stopped is said to end by itself, with no stop offered", async function () {
+  var env = await nobodysSession(false);
+  env.answer("session_unowned", { processing: true, stoppable: false, scheduled: [] });
+  assert.equal(inPage(".confirm-text"), null);
+  assert.deepEqual(env.errors, ["This session belongs to nobody, and a turn the agent started itself is running in it. It cannot be " +
+    "stopped from here and ends by itself. Your message was not sent. Send it again once the turn has ended."]);
+  assert.equal(env.ctx.inputEl.value, "carry on");
+  env.answer("done");
+  assert.equal(chat(env).length, 1);
+  assert.equal(frames(env, "stop").length, 0);
+});
+
+test("a message the agent could not be given goes back with its paste and image, beside what was typed since", async function () {
+  var env = await setup(CAN_CANCEL);
+  var originalFetch = global.fetch;
+  var originalReader = global.FileReader;
+  global.fetch = function () { return Promise.resolve({ ok: true, blob: function () { return Promise.resolve("blob"); } }); };
+  global.FileReader = function () {
+    var reader = this;
+    reader.readAsDataURL = function () { reader.result = "data:image/png;base64,aGk="; setImmediate(reader.onload); };
+  };
+  try {
+    env.ctx.inputEl.value = "typed since";
+    env.us.handleQueuedMessageCancelled({ type: "queued_message_cancelled", messageId: freshId(), result: "dropped", cause: "conversation_gone", sessionId: env.sid, text: "sent text", pastes: ["a paste"], imageCount: 1, images: [{ mediaType: "image/png", url: "/p/p/images/a.png" }] });
+    for (var i = 0; i < 6; i++) await new Promise(function (resolve) { setImmediate(resolve); });
+    assert.equal(env.ctx.inputEl.value, "sent text\n\ntyped since");
+    env.store.set({ processing: false });
+    env.input.sendMessage();
+    var frame = env.sent.filter(function (m) { return m.type === "message"; }).pop();
+    assert.deepEqual([frame.pastes, frame.images], [["a paste"], [{ mediaType: "image/png", data: "aGk=" }]]);
+    assert.ok(sysText().some(function (t) { return /not sent. It is back in your composer/.test(t); }));
+  } finally {
+    global.fetch = originalFetch;
+    global.FileReader = originalReader;
+  }
+});
+
+test("a fork control already drawn follows what the server says when the session gets an owner", async function () {
+  var env = await setup(Object.assign({ fork: true }, CAN_CANCEL));
+  var registry = await import(dom.moduleUrl("vendor-registry.js"));
+  var takeover = await import(dom.moduleUrl("session-takeover.js"));
+  // The rewind module draws the message actions that are on screen.
+  var rewind = await import(dom.moduleUrl("rewind.js"));
+  rewind.initRewind({ $: function () { return new FakeElement("button"); }, messagesEl: els.messages });
+  var button = new FakeElement("button");
+  button.className = "msg-action-btn msg-action-fork";
+  els.messages.appendChild(button);
+  [
+    { name: "somebody else's now", says: "Only its owner can fork it", off: true },
+    { name: "the person's own", says: "", off: false },
+  ].forEach(function (row) {
+    takeover.handleSessionHasOwner({ localId: env.sid, mine: !row.off, forkRefusal: row.says });
+    assert.equal(button.getAttribute("aria-disabled"), String(row.off), row.name);
+    assert.equal(!!button.disabled, false, row.name + ": takes a press");
+    assert.equal(registry.capabilityGate("fork").enabled, !row.off, row.name);
+    assert.equal(String(button.title).indexOf(row.says || "Fork") !== -1, true, row.name);
+  });
 });

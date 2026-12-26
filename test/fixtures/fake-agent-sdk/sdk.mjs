@@ -114,6 +114,8 @@ export function query({ prompt, options }) {
       if (settings.effortLevel === "max") throw new Error("organization effort limit");
     },
     async rewindFiles(uuid, opts) {
+      // Restores that are not a dry run are kept for a test to count.
+      if (!(opts && opts.dryRun)) (globalThis.__fakeAgentSdkRewinds ||= []).push(uuid);
       return { canRewind: true, filesChanged: [], asked: { uuid, opts } };
     },
     async setPermissionMode(mode) {

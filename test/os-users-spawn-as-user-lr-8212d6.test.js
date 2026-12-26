@@ -444,11 +444,35 @@ async function liteRound(ctx, verb, user) {
   return ws.inbox.filter(function (m) { return m.type === type; })[0];
 }
 
+// In os-users mode Lite runs as the project's owner, so these rows open a
+// project owned by the account under test. What the account is asked for
+// Lite's path gets LITE_PROGRAM as its answer.
+var LITE_PROGRAM = "/opt/lite/bin/clagentic-lite";
+var liteOwner = null;
+
+function liteCtx(user) {
+  liteOwner = user.id;
+  if (!contexts.lite) {
+    contexts.lite = require("../lib/project").createProjectContext({
+      cwd: PROJ, slug: "spawn-lite", title: "spawn-lite", debug: false, currentVersion: "0.0.0", osUsers: true,
+      notificationsModule: { handleNotificationMessage: function () { return false; }, sendConnectionState: function () {} },
+      projectAccess: require("../lib/project-access").createProjectAccess({
+        users: usersModule,
+        onGetProjectAccess: function () { return { visibility: "private", ownerId: liteOwner, allowedUsers: [] }; },
+        isMultiUser: function () { return false; },
+      }),
+    });
+  }
+  return contexts.lite;
+}
+
 function liteSite(verb) {
   return {
-    id: "lite " + verb, want: "clagentic-lite",
+    id: "lite " + verb, want: LITE_PROGRAM, output: LITE_PROGRAM,
     drive: async function (acct) {
-      var res = await liteRound(ctxFor(true), verb, userOf(acct));
+      var user = userOf(acct);
+      W.users[user.id] = user;
+      var res = await liteRound(liteCtx(user), verb, user);
       return { refused: res.ok ? null : res.error };
     },
   };
@@ -733,14 +757,14 @@ var ACQUIRE_SITES = [
   {
     id: "lite enroll", needsUser: true,
     run: async function (shape) {
-      assertNamed(shape, (await liteRound(ctxFor(true), "enroll", shape.user)).error);
+      assertNamed(shape, (await liteRound(liteCtx(shape.user), "enroll", shape.user)).error);
       return 0;
     },
   },
   {
     id: "lite unenroll", needsUser: true,
     run: async function (shape) {
-      assertNamed(shape, (await liteRound(ctxFor(true), "unenroll", shape.user)).error);
+      assertNamed(shape, (await liteRound(liteCtx(shape.user), "unenroll", shape.user)).error);
       return 0;
     },
   },
@@ -993,7 +1017,7 @@ var REWIND_CASES = [
   { id: "a preview starts Claude as the session's person", osUsers: true, owned: true, ask: "rewindPreview", account: true },
   { id: "an execute starts Claude as the session's person", osUsers: true, owned: true, ask: "rewindExecuteFiles", account: true },
   { id: "the session's own agent is asked, whatever the project's default", osUsers: true, owned: true, ask: "rewindPreview", account: true, defaultVendor: "codex" },
-  { id: "a session with no owner keeps the console's account", osUsers: true, owned: false, ask: "rewindPreview", account: false },
+  { id: "a session with no owner starts nothing", osUsers: true, owned: false, ask: "rewindPreview", refused: true },
   { id: "without os-users mode no account is named", osUsers: false, owned: true, ask: "rewindPreview", account: false },
 ];
 
@@ -1005,6 +1029,11 @@ REWIND_CASES.forEach(function (row) {
     try {
       var b = rewindBridge({ osUsers: row.osUsers, defaultVendor: row.defaultVendor });
       var session = { localId: 21, vendor: "claude", history: [], cliSessionId: "cli-21", ownerId: row.owned ? user.id : null };
+      if (row.refused) {
+        await assert.rejects(b.bridge[row.ask](session, "uuid-1"), { code: "OS_USER_SESSION_UNOWNED" });
+        assert.equal(b.created.length, 0);
+        return;
+      }
       await b.bridge[row.ask](session, "uuid-1");
       assert.equal(b.created.length, 1);
       assert.equal(b.created[0].vendor, "claude");
@@ -1019,8 +1048,10 @@ REWIND_CASES.forEach(function (row) {
 
 // --- The session folder, the conversation copy and the shell file ------------
 
+// The process that reads project and home files (lib/person-files.js) is not
+// one of these: it has its own tests.
 function accountScripts(acct) {
-  return W.calls.filter(function (c) { return c.command === process.execPath && c.args[0] === "-e" && c.options.uid === acct.uid; });
+  return W.calls.filter(function (c) { return c.command === process.execPath && c.args[0] === "-e" && c.options.uid === acct.uid && c.args[1].indexOf("function readWork(") === -1; });
 }
 
 function assertAccountScripts(calls, acct) {
@@ -1068,7 +1099,7 @@ SESSION_ROWS.forEach(function (row) {
     var user = userOf(acct);
     var realHome = config.REAL_HOME;
     config.REAL_HOME = fs.mkdtempSync(path.join(SANDBOX, "console-user-"));
-    var slug = PROJ.replace(/\//g, "-");
+    var slug = PROJ.replace(/[^a-zA-Z0-9]/g, "-");
     var conversationId = row.conversationId || "cli-41";
     var theirs = path.join(config.REAL_HOME, ".claude", "projects", slug, conversationId + ".jsonl");
     var s = { dir: path.join(acct.home, ".claude", "projects", slug), elsewhere: path.join(acct.home, "elsewhere") };
@@ -1198,7 +1229,7 @@ var CHANGE_SHOWN = /^-before\n\+after$/m;
 // expects no diff is refused, so no git is started for it.
 var DIFF_CASES = [
   { id: "for a session with an owner", owned: true, diff: CHANGE_SHOWN },
-  { id: "for a session with no owner", owned: false, diff: /nothing was started/, refused: true },
+  { id: "for a session with no owner", owned: false, refused: true },
 ];
 
 async function previewOf(repo, osUsers, ownerId) {
@@ -1214,10 +1245,13 @@ DIFF_CASES.forEach(function (row) {
     var made = repositoryWithDiffProgram();
     W = newWorld({ accounts: [acct], users: { [user.id]: user }, realGit: true });
     try {
-      var diff = await previewOf(made.repo, true, row.owned ? user.id : null);
+      if (row.refused) {
+        await assert.rejects(previewOf(made.repo, true, null), { code: "OS_USER_SESSION_UNOWNED" });
+        assert.deepEqual(allGitCalls(), [], "no git was started");
+      } else {
+        assert.match(await previewOf(made.repo, true, user.id), row.diff);
+      }
       assert.equal(fs.existsSync(made.marker), false, "the program the repository names did not run");
-      assert.match(diff, row.diff);
-      if (row.refused) assert.deepEqual(allGitCalls(), [], "no git was started");
     } finally {
       W = null;
     }
@@ -1289,15 +1323,15 @@ test("AC5 the identity lookup's own errors keep their meaning for the session id
   }
 });
 
-// --- Sessions with no owner keep today's behaviour (P6), and os-users off -------
+// --- Sessions with no owner, and os-users off ------------------------------------
 
-test("P6 a session with no ownerId is not refused by the owner check", async function () {
+test("a session with no ownerId is refused by the owner check", async function () {
   W = newWorld({});
   try {
     var b = makeBridge(true);
-    try { await b.bridge.startQuery({ localId: 12, vendor: "claude", history: [] }, "hello", undefined, null); } catch (e) { /* it goes on to start; the stand-in runtime stops it */ }
-    var owned = b.recorded.filter(function (m) { return m.type === "error" && /^OS_/.test(String(m.code)); });
-    assert.deepEqual(owned, []);
+    await b.bridge.startQuery({ localId: 12, vendor: "claude", history: [] }, "hello", undefined, null);
+    var codes = b.recorded.filter(function (m) { return m.type === "error"; }).map(function (m) { return m.code; });
+    assert.deepEqual(codes, ["OS_USER_SESSION_UNOWNED"]);
   } finally {
     W = null;
   }
@@ -1525,7 +1559,7 @@ function loopHarness(repo, osUsersOn, restarted) {
   var noop = function () {};
   var h = { sent: [], broadcast: [], direct: [], started: [], sessions: new Map(), next: 1, made: [] };
   var ctx = {
-    cwd: repo, slug: "loop-git", osUsers: osUsersOn,
+    cwd: repo, slug: "loop-git", osUsers: osUsersOn, rights: require("./helpers/every-right"),
     sm: {
       sessions: h.sessions, setResolveLoopInfo: noop, saveSessionFile: noop, appendToSessionFile: noop, broadcastSessionList: noop,
       createSession: function (opts) {

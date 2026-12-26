@@ -57,6 +57,9 @@ Wires all modules, sets up session manager and SDK bridge, dispatches messages.
 | `project-connection.js` | WebSocket connection setup, initial state sync, session restore, presence |
 | `project-http.js` | All HTTP routes: image serving, file upload, push, skills, git status, info |
 | `data-folder.js` | Who may reach what in the console's data folder: the mode a save leaves, the closing of its entries (and of the console's own names in the folder above) before other accounts may pass through in os-users mode, and the log lines when one cannot be closed. Used by `config.js` and `yoke/adapters/worker-access.js` |
+| `lite-run.js` | The one place that starts `clagentic-lite` for a project: the account it runs as, which projects are enrolled without being asked, and what is told when it cannot |
+| `project-shares.js` | Access to a project's folder in os-users mode: who is given it, by which account, and who it is taken from (`setfacl`, `getfacl`) |
+| `file-access-report.js` | What is told in os-users mode when the access to a project's files did not follow a change: who keeps it, who did not get it, what was left out |
 | `upload-folders.js` | Uploaded files: one private (0700) temp folder per upload, a 0600 file, handed to the account that runs the session in os-users mode; removed with the project, each account's folders by a process of that account (`removeFolders` in `os-users.js`) |
 | `project-image.js` | `hydrateImageRefs`, `saveImageFile`, image directory setup |
 | `project-file-watch.js` | File and directory fs.watch wrappers; watches belong to one connection and read as that connection's user |
@@ -70,6 +73,7 @@ Wires all modules, sets up session manager and SDK bridge, dispatches messages.
 | `project-file-scope.js` | File policy shared by the WS file handlers, `GET /api/file` and the watchers: fileBrowser permission, OS-identity requirement, one path resolver, reads and listings as the caller |
 | `project-git.js` | Read-only git for a connected client: hex-only revisions, run as the repository's owner (never the viewer), repo-config programs switched off |
 | `project-browser.js` | What each connection reported about its browser, and which browser a session or a connection has |
+| `session-takeover.js` | How a session without an owner gets one with several people: a message into it is held back and asked about, and taken over with `take_over_session` |
 | `extension-commands.js` | Commands sent to the browser extension; each remembers the socket it went to, and only that socket may answer it |
 | `ws-origin.js` | WebSocket upgrade origin check: host and port against the request host, operator allow-list |
 | `sdk-bridge.js` | SDK bridge coordinator: createSDKBridge factory, worker lifecycle, query stream, tool permissions, mention sessions |
@@ -89,6 +93,11 @@ Wires all modules, sets up session manager and SDK bridge, dispatches messages.
 | `session-runtime-state.js` | What the console knows of a live session's plugins and output style (from its init message, reloads and selections) and the MCP servers added to one query, which the CLI forgets with the query |
 | `session-mcp-config.js` | Validation of an MCP server a user adds to a session: stdio, sse or http only, built field by field |
 | `sdk-subagents.js` | The bridge's reads of a session's subagents: through the live query handle, else the agent's adapter |
+| `account-conversations.js` | In os-users mode, everything done to Claude's conversations (list, look-up, history, title, rename, fork, helper agents): one process per request as the person, its answer taken only in the shape asked for and within size limits, a few at a time for each account |
+| `account-conversations-process.js` | The work of those requests, as the account's process does it |
+| `conversation-place.js` | Where a Claude conversation of a project lies under a home folder: the folder name Claude writes, its cut form for a long path, older namings |
+| `claude-transcripts.js` | Reads Claude's conversation files under a home folder: the sessions of a project and the history of one |
+| `cli-sessions.js` | Those two reads for the console's own home, on a console without a Linux account per person |
 | `subagent-transcript.js` | A subagent's messages as the read-only view draws them: bounded text, one-line tool call summaries, the page asked for |
 | `sdk-message-queue.js` | Async iterable message queue for streaming input to SDK |
 | `sdk-message-processor.js` | SDK stream event processing (message_start, content_block_*), sub-agent message routing |
@@ -209,6 +218,7 @@ Bootstraps UI, initializes store, wires remaining Tier 3 modules. All business l
 | `sidebar-sessions.js` | Session list rendering, search/filter, loop groups, inline rename, context menus, presence avatars, countdown timers, CLI session picker, unread badges |
 | `sidebar-projects.js` | Project icon strip, project badges; hands the project access popover to the project menus |
 | `rights-questions.js` | The questions asked before a change takes something away from somebody (user list, permissions, Linux account, project owner, visibility and allowed users), and `askBeforeTaking` |
+| `file-access-notice.js` | The card that says what did not follow for a project's files, kept until it is closed, and the line about it in the question before a removal |
 | `sidebar-project-access.js` | Project access popover (visibility and allowed users) and the `canManageProjectAccess` gate; imports neither `sidebar-projects.js` nor `sidebar.js`, and `sidebar-mobile.js` imports it directly |
 | `sidebar-projects-menus.js` | Project, icon and folder context menus, emoji picker, project and folder rename; reads the project list and folder meta through one access object that `sidebar-projects.js` configures |
 | `sidebar-worktree-modal.js` | Add Worktree dialog and its `create_worktree_result` reader; receives `switchProject` through one configure call from `sidebar-projects.js` |
@@ -225,6 +235,8 @@ Bootstraps UI, initializes store, wires remaining Tier 3 modules. All business l
 | `scheduler.js` | Scheduler coordinator: init, open/close, calendar views (month/week), detail view, crafting mode, sidebar task list, cron utilities |
 | `scheduler-config.js` | Schedule create/edit modal, delete dialog, cron builder, recurrence/interval UI, calendar date picker, preview events |
 | `scheduler-history.js` | Run history rendering, schedule event message handlers (registry updates, run started/finished, loop scheduled) |
+| `loop-people.js` | Who made a loop and who has it now, and the question before it becomes the reader's |
+| `session-takeover.js` | The question before a session that belongs to nobody becomes the reader's, and the message kept until then |
 
 ---
 

@@ -39,7 +39,8 @@ function userRecord(spec) {
 
 /**
  * spec.users      [{ key, username, role?, permissions?, linuxUser? }]
- * spec.projects   [{ slug, visibility?, ownerKey?, allowedKeys?, parent?, noRecord?, files? }]
+ * spec.projects   [{ slug, folder?, visibility?, ownerKey?, allowedKeys?, parent?, noRecord?, files? }]
+ *                 `folder` names the project's directory when it is not the slug.
  *                 `parent` makes a worktree that takes its parent's access.
  *                 `noRecord` leaves the access lookup without an answer for it.
  *                 `files` maps a relative path to its text content.
@@ -118,7 +119,7 @@ async function start(spec) {
 
   var dirs = {};
   (spec.projects || []).forEach(function (p) {
-    var dir = path.join(home, "projects", p.slug);
+    var dir = path.join(home, "projects", p.folder || p.slug);
     fs.mkdirSync(dir, { recursive: true });
     Object.keys(p.files || {}).forEach(function (rel) {
       fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
@@ -185,7 +186,10 @@ async function start(spec) {
       var payload = body === undefined ? null : JSON.stringify(body);
       var headers = Object.assign({}, userKey ? { Cookie: cookies[userKey] } : {}, extraHeaders || {});
       if (payload) { headers["Content-Type"] = "application/json"; headers["Content-Length"] = Buffer.byteLength(payload); }
-      var req = http.request({ host: "127.0.0.1", port: port, method: method, path: urlPath, headers: headers }, function (res) {
+      // A connection of its own for each request: the server can close a reused
+      // idle one just as the next request is written to it, when the process
+      // stalls for some seconds.
+      var req = http.request({ host: "127.0.0.1", port: port, method: method, path: urlPath, headers: headers, agent: false }, function (res) {
         var chunks = [];
         res.on("data", function (c) { chunks.push(c); });
         res.on("end", function () { resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") }); });

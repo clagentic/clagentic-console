@@ -4,7 +4,7 @@
  * Covers:
  *   (1-6) extractSkillDescription: various SKILL.md content patterns
  *   (7-9) mergeSkillsWithMeta: deduplication and merge priority
- *  (10)   backward compat: splitShellSegments, attachSkillDiscovery still exported
+ *  (10)   backward compat: splitShellSegments still exported
  *  (11)   new exports present: discoverSkillsWithMeta, mergeSkillsWithMeta
  */
 
@@ -16,7 +16,6 @@ var os = require("os");
 
 var {
   splitShellSegments,
-  attachSkillDiscovery,
   extractSkillDescription,
   discoverSkillsWithMeta,
   mergeSkillsWithMeta,
@@ -208,10 +207,6 @@ test("backward compat: splitShellSegments is still exported and functional", fun
   assert.equal(typeof splitShellSegments, "function");
   var segs = splitShellSegments("echo hello && ls");
   assert.ok(segs.length >= 2);
-});
-
-test("backward compat: attachSkillDiscovery is still exported", function () {
-  assert.equal(typeof attachSkillDiscovery, "function");
 });
 
 test("new exports: discoverSkillsWithMeta and mergeSkillsWithMeta are exported functions", function () {

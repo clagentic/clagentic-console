@@ -83,6 +83,7 @@ var ORIGINAL_CASE_LABELS = [
   // the activity feed's two messages below carry what they did.
   "loop_registry_error", "daemon_config_changed",
   "lite_project_status", "lite_enroll_result", "lite_unenroll_result",
+  "project_file_access",
   // lr-93e3c8: genuinely new message types (not pre-refactor labels) --
   // these were declared in ws-schema.js with app-messages.js as handler but
   // never implemented anywhere (fnd-66af4e). Added here the same way
@@ -95,6 +96,8 @@ var ORIGINAL_CASE_LABELS = [
   // The single operator-prompt shape (lib/prompt-registry.js); the
   // per-kind types above stay registered as aliases for recorded history.
   "prompt_request", "prompt_pending", "prompt_resolved", "prompt_cancel",
+  // What the signed-in user may do, on connect and after a change of rights.
+  "my_permissions",
   // The agent registry the picker and the capability-gated controls render from.
   "vendor_registry",
   // A session's Allow for session grants, for the revoke list.
@@ -146,6 +149,8 @@ var ORIGINAL_CASE_LABELS = [
   "context_live",
   // The question before a loop's files are taken on, and the answer to a loop form.
   "loop_text_confirm", "loop_form_result",
+  // The question before a session without an owner is taken over, and its answers.
+  "session_unowned", "session_has_owner", "session_takeover_refused",
 ];
 
 var REGISTRY_FILES = [

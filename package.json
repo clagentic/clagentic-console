@@ -84,7 +84,7 @@
   },
   "license": "FSL-1.1-MIT",
   "engines": {
-    "node": "^20.19.0 || >=22.12.0"
+    "node": ">=20.0.0"
   },
   "devDependencies": {
     "@semantic-release/changelog": "^6.0.3",

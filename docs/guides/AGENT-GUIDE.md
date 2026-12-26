@@ -100,7 +100,7 @@ Opens a new session in a project and starts its first turn with the prompt. The 
 
 ```
 clagentic-console open-session (--project <slug> | --to <address>) (--prompt <text|-> | --prompt-file <path>)
-    [--vendor <id>] [--agent <name>] [--name <session-name>] [--visibility shared|private]
+    [--vendor <id>] [--agent <name>] [--user <username>] [--name <session-name>] [--visibility shared|private]
     [--permission-mode <mode>] [--settings <path>] [--initiator <kind>] [--context-note <text>] [--from <name>] [--from-session <id>]
 ```
 
@@ -112,6 +112,7 @@ clagentic-console open-session (--project <slug> | --to <address>) (--prompt <te
 | `--prompt-file <path>` | one text flag | Reads the first prompt from a file (a single trailing newline is removed). Give exactly one of `--prompt` and `--prompt-file`. |
 | `--vendor <id>` | no | A registered vendor, for example `claude` or `codex`. Absent: the project's default vendor. An unknown vendor is `refused`. |
 | `--agent <name>` | no | A named agent from the picker's catalog (`.claude/agents/` in the project or `~/.claude/agents/`). Absent: a plain session. An unknown agent is `refused`. |
+| `--user <username>` | in os-users mode | The console user the session belongs to, from its first turn; in os-users mode its agent runs as that user's Linux account. Without it the session belongs to the owner of the calling console session when the console identifies one, else to nobody, and in os-users mode the open is then `refused`. An unknown user (a console with one user has nobody to name), a user without access to the project or, in os-users mode, without a Linux account, and somebody other than the calling session's owner are `refused`, and no session is created. `send-input` has no `--user`: a session keeps its own owner. |
 | `--name <session-name>` | no | The session name; see [Session names](#session-names-name). |
 | `--visibility shared\|private` | no | Absent: `shared`. Any other value is `refused`. |
 | `--permission-mode <mode>` | no | The mode the session starts in: `default`, `plan`, `acceptEdits`, `dontAsk` or `auto`. Absent: the server setting "Mode for sessions opened by the CLI or a trigger", which is `acceptEdits` unless an admin changed it. A mode the server or the session's agent does not allow (`bypassPermissions`, an unknown name, `auto` on an agent without it) is `refused` and no session is created. See [Session mode](#session-mode). |
@@ -173,6 +174,8 @@ A file-drop trigger cannot name a mode; it takes the server setting. The setting
 The path must be absolute once resolved, exist, be a regular file and be readable by the console daemon; otherwise the call is `refused` with a reason naming the path and no session is created. An agent without the capability (for example Codex) is refused the same way. A session running as another OS user is not checked as that user: its runtime fails the turn if it cannot read the file.
 
 The path is saved with the session and passed on every turn, including a resume and a turn after a daemon restart. If the file has since gone missing or become unreadable, the turn fails with an error naming the path; it never runs without the file. A trigger cannot name a settings file.
+
+A session opened by an agent has only the settings the command names; it does not take over the settings file of the session it is opened from.
 
 ## send-input
 
@@ -630,7 +633,7 @@ Result:
 }
 ```
 
-`createdBy` records who made the schedule: the calling console session as `<agent>@<project>` (or `<vendor>@<project>`), the plain `cli` outside a session, `browser` or `browser:<user>` for the clock button, and `rate-limit` for the console's own automatic continue. A once record has `at`; a repeat has `every` and `until` or `count`. `nextAt` and the other times are milliseconds since the epoch. `resolved` repeats the times in the caller's local time (`atLocal`, `firstAtLocal`, `untilLocal`, as `YYYY-MM-DD HH:MM`) and says whether a clock time rolled over to `tomorrow`; for a once record it is `{ at, atLocal, tomorrow }`.
+`createdBy` records who made the schedule: the calling console session as `<agent>@<project>` (or `<vendor>@<project>`), the plain `cli` outside a session, `browser` or `browser:<user>` for the clock button, and `rate-limit` for the console's own automatic continue. A record made by a person also has `author`, their username: the clock button's person, or the owner of the console session `schedule-input` was run from. A text is not sent by itself once its author has lost access to the session (`lastOutcome` says why); in the page it is cancelled or sent at once only by its author, the session's owner or an administrator. A once record has `at`; a repeat has `every` and `until` or `count`. `nextAt` and the other times are milliseconds since the epoch. `resolved` repeats the times in the caller's local time (`atLocal`, `firstAtLocal`, `untilLocal`, as `YYYY-MM-DD HH:MM`) and says whether a clock time rolled over to `tomorrow`; for a once record it is `{ at, atLocal, tomorrow }`.
 
 `list` prints `{ "ok": true, "result": "listed", "count": N, "inputs": [...] }`: for each record its `id`, `project`, `sessionId`, `kind`, `state`, `preview` (the start of the text), `nextAt`, the end (`until` or `count`), `firedCount`, `lastOutcome` (`delivered`, `resumed-and-delivered`, or why the last attempt was skipped or failed), `endReason` and `createdBy`. The default is the armed records of every project, soonest first; `--state done`, `ended` or `any` shows finished ones too (the last 20 per project are kept). `--session` and `--project` narrow it.
 
@@ -662,7 +665,7 @@ Exit codes: `0` when the request was acted on (scheduled, listed, deleted), `1` 
 - `sessionListAvatars`: whether session lists show the avatar of the agent that runs a session (`true`, the default, or `false`), for a person who has not chosen in Appearance.
 - `memAvailableMinMB`: the free-memory floor in MB below which a new query is held (a whole number from 0, where 0 turns the gate off; default 1024).
 - `tokensPerMbHeadroom`: the context tokens counted per MB of cgroup headroom (a whole number from 10 to 500; default 240).
-- `liteAutoEnroll`: whether a project added to the server is enrolled in Clagentic: Lite when Lite is installed (`true` or `false`; default `false`).
+- `liteAutoEnroll`: whether a project added to the server is enrolled in Clagentic: Lite when Lite is installed (`true` or `false`; default `false`). In OS-level mode only a private project that names no other person is, as its owner's account.
 - `triggerTurnOrigin`: the origin the Claude runtime is told for turns from `open-session`, `send-input` and trigger files (`scheduled-trigger`, the default, or `peer`). It changes no permission. See [PERMISSION-SETTINGS.md](./PERMISSION-SETTINGS.md).
 - `promptReminders`: the reminder schedule for unanswered prompts, one object `{ "enabled": true, "scheduleMinutes": [5, 15, 30], "repeatMinutes": 60 }` (the default). Each interval is at least 1 minute and the schedule has at least one entry; a field left out takes its default. `clagentic-console settings set promptReminders '{"enabled":false}'`. The next sweep uses a change; no restart.
 - `outboundRetentionDays`: how many days the outbound ledger keeps what sessions sent (a whole number from 0, which turns the ledger off, to 3650; default 30).

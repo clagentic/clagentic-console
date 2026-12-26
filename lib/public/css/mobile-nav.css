@@ -1103,6 +1103,17 @@
     flex: 1;
   }
 
+  .mobile-more-item[aria-disabled="true"] {
+    color: var(--text-dimmer);
+    cursor: not-allowed;
+  }
+
+  .mobile-more-item-reason {
+    display: block;
+    font-size: var(--font-size-sm);
+    line-height: 1.35;
+  }
+
   .mobile-more-item-badge {
     font-size: var(--font-size-xs);
     color: var(--text-dimmer);
