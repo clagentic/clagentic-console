@@ -521,6 +521,50 @@ test("a delivery or a final answer for a message with no item leaves no sender r
   }
 });
 
+// ------------------------------------------------------------ the grey suggestion
+// Setting the box's value fires no input event, so text the page puts there itself
+// has to take the suggestion away too. The real show and hide run here.
+
+test("text put into the composer by the page takes the suggestion away; an empty composer keeps it", async function () {
+  els["ghost-suggestion"] = new FakeElement("div");
+  els["input-textarea-wrap"] = new FakeElement("div");
+  var rows = [
+    { name: "Edit confirmed", queued: true, run: function (env, id) { btn(queuedEls()[0], "shell-queued-edit").click(); env.suggest(); answer(env, id, "cancelled"); }, text: "waiting" },
+    { name: "query closed with it untaken", queued: true, run: function (env, id) { env.suggest(); answer(env, id, "dropped"); }, text: "waiting" },
+    { name: "text from another device", run: function (env) { env.suggest(); env.input.handleInputSync("typed elsewhere"); }, text: "typed elsewhere" },
+    { name: "resize of an empty composer", run: function (env) { env.suggest(); env.input.autoResize(); }, text: "", ghost: "try this" },
+    { name: "emptied again, then Enter", queued: true, run: function (env, id) { env.suggest(); answer(env, id, "dropped"); env.ctx.inputEl.value = ""; press(env, { key: "Enter" }); }, text: "" },
+  ];
+  var seen = [];
+  var wanted = [];
+  try {
+    var rendering = await import(dom.moduleUrl("app-rendering.js"));
+    for (var i = 0; i < rows.length; i++) {
+      var row = rows[i];
+      var env = await setup(CAN_CANCEL);
+      env.ctx.hideSuggestionChips = rendering.hideSuggestionChips;
+      env.ctx.getGhostSuggestion = rendering.getGhostSuggestion;
+      rendering.hideSuggestionChips();
+      var id;
+      if (row.queued) { type(env, "waiting"); id = chat(env)[0].messageId; }
+      env.suggest = function () {
+        env.store.set({ processing: false });
+        rendering.showSuggestionChips("try this");
+        assert.equal(rendering.getGhostSuggestion(), "try this", row.name + ": shown first");
+      };
+      var sent = chat(env).length;
+      row.run(env, id);
+      // Collected and compared once, so a failure names every row that is wrong.
+      seen.push([row.name, env.ctx.inputEl.value, rendering.getGhostSuggestion(), els["ghost-suggestion"].classList.contains("hidden"), chat(env).length - sent]);
+      wanted.push([row.name, row.text, row.ghost || "", !row.ghost, 0]);
+    }
+    assert.deepEqual(seen, wanted);
+  } finally {
+    delete els["ghost-suggestion"];
+    delete els["input-textarea-wrap"];
+  }
+});
+
 // ------------------------------------------------------------ Send now (interrupt-and-send)
 // After Send now the item is never drawn queued again: no QUEUED label, no controls,
 // on this page, on a redrawn page (a reload, a switch away and back) and on a second page.
@@ -754,48 +798,4 @@ test("Send now: a tracked frame with sendNow (a reload, a switch back, a second 
   assert.deepEqual(sendNowItem(), { tag: "Sending", actionsShown: false }, "a page reloaded mid-flight draws it as sending");
   sendNowAnswer(reloaded, midFlight, "error", { message: "worker gone" });
   assert.deepEqual(sendNowItem(), { tag: "Queued", actionsShown: true }, "the error the interrupt's rejection sends to every page gives the controls back");
-});
-
-// ------------------------------------------------------------ the grey suggestion
-// Setting the box's value fires no input event, so text the page puts there itself
-// has to take the suggestion away too. The real show and hide run here.
-
-test("text put into the composer by the page takes the suggestion away; an empty composer keeps it", async function () {
-  els["ghost-suggestion"] = new FakeElement("div");
-  els["input-textarea-wrap"] = new FakeElement("div");
-  var rows = [
-    { name: "Edit confirmed", queued: true, run: function (env, id) { btn(queuedEls()[0], "shell-queued-edit").click(); env.suggest(); answer(env, id, "cancelled"); }, text: "waiting" },
-    { name: "query closed with it untaken", queued: true, run: function (env, id) { env.suggest(); answer(env, id, "dropped"); }, text: "waiting" },
-    { name: "text from another device", run: function (env) { env.suggest(); env.input.handleInputSync("typed elsewhere"); }, text: "typed elsewhere" },
-    { name: "resize of an empty composer", run: function (env) { env.suggest(); env.input.autoResize(); }, text: "", ghost: "try this" },
-    { name: "emptied again, then Enter", queued: true, run: function (env, id) { env.suggest(); answer(env, id, "dropped"); env.ctx.inputEl.value = ""; press(env, { key: "Enter" }); }, text: "" },
-  ];
-  var seen = [];
-  var wanted = [];
-  try {
-    var rendering = await import(dom.moduleUrl("app-rendering.js"));
-    for (var i = 0; i < rows.length; i++) {
-      var row = rows[i];
-      var env = await setup(CAN_CANCEL);
-      env.ctx.hideSuggestionChips = rendering.hideSuggestionChips;
-      env.ctx.getGhostSuggestion = rendering.getGhostSuggestion;
-      rendering.hideSuggestionChips();
-      var id;
-      if (row.queued) { type(env, "waiting"); id = chat(env)[0].messageId; }
-      env.suggest = function () {
-        env.store.set({ processing: false });
-        rendering.showSuggestionChips("try this");
-        assert.equal(rendering.getGhostSuggestion(), "try this", row.name + ": shown first");
-      };
-      var sent = chat(env).length;
-      row.run(env, id);
-      // Collected and compared once, so a failure names every row that is wrong.
-      seen.push([row.name, env.ctx.inputEl.value, rendering.getGhostSuggestion(), els["ghost-suggestion"].classList.contains("hidden"), chat(env).length - sent]);
-      wanted.push([row.name, row.text, row.ghost || "", !row.ghost, 0]);
-    }
-    assert.deepEqual(seen, wanted);
-  } finally {
-    delete els["ghost-suggestion"];
-    delete els["input-textarea-wrap"];
-  }
 });
