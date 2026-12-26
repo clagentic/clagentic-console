@@ -274,19 +274,27 @@ var LATER = [
     failures: 1,
   },
   {
-    name: "a project that is a worktree stays without them when only that question failed",
+    name: "a project that is a worktree stays without them when the question fails after the list was got, at two searches",
     osUsers: false,
     build: function (dir, t) {
       var repo = addTwo(repository(path.join(dir, "repo")));
       var start = projectGit.startGit;
-      var asked = 0;
+      var last = null;
+      var failed = 0;
       t.mock.method(projectGit, "startGit", function (step) {
-        if (step === "git rev-parse" && !asked++) throw new Error("git was not in time");
+        var listed = last === "git worktree";
+        last = step;
+        if (step === "git rev-parse" && listed && failed < 2) {
+          failed++;
+          throw new Error("git was not in time");
+        }
         return start.apply(this, arguments);
       });
-      return { parent: path.join(repo, "one"), then: function () {} };
+      // Counted: the questions that failed right after a list.
+      return { parent: path.join(repo, "one"), then: function () {}, calls: function () { return failed; } };
     },
     projects: [],
+    calls: 2,
   },
   {
     name: "a project that is no worktree gets its worktrees at the first good search",
@@ -295,6 +303,31 @@ var LATER = [
       return { parent: repo, then: unreadable(repo) };
     },
     projects: ["repo/one", "repo/two"],
+    failures: 1,
+  },
+  {
+    name: "a first search that keeps failing makes one failing git call for each round",
+    osUsers: false,
+    build: function (dir, t) {
+      var repo = addTwo(repository(path.join(dir, "repo")));
+      unreadable(repo);
+      var git = t.mock.method(projectGit, "startGit");
+      return { parent: repo, then: function () {}, calls: function () { return git.mock.callCount(); } };
+    },
+    projects: [],
+    failures: 1,
+    calls: 3,
+  },
+  {
+    name: "a project inside another repository's worktree, its .git link leading nowhere at first, gets its worktrees later",
+    build: function (dir, t) {
+      var above = repository(path.join(dir, "above"));
+      addWorktree(above, "wt");
+      var linked = linkedGit(t, dir, path.join(above, "wt", "repo"));
+      linked.then();
+      return { parent: linked.parent, then: linked.mended };
+    },
+    projects: ["above/wt/repo/one", "above/wt/repo/two"],
     failures: 1,
   },
   {
@@ -434,6 +467,7 @@ LATER.forEach(function (row, index) {
     var projects = Array.from(live.values(), function (project) { return path.relative(dir, project.cwd); }).sort();
     assert.deepEqual(projects, row.projects);
     assert.equal(said("Worktree search failed"), row.failures || 0);
+    if (built.calls) assert.equal(built.calls(), row.calls);
     if (built.mended) assert.equal(said("Skipped worktree"), row.skipped || 0);
   });
 });

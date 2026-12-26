@@ -1642,7 +1642,8 @@ var WT_ROWS = [
     id: "daemon-projects scanAndRegisterWorktrees: isWorktree and scan",
     asOwner: true,
     output: listing,
-    calls: function () { return [GIT_DIR, COMMON_DIR, LIST]; },
+    // The list comes first. Without os-users mode this world's list is empty, and then nothing more is asked.
+    calls: function (repo, listed) { return listed ? [LIST, GIT_DIR, COMMON_DIR] : [LIST]; },
     drive: function (c) {
       var dp = require("../lib/daemon-projects");
       var relay = fakeRelay();
