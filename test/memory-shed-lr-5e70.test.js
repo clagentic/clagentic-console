@@ -56,6 +56,7 @@ function overfillHistory(session, count, prefix) {
   for (var i = 0; i < count; i++) {
     session.history.push({ type: "delta", text: prefix + "-" + i });
   }
+  session._historyPersistedLength = count;
   session._historyLoaded = true;
 }
 
