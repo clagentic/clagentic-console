@@ -108,6 +108,7 @@ function fakeExecFileSync(cmd, args, options) {
   if (answered !== undefined) return answered;
   if (cmd === CODEX_STAND_IN) return "codex-cli 0.162.1\n";
   record(cmd, args, options);
+  if (W.stall && W.stall(cmd, args || [])) return stallSync(options);
   // A row that needs git's own behaviour runs it, as whoever runs the suite.
   if (W.realGit && cmd === "git") return real.execFileSync.apply(childProcess, arguments);
   // The process of an account that handles a loop's files is really run, as
@@ -183,6 +184,7 @@ function fakeSpawn(cmd, args, options) {
 function fakeExecFile(cmd, args, options, cb) {
   if (!W) return real.execFile.apply(childProcess, arguments);
   record(cmd, args, options);
+  if (W.stall && W.stall(cmd, args || [])) return stallLater(options, cb);
   setImmediate(function () { cb(null, W.output); });
   return fakeChild();
 }
@@ -1590,6 +1592,8 @@ function loopHarness(repo, osUsersOn, restarted) {
   fs.writeFileSync(path.join(dir, "JUDGE.md"), "It is done when it is done.");
   h.engine.loopState.loopId = "loop-git";
   h.engine.loopState.loopFilesId = "loop-git";
+  // A prepared loop: only one of these is started or discarded by hand.
+  h.engine.loopState.phase = "approval";
   return h;
 }
 
@@ -1631,13 +1635,15 @@ var WT_ROWS = [
     calls: function () { return [LIST]; },
     drive: function (c) { c.breakIt(); return worktreeLib().scanWorktrees(c.repo, c.opts()); },
     onResult: function (res) { assert.deepEqual(res.map(function (w) { return w.dirName; }), ["wt"]); },
-    closedResult: function (res) { assert.deepEqual(res, []); },
+    // A search that could not be made answers null; no repository is none found.
+    closedResult: function (res, repo, shape) { assert.deepEqual(res, shape.id === "no repository" ? [] : null); },
   },
   {
     id: "daemon-projects scanAndRegisterWorktrees: isWorktree and scan",
     asOwner: true,
     output: listing,
-    calls: function () { return [GIT_DIR, COMMON_DIR, LIST]; },
+    // The list comes first. Without os-users mode this world's list is empty, and then nothing more is asked.
+    calls: function (repo, listed) { return listed ? [LIST, GIT_DIR, COMMON_DIR] : [LIST]; },
     drive: function (c) {
       var dp = require("../lib/daemon-projects");
       var relay = fakeRelay();
@@ -1848,7 +1854,7 @@ WT_ROWS.forEach(function (row) {
     test(row.id + ": os-users on, " + shape.id + ", no git is started and the failure shape is kept", function () {
       try {
         var r = runWtRow(row, true, shape);
-        row.closedResult(r.res, r.repo);
+        row.closedResult(r.res, r.repo, shape);
         assert.equal(r.calls.length, row.callsBeforeBreak || 0, "no git process without somebody to run it as");
       } finally {
         W = null;
@@ -2122,6 +2128,18 @@ LOOP_PERSON_ROWS.push(
     assert.equal(next.made.length, 1, "the schedule still runs");
   } });
 });
+
+LOOP_PERSON_ROWS.push({ id: "saving a task leaves another's schedule of it with them, who takes the new text on before it runs", drive: function () {
+  var h = loopCase(U_GROUPED);
+  var theirs = h.engine.loopRegistry.register({ name: "theirs", cron: "0 0 1 1 *", source: "schedule", linkedTaskId: "loop_rec", personId: "u-" + PLAIN.name });
+  answering(h, PLAIN)({ type: "loop_registry_update", id: theirs.id, data: { cron: "0 0 1 1 *" } });
+  answering(h, GROUPED)({ type: "loop_registry_save_files", id: "loop_rec", prompt: "the new text" });
+  assert.equal(h.engine.loopRegistry.getById(theirs.id).personId, "u-" + PLAIN.name);
+  h.engine.loopRegistry.getById(theirs.id).nextRunAt = Date.now() - 1000;
+  withSetpriv(function () { withoutWatchdogs(function () { h.engine.loopRegistry.startTimer(); h.engine.loopRegistry.stopTimer(); }); });
+  assert.equal(h.made.length, 0, "nothing runs");
+  assert.match(h.engine.loopRegistry.getById(theirs.id).lastRunResult, FILES_CHANGED);
+} });
 
 // A schedule moved by somebody through the console's own handler and server:
 // it becomes the mover's, who is told in os-users mode only.
@@ -2512,7 +2530,8 @@ LOOP_PERSON_ROWS.push({ id: "without os-users mode nothing is asked and nothing 
   assert.equal(h.started[0].text, "changed on disk");
   h.engine.loopRegistry.getAll().forEach(function (r) { assert.ok(!("textPrint" in r)); });
   var saved = await savedWhen(h.repo, function (s) { return s.active === true; });
-  ["promptText", "judgeText", "approveTools"].forEach(function (k) { assert.ok(!(k in saved), k); });
+  ["promptText", "judgeText"].forEach(function (k) { assert.ok(!(k in saved), k); });
+  assert.equal(saved.approveTools, true, "the answer to approving tools is kept in every mode");
   assert.deepEqual(filesCalls(), [], "no process handles the files");
   put("PROMPT.md", "changed again")(path.dirname(loopPath(h, "x")));
   var next = loopHarness(h.repo, false, true);
@@ -2896,7 +2915,7 @@ LOOP_PERSON_ROWS.push(
 
 [true, false].forEach(function (on) {
   var mode = on ? "" : ", without os-users mode";
-  LOOP_PERSON_ROWS.push({ id: "the contents of a loop's files go " + (on ? "to the connection that asked only" : "to every connection") + mode, drive: function () {
+  LOOP_PERSON_ROWS.push({ id: "the contents of a loop's files are not sent to the whole project" + mode, drive: function () {
     var h = loopCase(U_GROUPED, on);
     var ws = { readyState: 1, _clagenticUser: userOf(GROUPED) };
     withSetpriv(function () {
@@ -2905,9 +2924,11 @@ LOOP_PERSON_ROWS.push(
     });
     function contents(m) { return /^loop_registry_(files_content|save_files_result)$/.test(m.type); }
     var direct = h.direct.filter(function (d) { return contents(d.msg); });
-    assert.equal(direct.length, on ? 3 : 0);
+    // Without os-users mode the saved files go to the connected pages with the
+    // permission, and this connection never joined as one.
+    assert.equal(direct.length, on ? 3 : 2);
     direct.forEach(function (d) { assert.equal(d.ws, ws); });
-    assert.equal(h.broadcast.filter(contents).length, on ? 0 : 3);
+    assert.equal(h.broadcast.filter(contents).length, 0);
   } });
 
   [true, false].forEach(function (fails) {
@@ -3647,4 +3668,221 @@ test("a folder of a real second account, in a parent only root may change, is go
   } finally {
     fs.rmSync(parent, { recursive: true, force: true });
   }
+});
+
+// --- A process that does not end ------------------------------------------------------
+//
+// One table over the calls that wait for a process of a person. The call a row
+// names starts a stand-in instead: it stops itself and leaves a child of its own
+// holding the output, and both are let go after a few seconds, so that a call
+// that is not ended in time still returns, late. The limit the code gives is cut
+// to half a second; how the process is ended is the code's own.
+var STALL_CUT_MS = 500;
+var STALL_SLACK_MS = 1500;
+var STALL = path.join(SANDBOX, "stall");
+fs.writeFileSync(STALL, "#!/bin/sh\n( sleep 4; kill -CONT $$ ) >/dev/null 2>&1 &\nsleep 4 &\nkill -STOP $$\n", { mode: 0o755 });
+
+function stallOptions(options) {
+  var out = Object.assign({}, options, { env: { PATH: REAL_PATH } });
+  delete out.uid;
+  delete out.gid;
+  delete out.cwd;
+  if (out.timeout) out.timeout = STALL_CUT_MS;
+  return out;
+}
+
+function stalledCall(options) {
+  var seen = { limit: (options || {}).timeout, from: Date.now(), took: undefined };
+  W.stalled.push(seen);
+  return seen;
+}
+
+function stallSync(options) {
+  var seen = stalledCall(options);
+  try {
+    return real.execFileSync(STALL, [], stallOptions(options));
+  } finally {
+    seen.took = Date.now() - seen.from;
+  }
+}
+
+function stallLater(options, cb) {
+  var seen = stalledCall(options);
+  return real.execFile(STALL, [], stallOptions(options), function (e, stdout, stderr) {
+    seen.took = Date.now() - seen.from;
+    cb(e, stdout, stderr);
+  });
+}
+
+function initCall(osUsersOn) {
+  var bootstrap = require("../lib/project-bootstrap");
+  var dir = fs.mkdtempSync(path.join(SANDBOX, "stalled-init-"));
+  assert.throws(function () { bootstrap.initRepo({ osUsers: osUsersOn, wsUser: userOf(PLAIN), targetDir: dir }); },
+    /Git took longer than 15 seconds and was stopped \(git init\)/);
+}
+
+function isGit(word) {
+  return function (cmd, args) { return cmd === "git" && args.indexOf(word) !== -1; };
+}
+
+var STALL_ROWS = [
+  { id: "git init as the creator", stall: isGit("init"), drive: function () { initCall(true); } },
+  { id: "git init without os-users mode", stall: isGit("init"), drive: function () { initCall(false); } },
+  {
+    id: "Lite: the look-up of the account's program",
+    stall: function (cmd) { return cmd === "/bin/sh"; },
+    drive: function () { return liteStart(); },
+  },
+  {
+    id: "Lite: enrolling",
+    output: LITE_PROGRAM,
+    stall: function (cmd) { return cmd === LITE_PROGRAM; },
+    drive: function () { return liteStart(); },
+  },
+  {
+    id: "Lite: enrolling by itself, the later projects get their turn",
+    output: LITE_PROGRAM,
+    // The first project's Lite only.
+    stall: function (cmd) { return cmd === LITE_PROGRAM && W.stalled.length === 0; },
+    drive: async function () {
+      var detect = require("../lib/lite-detect");
+      var saved = detect.detectLite;
+      detect.detectLite = function () { return { installed: true }; };
+      try {
+        var access = function () { return { visibility: "private", ownerId: "u-" + PLAIN.name, allowedUsers: [] }; };
+        require("../lib/lite-run").autoEnroll({ osUsers: true, findUserById: usersModule.findUserById },
+          ["a", "b", "c"].map(function (name) { return { dir: path.join(SANDBOX, "enrol-" + name), access: access }; }));
+        await until(function () { return W.calls.filter(function (c) { return c.command === LITE_PROGRAM; }).length === 3; },
+          "the third project's turn", STALL_CUT_MS + STALL_SLACK_MS);
+      } finally {
+        detect.detectLite = saved;
+      }
+    },
+  },
+  {
+    id: "a git read",
+    stall: isGit("log"),
+    drive: function () {
+      projectGit.runGit(["log"], { cwd: gitRepo("stall-repo-"), osUsers: true, account: osUsers.resolveOsUserInfo(PLAIN.name) });
+    },
+  },
+  {
+    id: "the look-up of trusted folders",
+    stall: isGit("safe.directory"),
+    drive: function () {
+      projectGit.runGit(["log"], { cwd: gitRepo("stall-repo-"), osUsers: true, account: osUsers.resolveOsUserInfo(PLAIN.name) });
+    },
+  },
+  {
+    id: "the search for worktrees",
+    stall: isGit("list"),
+    drive: function () {
+      var repo = gitRepo("stall-repo-");
+      W.accounts.push(ownerOf(repo));
+      worktreeLib().scanWorktrees(repo, { osUsers: true, asOwner: true });
+    },
+  },
+  // Adding and removing a worktree and the update of an agent are not here: a
+  // git ended hard while it writes leaves what nobody can make or remove again.
+  {
+    id: "a skill removed",
+    stall: function (cmd, args) { return /rmSync/.test(String(args[1])); },
+    drive: function () {
+      return httpRound(ctxFor(true), "POST", "/api/uninstall-skill", userOf(PLAIN), { skill: "demo", scope: "global" });
+    },
+  },
+  {
+    id: "the idle-compaction setting",
+    stall: function (cmd, args) { return /writeSetting/.test(String(args[1])); },
+    drive: function () {
+      return require("../lib/idle-compaction-setting").applyForOwner("write", "off", { osUsers: true, osUserInfo: osUsers.resolveOsUserInfo(PLAIN.name) });
+    },
+  },
+  {
+    id: "the look-up of Claude Code for an account's updates",
+    stall: function (cmd, args) { return /claude-binary/.test(String(args[2])); },
+    drive: function () { return updateTick(); },
+  },
+];
+
+function liteStart() {
+  return new Promise(function (resolve) {
+    require("../lib/lite-run").start({ verb: "enroll", dir: PROJ, osUsers: true, ownerId: "u-" + PLAIN.name, findUserById: usersModule.findUserById }, resolve);
+  });
+}
+
+function updateTick() {
+  var service = require("../lib/vendor-update-service").createVendorUpdateService({
+    osUsers: function () { return true; },
+    linuxUsers: function () { return [PLAIN.name]; },
+    ownerLinuxUser: function () { return null; },
+    projects: function () { return []; },
+    resolveCodex: function () { return null; },
+    recordFile: path.join(SANDBOX, "update-records"),
+    // The console's own account must not find the host's real claude.
+    deps: { resolveClaudeBinaryPath: function () { return null; } },
+  });
+  return service.tick("schedule").then(function () { service.stop(); });
+}
+
+test("a call without a time limit is ended as before, and a signal a caller names stays", function () {
+  W = newWorld({ accounts: [PLAIN] });
+  try {
+    var account = osUsers.resolveOsUserInfo(PLAIN.name);
+    assert.equal(osUsers.asUser(account, "x", [], {}).options.killSignal, undefined);
+    assert.equal(osUsers.asUser(account, "x", [], { timeout: 1000, killSignal: "SIGTERM" }).options.killSignal, "SIGTERM");
+  } finally {
+    W = null;
+  }
+});
+
+STALL_ROWS.forEach(function (row) {
+  test("a process that does not end holds nothing: " + row.id, async function () {
+    var lines = [];
+    var restore = collectLog(lines);
+    try {
+      W = newWorld({ accounts: [PLAIN], users: {}, stall: row.stall, stalled: [], output: row.output || "" });
+      W.users["u-" + PLAIN.name] = userOf(PLAIN);
+      // What the caller makes of the failure is not this table's question.
+      try { await row.drive(); } catch (e) { if (e.code === "ERR_ASSERTION" || /timed out waiting/.test(e.message)) throw e; }
+      await until(function () { return W.stalled.every(function (seen) { return seen.took !== undefined; }); }, row.id, 20000);
+      assert.ok(W.stalled.length > 0, "the call was made");
+      W.stalled.forEach(function (seen) {
+        assert.ok(seen.limit > 0, "the call has a limit");
+        assert.ok(seen.took < STALL_CUT_MS + STALL_SLACK_MS, "came back after " + seen.took + " ms");
+      });
+    } finally {
+      restore();
+      W = null;
+    }
+  });
+});
+
+function worktreeAccount() { return { osUsers: true, account: osUsers.resolveOsUserInfo(PLAIN.name) }; }
+
+var ORDINARY_END_ROWS = [
+  { id: "adding a worktree", pick: isGit("add"), drive: function () { worktreeLib().createWorktree(gitRepo("ordinary-"), "feat", "feat", "main", worktreeAccount()); } },
+  { id: "removing a worktree", pick: isGit("remove"), drive: function () { worktreeLib().removeWorktree(gitRepo("ordinary-"), "wt", worktreeAccount()); } },
+  { id: "the version read for an account's updates", pick: function (cmd, args) { return args[0] === "--version"; }, drive: updateTick },
+  { id: "the update of an account's Claude Code", pick: function (cmd, args) { return args[0] === "update"; }, drive: updateTick },
+];
+
+ORDINARY_END_ROWS.forEach(function (row) {
+  test("a call with a time limit that keeps the ordinary end: " + row.id, async function () {
+    var lines = [];
+    var restore = collectLog(lines);
+    try {
+      W = newWorld({ accounts: [PLAIN], output: "/opt/claude/bin/claude" });
+      await row.drive();
+      var made = W.calls.filter(function (call) { return row.pick(call.command, call.args); });
+      assert.ok(made.length > 0, "the call was made");
+      made.forEach(function (call) {
+        assert.ok(call.options.timeout > 0, "the call has a limit");
+        assert.equal(call.options.killSignal, "SIGTERM");
+      });
+    } finally {
+      restore();
+      W = null;
+    }
+  });
 });

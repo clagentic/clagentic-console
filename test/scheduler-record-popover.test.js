@@ -302,3 +302,21 @@ test("a non-schedule event still opens the detail view, not the record popover",
     assert.equal(popoverOpen(s), false, VIEWS[v] + ": no record popover");
   }
 });
+
+// Parsed apart, with a memory limit: a text read here is read by every page that
+// opens the calendar.
+var PAGE_CRONS = [
+  { name: "a range far past its field", cron: "0-999999999999 * * * *", field: "minutes", count: 60 },
+  { name: "the same with a step", cron: "0 0-999999999999/2 * * *", field: "hours", count: 12 },
+  { name: "a step that starts below the field", cron: "0 9 0-31/5 * *", field: "daysOfMonth", count: 7 },
+];
+
+test("the page reads a range only up to the end of its field", function () {
+  var script = "var m = await import(process.argv[1]); console.log(JSON.stringify(JSON.parse(process.argv[2]).map(m.parseCronSimple)));";
+  var out = require("node:child_process").execFileSync(process.execPath,
+    ["--max-old-space-size=128", "--input-type=module", "-e", script, dom.moduleUrl("scheduler-config.js"), JSON.stringify(PAGE_CRONS.map(function (row) { return row.cron; }))],
+    { timeout: 20000, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  JSON.parse(out).forEach(function (parsed, i) {
+    assert.equal(parsed[PAGE_CRONS[i].field].length, PAGE_CRONS[i].count, PAGE_CRONS[i].name);
+  });
+});

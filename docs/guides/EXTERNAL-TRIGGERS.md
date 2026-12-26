@@ -90,7 +90,8 @@ cannot name a mode; a field `permissionMode` in it is ignored. The CLI's
 ## Whose session
 
 A spawned session belongs to the user that `user` names, from its first turn. In
-os-users mode its agent runs as that user's Linux account, and a file that names
+os-users mode its agent runs as that user's Linux account, which is given the
+project's folder before the agent starts when the user has access, and a file that names
 no user opens nothing. A console without os-users mode takes a file with or
 without `user`. No project owner or administrator is assumed for a file that
 names nobody.
@@ -102,6 +103,10 @@ The file is archived with a `refused` result, and no session is made, when:
   user has nobody to name);
 - the user has no access to the project, or, in os-users mode, no Linux account;
 - it gives both `sessionId` and `user`: a session keeps its own owner.
+
+When the user's account or access cannot be looked up for a moment, the file is
+not refused: it stays in the drop dir, no session is made, and a later scan
+carries it out.
 
 In os-users mode nothing starts for an existing session that belongs to no user,
 so an inject into one is `refused`. An administrator can take such a session over

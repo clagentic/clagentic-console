@@ -175,12 +175,12 @@ test("send-input is unchanged: it still records the external-trigger shape, and 
   } finally { w.cleanup(); }
 });
 
-test("send-input to a reaped session still starts the query as the plain OS user, with no status announcement", async function () {
+test("send-input to a reaped session starts the query as the OS user given the project, with no status announcement", async function () {
   var w = makeWorld([{ localId: 1, cliSessionId: "vendor-1", isProcessing: false }]);
   try {
     var out = await w.input.sendInput({ projectSlug: "p", sessionId: "vendor-1", prompt: "hello" });
     assert.equal(out.result, "resumed-and-delivered");
-    assert.equal(w.started[0].user, "plain-user");
+    assert.equal(w.started[0].user, "granted-user");
     assert.equal(w.live.some(function (m) { return m.type === "status"; }), false);
   } finally { w.cleanup(); }
 });

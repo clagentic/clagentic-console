@@ -23,13 +23,25 @@ var PLAIN_PROJ = path.join(SANDBOX, "plain");
 
 // Replaced before lib/project.js takes its references.
 var osUsers = require("../lib/os-users");
+var lookupDown = false;
 function standInAccount(user) {
+  if (lookupDown) throw new osUsers.OsUserError(osUsers.OS_USER_ERROR.LOOKUP_FAILED, "The account could not be looked up");
   if (!user.linuxUser) {
     throw new osUsers.OsUserError(osUsers.OS_USER_ERROR.UNMAPPED, "No Linux account is mapped to this user, so nothing was started");
   }
   return { linuxUser: user.linuxUser, info: { uid: process.geteuid(), gid: process.getegid(), home: process.env.HOME } };
 }
-require("../lib/project-shares").grantSessionAccess = function () {};
+// The access entries are set by two programs; stand-ins for them write down what
+// they are asked to set, so the console's own way to them runs.
+var BIN = path.join(SANDBOX, "bin");
+var ENTRIES = path.join(SANDBOX, "entries.log");
+fs.mkdirSync(BIN);
+fs.writeFileSync(path.join(BIN, "setfacl"), "#!/bin/sh\necho \"$*\" >> \"" + ENTRIES + "\"\n", { mode: 0o755 });
+fs.writeFileSync(path.join(BIN, "getfacl"), "#!/bin/sh\nprintf 'user::rwx\\ngroup::r-x\\nother::r-x\\n'\n", { mode: 0o755 });
+process.env.PATH = BIN + path.delimiter + process.env.PATH;
+// The sandbox lies below a folder anybody may write in, which the console does
+// not share; where it lies is not what these rows look at.
+require("../lib/link-rule").linkRefusal = function () {};
 osUsers.resolveUserAccount = standInAccount;
 osUsers.resolveOwnerAccount = function (o) {
   return o.osUsers && o.ownerId ? standInAccount(o.findUserById(o.ownerId)) : null;
@@ -56,7 +68,7 @@ var agent = {
   },
   createQuery: function (opts) {
     var claude = (opts.adapterOptions && opts.adapterOptions.CLAUDE) || {};
-    starts.push({ what: "query", account: claude.linuxUser || null });
+    starts.push({ what: "query", account: claude.linuxUser || null, given: given(String(claude.linuxUser).replace("stand-in-", "")) });
     var end;
     var ended = new Promise(function (resolve) { end = resolve; });
     var handle = {
@@ -128,8 +140,7 @@ schedules.attachProject("plain");
 test.after(async function () {
   openQueries.forEach(function (q) { q.close(); });
   schedules.stop();
-  await ctx.destroy({ reason: "test" });
-  await plain.destroy({ reason: "test" });
+  for (var slug of Object.keys(projects)) await projects[slug].destroy({ reason: "test" });
   fs.rmSync(SANDBOX, { recursive: true, force: true });
 });
 
@@ -446,6 +457,104 @@ BY_A_SESSION.forEach(function (row) {
       return;
     }
     assert.equal(plain.sm.sessions.get(Number(out.consoleSessionId)).ownerId, PEOPLE.owner.id);
+  });
+});
+
+// A project of its own for each row: the console gives a person a folder once
+// while it runs.
+function freshProject() {
+  var slug = "g" + (++seq);
+  var dir = path.join(SANDBOX, slug);
+  fs.mkdirSync(dir);
+  projects[slug] = makeContext(slug, dir, true);
+  return slug;
+}
+function given(account) {
+  var log = fs.existsSync(ENTRIES) ? fs.readFileSync(ENTRIES, "utf8") : "";
+  return log.split("d:u:stand-in-" + account + ":").length - 1;
+}
+
+var GIVEN = {
+  "open-session by the command line": function (slug, key) { return OPENERS["the CLI"](slug, { user: key }); },
+  "a trigger that opens": function (slug, key) { return drop({ projectSlug: slug, user: key }); },
+  "send-input": function (slug, key) {
+    return sessionInput.sendInput({ projectSlug: slug, sessionId: seed(projects[slug], key).cliSessionId, prompt: "go" });
+  },
+  "a trigger that sends": function (slug, key) {
+    return drop({ version: 2, projectSlug: slug, sessionId: seed(projects[slug], key).cliSessionId });
+  },
+};
+
+Object.keys(GIVEN).forEach(function (name) {
+  test("the folder is given before the agent starts: " + name, async function () {
+    var slug = freshProject();
+    var before = starts.length;
+    var earlier = given("admin");
+    var out = await GIVEN[name](slug, "admin");
+    await until(function () { return starts.length > before; }, "the turn");
+    assert.equal(out.ok, true, out.reason);
+    assert.equal(starts[before].given - earlier, 1, "by the time the agent started");
+    assert.equal(given("admin") - earlier, 1);
+  });
+
+  test("nothing is given to somebody without rights: " + name, async function () {
+    var slug = freshProject();
+    var before = starts.length;
+    var out = await GIVEN[name](slug, "outsider");
+    assert.equal(out.result, "refused", out.reason);
+    assert.equal(given("outsider"), 0);
+    assert.equal(starts.length, before);
+  });
+});
+
+var USERS_FILE = path.join(CONFIG_DIR, "users.json");
+var FAULTS = {
+  "the account cannot be looked up": { begin: function () { lookupDown = true; }, end: function () { lookupDown = false; } },
+  "the user file cannot be read": { begin: function () { fs.writeFileSync(USERS_FILE, "{"); }, end: function () { writeUsers(true); } },
+};
+
+Object.keys(FAULTS).forEach(function (fault) {
+  ["opens a session", "sends into one"].forEach(function (what) {
+    test("a trigger that " + what + " stays while " + fault + ", and is carried out once", async function (t) {
+      var session = seed(ctx, "admin");
+      var fields = what === "opens a session" ? { user: "admin" } : { version: 2, sessionId: session.cliSessionId };
+      var dir = fs.mkdtempSync(path.join(SANDBOX, "triggers-"));
+      var file = Object.assign({ version: 1, id: "f" + (++seq), projectSlug: "p", initialPrompt: "go", createdAt: new Date().toISOString() }, fields);
+      var pending = path.join(dir, file.id + ".json");
+      fs.writeFileSync(pending, JSON.stringify(file));
+      var watcher = attachExternalTrigger({ triggersDir: dir, getProject: getProject, sessionInput: sessionInput });
+      t.after(function () { watcher.stopWatcher(); });
+      var sessions = sessionsOf(ctx);
+      var before = starts.length;
+      FAULTS[fault].begin();
+      try {
+        watcher.startWatcher();
+        await pause(100);
+        assert.equal(fs.existsSync(pending), true, "the file stays");
+        assert.deepEqual(sessionsOf(ctx), sessions, "no session is left behind");
+      } finally {
+        FAULTS[fault].end();
+      }
+      watcher.stopWatcher();
+      watcher.startWatcher();
+      await until(function () { return starts.length > before; }, "the turn");
+      watcher.stopWatcher();
+      watcher.startWatcher();
+      await pause(100);
+      watcher.stopWatcher();
+      assert.equal(starts.length, before + 1);
+      assert.equal(fs.existsSync(pending), false);
+    });
+  });
+});
+
+var FOR_GOOD = [["stranger", /unknown user/], ["outsider", /no access to this project/], ["nomap", /No Linux account/]];
+FOR_GOOD.forEach(function (row) {
+  test("a trigger is refused for good for " + row[0], async function () {
+    var out = await drop({ user: row[0] });
+    assert.equal(out.result, "refused");
+    assert.match(out.reason, row[1]);
+    assert.equal(out.retryable, undefined);
   });
 });
 

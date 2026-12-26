@@ -221,6 +221,65 @@ function refusing(status) {
   };
 }
 
+// A setfacl on PATH that says `line` and fails, while `fn` runs.
+async function saying(line, fn) {
+  var bin = dir(path.join(base(), "bin"), null);
+  fs.writeFileSync(path.join(bin, "setfacl"), "#!/bin/sh\necho '" + line + "' >&2\nexit 1\n");
+  fs.chmodSync(path.join(bin, "setfacl"), 0o755);
+  var saved = process.env.PATH;
+  process.env.PATH = bin + path.delimiter + saved;
+  try {
+    await fn();
+  } finally {
+    process.env.PATH = saved;
+  }
+}
+
+// A run refused on what is its own account's gives nothing, and the next
+// session start makes it again.
+function refusedOwn(line) {
+  return function () {
+    var project = dir(path.join(base(), "project"), P);
+    file(path.join(project, "mine"), P);
+    return saying(line, async function () {
+      var shares = started();
+      for (var start = 0; start < 2; start++) {
+        var result = await all(shares.grantSessionAccess(project, P, who(P)));
+        assert.equal(result.ok, false);
+        assert.equal(result.reason, line);
+      }
+    });
+  };
+}
+
+// Two people start a session each, twice: each gets access once, and a second
+// start makes no run.
+async function startsTwice(project) {
+  var shares = started();
+  async function round() {
+    lines.length = 0;
+    for (var name of [P, Q]) assert.deepEqual(await all(shares.grantSessionAccess(project, name, who(P, Q))), { ok: true });
+    return lines.filter(function (line) { return /Granted ACL access/.test(line); }).length;
+  }
+  assert.ok(await round() > 0);
+  assert.equal(await round(), 0, lines.join("\n"));
+}
+
+// A setfacl that says an entry went away during the run.
+async function vanishing(owner) {
+  var project = dir(path.join(base(), "project"), owner);
+  var bin = dir(path.join(base(), "bin"), null);
+  fs.writeFileSync(path.join(bin, "setfacl"), "#!/bin/sh\necho 'setfacl: ./gone: No such file or directory' >&2\nexit 1\n");
+  fs.chmodSync(path.join(bin, "setfacl"), 0o755);
+  var saved = process.env.PATH;
+  process.env.PATH = bin + path.delimiter + saved;
+  try {
+    await startsTwice(project);
+  } finally {
+    process.env.PATH = saved;
+  }
+}
+
 var ROWS = [
   { name: "a refused run that ends with 2 leaves the entry out", run: refusing(2) },
   { name: "a refused run that ends with 0 leaves the entry out", run: refusing(0) },
@@ -425,6 +484,47 @@ var ROWS = [
     assert.equal(shares.revokeProjectAccess(project, Q).ok, true);
     assert.deepEqual(entered(Q, below(project)), []);
   } },
+
+  { name: "a person taken off a project: a file closed to the others stays closed", run: async function () {
+    var project = dir(path.join(base(), "project"), P);
+    var mine = file(path.join(project, "mine"), P, 0o664);
+    var shares = started();
+    await all(shares.grantProjectAccess(project, who(P, Q, R)));
+    // Made after the sharing, so it has their entries, which the mask closes.
+    var closed = file(path.join(project, "of-root"), null, 0o600);
+    assert.deepEqual(entered(Q, [closed]), [closed]);
+    assert.equal(shares.revokeProjectAccess(project, R).ok, true);
+    assert.deepEqual(canUse(Q, [closed, mine]), [false, true]);
+  } },
+
+  { name: "a folder its owner cannot open does not fail the run, and is named in the log", run: async function () {
+    var project = dir(path.join(base(), "project"), P);
+    dir(path.join(project, "shut"), P, 0o200);
+    var shares = started();
+    var said = [];
+    async function round() {
+      lines.length = 0;
+      for (var name of [P, Q]) assert.equal((await all(shares.grantSessionAccess(project, name, who(P, Q)))).ok, true);
+      said = said.concat(lines);
+      return lines.filter(function (line) { return /Granted ACL access/.test(line); }).length;
+    }
+    assert.ok(await round() > 0);
+    assert.equal(await round(), 0);
+    assert.match(said.join("\n"), /cannot open were left as they are: shut/);
+  } },
+  { name: "a refusal on the project's own folder fails the run", run: refusedOwn("setfacl: .: Permission denied") },
+  { name: "a refusal of a file of the run's own account that is not about opening it fails the run", run: refusedOwn("setfacl: ./mine: Operation not permitted") },
+  { name: "a failed run names nobody for the card, and an account that cannot be used is named", run: function () {
+    var project = dir(path.join(base(), "project"), P);
+    return saying("setfacl: .: Operation not supported", async function () {
+      var shares = started();
+      function told(result) { return result.notGiven.map(function (entry) { return [entry.names, !!entry.unsure]; }); }
+      assert.deepEqual(told(await all(shares.grantProjectAccess(project, who(P)))), [[[P], true]]);
+      assert.deepEqual(told(await all(shares.grantSessionAccess(project, "no-such-account", who(P)))), [[["no-such-account"], false]]);
+    });
+  } },
+  { name: "a file that vanishes during a person's run does not fail it", run: function () { return vanishing(P); } },
+  { name: "a file that vanishes during the console's own run does not fail it", run: function () { return vanishing(null); } },
 
   { name: "a host that lets anybody link any file is named once", run: async function () {
     var realRead = fs.readFileSync;

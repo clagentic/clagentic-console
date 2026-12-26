@@ -516,7 +516,11 @@ button.top-bar-pill.pill-accent:hover { background: color-mix(in srgb, var(--acc
   max-height: 60vh;
   overflow-y: auto;
   overflow-wrap: anywhere;
+  background: linear-gradient(var(--bg-alt), var(--bg-alt)) bottom / 100% 10px no-repeat local, /* scrolls with the text and hides the band at its end */
+    linear-gradient(rgba(var(--overlay-rgb), 0.1), var(--text-dimmer)) left 0 bottom 1px / 100% 8px no-repeat; /* the band: more lies below */
 }
+.confirm-text p:not(:last-child) { margin-bottom: var(--space-6); }
+.confirm-text blockquote { border-left: 3px solid var(--text-dimmer); padding-left: var(--space-6); white-space: pre-wrap; }
 
 .confirm-choice {
   display: flex;

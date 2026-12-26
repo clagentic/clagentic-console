@@ -123,7 +123,7 @@ function endJudge(session, verdict) {
 async function addSchedule(browser, loop, name, skipIfRunning) {
   browser.send({
     type: "schedule_create",
-    data: { name: name, taskId: loop.id, date: "2000-01-01", time: "00:00", maxIterations: loop.maxIterations, skipIfRunning: skipIfRunning },
+    data: { name: name, taskId: loop.id, date: "2000-01-01", time: "00:00", maxIterations: loop.maxIterations, skipIfRunning: skipIfRunning, approveToolsAutomatically: loop.approveTools },
   });
   // The list spans every project, so wait for this record.
   var listed = await browser.waitFor(function (m) {
@@ -253,6 +253,8 @@ test("a finished scheduled loop leaves no schedule behind for a later loop to re
   run.browser.ws.terminate();
   await harness.settle(200);
   await run.context.ctx.destroy(RESTART);
+  // Only a prepared loop is started by hand: the same one, prepared again.
+  fs.writeFileSync(statePath(loop.dir), JSON.stringify(Object.assign(savedState(loop.dir), { phase: "approval" })));
 
   var next = await reload(loop, "done-then-hand-again");
   next.browser.send({ type: "loop_start", maxIterations: 1 });
@@ -361,6 +363,37 @@ test("a scheduled loop that fails to start leaves no schedule behind", async fun
   browser.ws.terminate();
 });
 
+// A queued start is taken up by a timer of its own, where an error ends the
+// console: a stored schedule that would raise one there is set aside.
+test("a queued start runs on beside a stored schedule with rounds of the wrong kind", async function (t) {
+  var said = t.mock.method(console, "error", function () {});
+  var loop = makeLoop("queued-kind", "simple", 1);
+  var due = { source: "schedule", enabled: true, date: "2999-01-01", time: "00:00", linkedTaskId: loop.id, skipIfRunning: false, runs: [] };
+  var lines = [
+    Object.assign({ id: "loop_first", name: "first", maxIterations: 1 }, due),
+    Object.assign({ id: "loop_odd", name: "odd", maxIterations: { toString: 1, valueOf: 1 } }, due),
+  ].map(function (record) { return JSON.stringify(record); });
+  var loops = path.join(require("../lib/config").CONFIG_DIR, "loops");
+  var file = path.join(loops, require("../lib/utils").encodeCwd(loop.dir) + ".jsonl");
+  fs.mkdirSync(loops, { recursive: true });
+  fs.writeFileSync(file, lines.join("\n") + "\n");
+  var context = load(loop.dir, "queued-kind");
+  var browser = await H.connect("queued-kind");
+
+  var clock = t.mock.method(Date, "now", function () { return new Date(2999, 0, 1, 0, 1).getTime(); });
+  context.polls.forEach(function (poll) { poll(); });
+  clock.mock.restore();
+  var turn = await until(function () { return context.turns[0]; }, "the first schedule's turn");
+  turn.onQueryComplete(turn);
+  await browser.waitFor(function (m) { return m.type === "loop_finished"; });
+  await harness.settle(1300);
+
+  assert.equal(context.turns.length, 1, "nothing was queued behind it");
+  assert.ok(fs.readFileSync(file, "utf8").split("\n").indexOf(lines[1]) !== -1, "kept as it stands");
+  assert.ok(said.mock.calls.some(function (c) { return /loop_odd.*maxIterations/.test(c.arguments[0]); }), "named in the log");
+  browser.ws.terminate();
+});
+
 var STOPPING_ROWS = [
   { name: "the aborted turn completes during the shutdown", slug: "stop-done", completes: true },
   { name: "the daemon exits before the turn completes", slug: "stop-gone", completes: false },
@@ -396,4 +429,103 @@ STOPPING_ROWS.forEach(function (row) {
     assert.equal(lastRunResult(loop.dir), "stopped");
     next.browser.ws.terminate();
   });
+});
+
+function registryPath(dir) {
+  return path.join(path.dirname(statePath(dir)), require("../lib/utils").encodeCwd(dir) + ".jsonl");
+}
+
+// What happens between the first session of a loop and its next one, and whether
+// that next one still approves tools. `stored` changes the two files a restart
+// reads; `running` acts on the running loop.
+function setAside(dir) {
+  var lines = fs.readFileSync(registryPath(dir), "utf8").trim().split("\n").map(JSON.parse);
+  lines.forEach(function (r) { r.cron = "0 9 30 2 *"; });
+  fs.writeFileSync(registryPath(dir), lines.map(JSON.stringify).join("\n") + "\n");
+}
+var APPROVE_ROWS = [
+  { name: "off, its record set aside at a restart", slug: "ap-aside", on: false, stored: setAside, asks: true },
+  { name: "off, the schedules unreadable at a restart", slug: "ap-unread", on: false, unreadable: true, asks: true },
+  { name: "off, switched on before a restart", slug: "ap-there", on: false, change: true, stored: function () {}, asks: false },
+  { name: "off, its record removed while it runs", slug: "ap-removed", on: false, remove: true, asks: true },
+  { name: "switched off, its record removed before any next session", slug: "ap-rm-now", on: true, change: false, atOnce: true, remove: true, asks: true },
+  { name: "switched off, its record set aside before any next session", slug: "ap-off-now", on: true, change: false, atOnce: true, stored: setAside, asks: true },
+  { name: "switched off while it runs, its record set aside at a restart", slug: "ap-off", on: true, change: false, stored: setAside, asks: true },
+  { name: "on, its record set aside at a restart", slug: "ap-on", on: true, stored: setAside, asks: false },
+  {
+    name: "saved without the answer, its record set aside", slug: "ap-old", on: true, asks: true,
+    stored: function (dir) {
+      var saved = savedState(dir);
+      delete saved.approveTools;
+      fs.writeFileSync(statePath(dir), JSON.stringify(saved));
+      setAside(dir);
+    },
+  },
+];
+
+test("a loop set to ask goes on asking when its record is missing", async function (t) {
+  t.mock.method(console, "error", function () {});
+  for (var row of APPROVE_ROWS) {
+    await t.test(row.name, async function (sub) {
+      var loop = makeLoop(row.slug, "simple", 3);
+      loop.approveTools = row.on;
+      var run = await runUpTo(loop, row.slug, "simple", 1, "coder");
+      assert.equal(run.turn.loop.approveTools, row.on, "the first session");
+      if (row.change !== undefined) {
+        run.browser.send({ type: "loop_registry_update", id: run.recordId, data: { approveToolsAutomatically: row.change } });
+        // Not the answer to the schedule's own form, which came before it.
+        await run.browser.waitFor(function (m) { return m.type === "loop_form_result" && m.request === "loop_registry_update"; });
+      }
+      var next;
+      if (row.remove) {
+        run.browser.send({ type: "loop_registry_remove", id: run.recordId });
+        await harness.settle(150);
+        run.turn.onQueryComplete(run.turn);
+        next = await until(function () { return run.context.turns[1]; }, "the next iteration");
+        run.browser.ws.terminate();
+        await run.context.ctx.destroy(RESTART);
+      } else {
+        // A change while the loop runs counts for its next session, which saves it.
+        if (row.change !== undefined && !row.atOnce) {
+          run.turn.onQueryComplete(run.turn);
+          await until(function () { return run.context.turns[1]; }, "the next iteration");
+        }
+        run.browser.ws.terminate();
+        await run.context.ctx.destroy(RESTART);
+        await harness.settle(200);
+        row.stored && row.stored(loop.dir);
+        var file = registryPath(loop.dir);
+        var read = fs.readFileSync;
+        if (row.unreadable) sub.mock.method(fs, "readFileSync", function (p) {
+          if (p === file) throw Object.assign(new Error("denied"), { code: "EACCES" });
+          return read.apply(fs, arguments);
+        });
+        var again = await reload(loop, row.slug + "-again");
+        next = await until(function () { return again.context.turns[0]; }, "the resumed iteration");
+        again.browser.ws.terminate();
+      }
+      assert.equal(next.loop.approveTools, !row.asks);
+    });
+  }
+});
+
+var NO_RECORD_ROWS = [
+  { name: "approves tools when no choice comes with the start", slug: "ap-none", approves: true },
+  { name: "goes by the choice that came with the start", slug: "ap-chosen", choice: false, approves: false },
+];
+
+test("a loop with no record, when it is started", async function (t) {
+  for (var row of NO_RECORD_ROWS) {
+    await t.test(row.name, async function () {
+      var loop = makeLoop(row.slug, "simple", 1);
+      var context = load(loop.dir, row.slug);
+      var browser = await H.connect(row.slug);
+      await browser.waitFor(function (m) { return m.type === "ralph_phase"; });
+      browser.send({ type: "loop_start", maxIterations: 1, approveToolsAutomatically: row.choice });
+      var turn = await until(function () { return context.turns[0]; }, "the loop started by hand");
+      assert.equal(turn.loop.approveTools, row.approves);
+      turn.onQueryComplete(turn);
+      browser.ws.terminate();
+    });
+  }
 });

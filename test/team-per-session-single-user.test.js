@@ -50,3 +50,35 @@ test("a team is made, changed and deleted, and a worker error shows", async func
   assert.equal(types[types.length - 1], "team_gone");
   assert.deepEqual(owner.inbox.filter(function (m) { return m.type === "error"; }).map(function (m) { return m.text; }), ["no such model"]);
 });
+
+var ENDED = [
+  { name: "its config file is there, so the files decide", config: true, shown: [] },
+  { name: "its config file was never there", config: false, shown: ["team_gone"] },
+];
+
+test("a minute after the query of a team in a console that reads its files", async function (t) {
+  for (var row of ENDED) {
+    await t.test(row.name, async function (t) {
+      var now = Date.now();
+      t.mock.method(Date, "now", function () { return now; });
+      var timers = team.livenessTimers();
+      var session = team.openSession(H, "alpha", "owner");
+      try {
+        var id = row.config ? "team-kept" : "team-unwritten";
+        if (row.config) team.teamFiles(H, "alpha", session, id).config({ name: id, members: [] });
+        var owner = await team.page(H, "alpha", "owner", session);
+        made.push({ slug: "alpha", session: session });
+        team.teamCreate(H, "alpha", session, id);
+        await harness.settle(100);
+        owner.inbox.length = 0;
+        now += 61000;
+        timers.check();
+        await harness.settle(100);
+        assert.deepEqual(team.typesOf(owner), row.shown);
+      } finally {
+        team.teamDelete(H, "alpha", session);
+        timers.restore();
+      }
+    });
+  }
+});

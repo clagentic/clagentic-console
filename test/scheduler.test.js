@@ -257,3 +257,134 @@ test("loop registry leaves a schedule on after an error that is not about its ti
   assert.strictEqual(logged.mock.callCount(), 1, "not taken up again in the same minute");
   assert.ok(said.mock.calls.some(function (c) { return String(c.arguments[0]).indexOf(rec.id) !== -1; }), "named in the log");
 });
+
+// --- Stored records: what runs, what is set aside, what is kept --------------
+
+function registryFile(cwd) {
+  var dir = path.join(require("../lib/config").CONFIG_DIR, "loops");
+  return path.join(dir, require("../lib/utils").encodeCwd(cwd) + ".jsonl");
+}
+
+function writeStored(cwd, lines) {
+  fs.mkdirSync(path.dirname(registryFile(cwd)), { recursive: true });
+  fs.writeFileSync(registryFile(cwd), lines.join("\n") + "\n");
+}
+
+var SOUND = JSON.stringify({ id: "loop_sound", name: "sound", source: "schedule", enabled: true, date: "2000-01-01", time: "10:00", runs: [] });
+var SET_ASIDE = [
+  { name: "a cron that cannot be worked out", id: "loop_cron", line: '{ "id": "loop_cron", "cron": "0 9 30 2 *",  "enabled": true }' },
+  { name: "a one-off whose date is none", id: "loop_date", line: '{"id":"loop_date","source":"schedule","date":"none","time":"10:00","enabled":true}' },
+  { name: "an end date that is no text", id: "loop_end", line: '{"id":"loop_end","cron":"0 0 1 1 *","enabled":true,"recurrenceEnd":{"type":"until","date":5}}' },
+  { name: "a name that is an object", id: "loop_name", line: '{"id":"loop_name","name":{},"enabled":false}' },
+  { name: "a linked task that is no text", id: "loop_task", line: '{"id":"loop_task","source":"schedule","cron":"0 0 1 1 *","enabled":true,"linkedTaskId":{"toString":1,"valueOf":1}}' },
+  { name: "an id that is no text", line: '{"id":{"toString":1,"valueOf":1},"cron":"0 0 1 1 *","enabled":true}' },
+  { name: "rounds that are an object", id: "loop_rounds", line: '{"id":"loop_rounds","cron":"0 0 1 1 *","enabled":true,"maxIterations":{"toString":1,"valueOf":1}}' },
+  { name: "rounds that are an array", id: "loop_array", line: '{"id":"loop_array","cron":"0 0 1 1 *","enabled":true,"maxIterations":[3]}' },
+  { name: "a line that is no object", line: "7" },
+  { name: "a line that is no JSON", line: "not json {" },
+];
+
+test("loop registry sets aside what it cannot use, keeps it as it stands and runs the rest", function (t) {
+  var said = t.mock.method(console, "error", function () {});
+  var cwd = "/set-aside";
+  var fired = [];
+  writeStored(cwd, [SOUND].concat(SET_ASIDE.map(function (row) { return row.line; })));
+  var registry = createLoopRegistry({ cwd: cwd, onTrigger: function (r) { fired.push(r.id); } });
+  registry.load();
+  assert.strictEqual(said.mock.callCount(), SET_ASIDE.length, "the log names each once for a start");
+  said.mock.calls.forEach(function (c) { assert.match(c.arguments[0], /stop the console before changing the file/); });
+  lookOnce(registry);
+  assert.deepStrictEqual(fired, ["loop_sound"]);
+  registry.updateRecord("loop_sound", { name: "changed" });
+  var next = createLoopRegistry({ cwd: cwd });
+  next.load();
+  next.updateRecord("loop_sound", { name: "changed again" });
+  var kept = stored(cwd).split("\n");
+  SET_ASIDE.forEach(function (row) {
+    assert.ok(kept.indexOf(row.line) !== -1, row.name + ": in the file letter for letter");
+    if (row.id) assert.strictEqual(next.getById(row.id), null, row.name);
+  });
+});
+
+// A stored cron and one that says the same within the fields.
+var RUNS_AS_BEFORE = [
+  { name: "150 rounds", data: { cron: "0 3 * * *", maxIterations: 150 }, same: "0 3 * * *" },
+  { name: "rounds as a text", data: { cron: "0 3 * * *", maxIterations: "3" }, same: "0 3 * * *" },
+  { name: "a cron text of 260 characters", data: { cron: "0 3 * * " + new Array(126).join("1,") + "1" }, same: "0 3 * * 1" },
+  { name: "a day of the week outside the field", data: { cron: "0 9 * * 1,9" }, same: "0 9 * * 1" },
+  { name: "a range that ends outside the field", data: { cron: "0-70 8 * * *" }, same: "0-59 8 * * *" },
+  { name: "a step that starts below the field", data: { cron: "0 9 0-31/5 * *" }, same: "0 9 5,10,15,20,25,30 * *" },
+  { name: "the fifth week of a month", data: { cron: "0 9 29-35 * 1" }, same: "0 9 29,30,31 * 1" },
+  { name: "29 February", data: { cron: "0 9 29 2 *" }, same: "0 9 29 2 *" },
+];
+
+test("loop registry runs a stored schedule over the new limits as before", function (t) {
+  t.mock.method(Date, "now", function () { return new Date(2028, 0, 3, 12, 0).getTime(); });
+  RUNS_AS_BEFORE.forEach(function (row, n) {
+    var cwd = "/as-before/" + n;
+    var record = Object.assign({ id: "loop_1", name: "n", enabled: true }, row.data);
+    writeStored(cwd, [JSON.stringify(record)]);
+    var registry = createLoopRegistry({ cwd: cwd });
+    registry.load();
+    assert.deepStrictEqual(registry.getById("loop_1"), Object.assign(record, { nextRunAt: nextRunTime(row.same) }), row.name);
+  });
+});
+
+// Run apart, with a time and a memory limit of its own.
+var LARGE_RANGES = `
+  var fs = require("node:fs"), path = require("node:path");
+  var { createLoopRegistry } = require(process.argv[1]);
+  var { CONFIG_DIR } = require(path.join(process.argv[1], "../config"));
+  var { encodeCwd } = require(path.join(process.argv[1], "../utils"));
+  var part = "0-999999999999,0-999999999999/1";
+  var largest = [part, part, part, part, part].join(" ");
+  largest = new Array(Math.floor((200 - largest.length) / 2) + 1).join("1,") + largest;
+  var longer = new Array(40).join("0-999999999999,") + "0-999999999999 * * * *";
+  function timed(name, work) {
+    var from = Date.now();
+    var rec = work();
+    console.log(JSON.stringify({ name: name, chars: rec.cron.length, ms: Date.now() - from, maxRssKb: process.resourceUsage().maxRSS, ok: rec.nextRunAt > Date.now() }));
+  }
+  var registry = createLoopRegistry({ cwd: "/large" });
+  var many = "*,".repeat(2000000) + " * * * *";
+  var asked = Date.now();
+  var why = registry.refusal({ cron: many });
+  console.log(JSON.stringify({ name: "millions, incoming", chars: many.length, ms: Date.now() - asked, maxRssKb: process.resourceUsage().maxRSS, ok: /longer than 200/.test(why) }));
+  timed("largest", function () { return registry.register({ cron: largest }); });
+  fs.writeFileSync(path.join(CONFIG_DIR, "loops", encodeCwd("/large") + ".jsonl"), JSON.stringify({ id: "loop_long", cron: longer, enabled: true }) + "\\n");
+  timed("longer, stored", function () { registry.load(); return registry.getById("loop_long"); });
+`;
+
+test("loop registry works out a range far outside its field within a second", function (t) {
+  var env = Object.assign({}, process.env, { HOME: HOME, USERPROFILE: HOME, CLAGENTIC_CONSOLE_HOME: HOME });
+  delete env.SUDO_USER;
+  var out = require("node:child_process").execFileSync(process.execPath,
+    ["--max-old-space-size=256", "-e", LARGE_RANGES, require.resolve("../lib/scheduler")],
+    { env: env, timeout: 20000, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  var rows = out.trim().split("\n").map(function (line) { t.diagnostic(line); return JSON.parse(line); });
+  assert.strictEqual(rows.length, 3);
+  rows.forEach(function (row) {
+    assert.ok(row.ok && row.ms < 1000 && row.maxRssKb < 250000, JSON.stringify(row));
+  });
+});
+
+test("loop registry does not replace a file it cannot read", function (t) {
+  t.mock.method(console, "error", function () {});
+  var cwd = "/unreadable";
+  writeStored(cwd, [SOUND]);
+  var file = registryFile(cwd);
+  var read = fs.readFileSync;
+  var denied = t.mock.method(fs, "readFileSync", function (p) {
+    if (p === file) throw Object.assign(new Error("denied"), { code: "EACCES" });
+    return read.apply(fs, arguments);
+  });
+  var registry = createLoopRegistry({ cwd: cwd });
+  registry.load();
+  assert.throws(function () { registry.register({ name: "new" }); }, /cannot be saved now/);
+  denied.mock.restore();
+  assert.strictEqual(stored(cwd), SOUND + "\n");
+  var none = createLoopRegistry({ cwd: "/no-file" });
+  none.load();
+  none.register({ name: "first" });
+  assert.strictEqual(none.getAll().length, 1);
+});

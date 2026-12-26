@@ -57,6 +57,12 @@ var sent = [];
 var notes = [];
 var messages = null;
 var enter = null;
+var page = null;
+
+// The notices shown since the last call.
+function toasts() {
+  return Array.prototype.map.call(doc.querySelectorAll(".overlay-text"), function (el) { el.remove(); return el.textContent; });
+}
 
 test.before(async function () {
   installPage();
@@ -69,12 +75,13 @@ test.before(async function () {
   m.input = await load("input.js");
   m.registry = await load("vendor-registry.js");
   messages = doc.getElementById("messages");
-  var ws = { readyState: 1, send: function (text) { sent.push(JSON.parse(text)); } };
+  var ws = m.ws = { readyState: 1, send: function (text) { sent.push(JSON.parse(text)); } };
   function note(text) { notes.push(text); }
-  m.rewind.initRewind({
+  page = {
     $: function (id) { return doc.getElementById(id); },
     ws: ws, connected: true, processing: false, messagesEl: messages, addSystemMessage: note,
-  });
+  };
+  m.rewind.initRewind(page);
   m.mention.initMention({ messagesEl: messages });
   var inputEl = doc.getElementById("input");
   // A session switch hands the composer back.
@@ -82,7 +89,7 @@ test.before(async function () {
   m.input.initInput({
     ws: ws, connected: true, inputEl: inputEl, messagesEl: messages, slashMenu: null, sendBtn: doc.getElementById("send-btn"),
     imagePreviewBar: doc.getElementById("image-preview-bar"),
-    messageUuidMap: function () { return [{ uuid: "u1" }]; }, addSystemMessage: note,
+    messageUuidMap: function () { return [{ uuid: "u1" }]; }, addSystemMessage: note, addUserMessage: function () {},
   });
   enter = function (text) { inputEl.value = text; m.input.sendMessage(); };
   agent(true);
@@ -124,7 +131,7 @@ function title(el) { return el.getAttribute("title") || el.getAttribute("data-ti
 
 function isOff(el) { return el.getAttribute("aria-disabled") === "true"; }
 
-// What a press sends, what the conversation is told, and whether the press
+// What a press sends, what the conversation and the notices say, and whether it
 // reaches the list's other handlers, where a fork is asked for.
 function press(btn) {
   var reached = 0;
@@ -132,14 +139,15 @@ function press(btn) {
   messages.addEventListener("click", other);
   sent.length = 0;
   notes.length = 0;
+  toasts();
   btn.click();
   messages.removeEventListener("click", other);
-  var seen = { sent: sent.slice(), notes: notes.slice(), reached: reached };
+  var seen = { sent: sent.slice(), notes: notes.slice(), toasts: toasts(), reached: reached };
   m.rewind.onRewindError();
   return seen;
 }
 
-var NOTHING = function (reason) { return { sent: [], notes: [reason], reached: 0 }; };
+var NOTHING = function (reason) { return { sent: [], notes: [], toasts: [reason], reached: 0 }; };
 
 function assertControls(on, reason, label) {
   assert.equal(buttons().length, 3, label);
@@ -222,10 +230,12 @@ test("/rewind, the rewind mode and an open confirmation are off too", function (
   assert.deepEqual(notes, [REASON]);
   assert.equal(app.classList.contains("rewind-mode"), false);
   sent.length = 0;
+  toasts();
   buttons()[0].click();
   assert.deepEqual(sent, []);
 
-  assert.deepEqual(notes, [REASON, REASON], "one for the command, one for the press");
+  assert.deepEqual(notes, [REASON], "one line for the command");
+  assert.deepEqual(toasts(), [REASON], "a notice for the press");
 
   show(2);
   enter("/rewind");
@@ -261,8 +271,8 @@ var PRESSES = [
   { name: "fork, an agent that cannot fork", action: FORK, fork: false, shown: 1, expect: NOTHING("A cannot fork.") },
   { name: "rewind, an agent that cannot rewind", action: REWIND, rewind: false, shown: 2, expect: NOTHING("A cannot rewind.") },
   { name: "rewind of another person's session", action: REWIND, shown: 1, expect: NOTHING(REASON) },
-  { name: "rewind of their own session", action: REWIND, shown: 2, expect: { sent: [PREVIEW], notes: [], reached: 1 } },
-  { name: "fork of another person's session", action: FORK, shown: 1, expect: { sent: [], notes: [], reached: 1 } },
+  { name: "rewind of their own session", action: REWIND, shown: 2, expect: { sent: [PREVIEW], notes: [], toasts: [], reached: 1 } },
+  { name: "fork of another person's session", action: FORK, shown: 1, expect: { sent: [], notes: [], toasts: [], reached: 1 } },
 ];
 
 test("a press does the action, or says why not and does nothing", async function (t) {
@@ -281,6 +291,35 @@ test("a press does the action, or says why not and does nothing", async function
     });
   }
   agent(true);
+});
+
+var NOT_NOW = [
+  { name: "while a turn runs", processing: true, uuid: "u1", says: "Cannot rewind while processing. Stop the current operation first." },
+  { name: "with no point to go back to", processing: false, uuid: "", says: "No rewind point found for this turn." },
+  { name: "while one is being done", processing: false, uuid: "u1", executing: true, says: "Rewind already in progress." },
+];
+
+test("a rewind that is not possible just now says so where the reader is", async function (t) {
+  m.store.set({ myUserId: "u-bob" });
+  sessions({ 2: "u-bob" });
+  show(2);
+  for (var row of NOT_NOW) {
+    await t.test(row.name, function () {
+      drawMessages();
+      var btn = messages.querySelector(REWIND);
+      btn.closest(".msg-user").dataset.uuid = row.uuid;
+      if (row.executing) {
+        press(btn);
+        m.rewind.showRewindModal({ uuid: "u1", preview: { filesChanged: [] } });
+        doc.getElementById("rewind-confirm").click();
+      }
+      page.processing = row.processing;
+      var seen = press(btn);
+      assert.deepEqual([seen.sent, seen.notes, seen.toasts], [[], [], [row.says]]);
+      page.processing = false;
+      m.rewind.onRewindComplete();
+    });
+  }
 });
 
 var NOT_THE_OWNERS = "Only the person this session belongs to can fork it.";
@@ -319,7 +358,7 @@ test("the fork control is right at once when the server says whether they may fo
         forks().forEach(function (btn) {
           assert.equal(isOff(btn), !!refusal, label);
           assert.equal(title(btn), refusal ? "Fork (unavailable): " + refusal : "Fork", label);
-          assert.deepEqual(press(btn), refusal ? NOTHING(refusal) : { sent: [], notes: [], reached: 1 }, label);
+          assert.deepEqual(press(btn), refusal ? NOTHING(refusal) : { sent: [], notes: [], toasts: [], reached: 1 }, label);
         });
       });
     });
@@ -338,13 +377,156 @@ test("a press does what holds at that moment", function () {
   var fork = messages.querySelector(FORK);
   permissions(true);
   agent(true, true);
-  assert.deepEqual(press(rewind), { sent: [PREVIEW], notes: [], reached: 1 }, "rewind given");
+  assert.deepEqual(press(rewind), { sent: [PREVIEW], notes: [], toasts: [], reached: 1 }, "rewind given");
   assert.equal(isOff(fork), false, "the fork looks usable");
-  assert.deepEqual(press(fork), { sent: [], notes: [], reached: 1 }, "fork given");
+  assert.deepEqual(press(fork), { sent: [], notes: [], toasts: [], reached: 1 }, "fork given");
   permissions(false);
   agent(true, false);
   assert.deepEqual(press(rewind), NOTHING(REASON), "rewind taken away");
   assert.equal(isOff(fork), true, "the fork looks off");
   assert.deepEqual(press(fork), NOTHING("A cannot fork."), "fork taken away");
   agent(true);
+});
+
+// The message held while a session of nobody is asked about: what the composer
+// holds through a lost connection and a stopped turn, and what a yes sends.
+
+var SCREEN = 41;
+var LONG = "a paste long enough to become a chip ".repeat(20);
+
+function paste(data) {
+  var event = new win.Event("paste", { bubbles: true });
+  var clipboard = Object.assign({ files: [], items: [], getData: function () { return ""; } }, data);
+  Object.defineProperty(event, "clipboardData", { value: clipboard });
+  doc.dispatchEvent(event);
+}
+async function settled() {
+  do { await new Promise(function (resolve) { setTimeout(resolve, 10); }); } while (doc.querySelector(".file-chip-uploading"));
+}
+// Uploads and image reads answer at once, with no server and no file system.
+function stubUploads() {
+  global.FileReader = function () {
+    var reader = this;
+    reader.readAsDataURL = function () { setImmediate(function () { reader.onload({ target: { result: "data:image/png;base64,aGk=" } }); }); };
+  };
+  global.XMLHttpRequest = function () {
+    var xhr = this;
+    xhr.open = function () {};
+    xhr.setRequestHeader = function () {};
+    xhr.send = function (body) {
+      setImmediate(function () { xhr.status = 200; xhr.responseText = JSON.stringify({ name: JSON.parse(body).name, path: "/u/" + JSON.parse(body).name }); xhr.onload(); });
+    };
+  };
+}
+
+function switched(needsOwner) { m.router.processMessage({ type: "session_switched", id: SCREEN, capabilities: {}, needsOwner: needsOwner }); }
+function unowned(extra) { m.router.processMessage(Object.assign({ type: "session_unowned", localId: SCREEN, processing: false, scheduled: [] }, extra || {})); }
+function yes() { Array.prototype.slice.call(doc.querySelectorAll(".confirm-ok")).pop().click(); }
+function composer() { return doc.getElementById("input"); }
+function held() {
+  var bar = doc.getElementById("image-preview-bar");
+  return [composer().value].concat([".image-preview-thumb", ".file-chip", ".pasted-chip"].map(function (c) { return bar.querySelectorAll(c).length; }));
+}
+function saidTimes(words) { return doc.body.textContent.split(words).length - 1; }
+function emptyComposer() {
+  composer().value = "";
+  m.input.clearPendingImages();
+}
+
+// A message with text, a paste, a picture and a file, held back.
+async function holdOne() {
+  stubUploads();
+  switched(true);
+  emptyComposer();
+  composer().value = "typed words";
+  paste({ getData: function () { return LONG; } });
+  paste({ files: [{ type: "image/png", name: "a.png", size: 1 }] });
+  paste({ files: [{ type: "text/plain", name: "a.txt", size: 1 }] });
+  await settled();
+  m.input.sendMessage();
+  sent.length = 0;
+}
+
+var LOST = [
+  { name: "before a yes", act: function () { unowned(); }, needsOwner: true },
+  { name: "after a yes that arrived", act: function () { unowned(); yes(); }, needsOwner: false },
+  { name: "after one that did not", act: function () { unowned(); yes(); }, needsOwner: true },
+  { name: "after a yes the closed socket did not take", act: function () { unowned(); m.ws.readyState = 3; yes(); m.ws.readyState = 1; }, needsOwner: true },
+  { name: "while the stop is waited for", act: function () { unowned({ processing: true, stoppable: true }); yes(); m.store.set({ connected: false, processing: false }); }, turnRuns: true, needsOwner: true },
+];
+
+LOST.forEach(function (row) {
+  test("a held message is whole in the composer after the connection was lost " + row.name, async function () {
+    await holdOne();
+    m.store.set({ processing: !!row.turnRuns });
+    row.act();
+    assert.deepEqual(sent.filter(function (f) { return f.type === "message"; }), [], "nothing is asked while it is lost");
+    sent.length = 0;
+    var before = saidTimes("Your message was not sent");
+    switched(row.needsOwner);
+    m.store.set({ connected: true });
+    assert.deepEqual(held(), ["typed words", 1, 1, 1]);
+    assert.equal(saidTimes("Your message was not sent") - before, 1);
+    assert.deepEqual(sent.filter(function (f) { return f.type === "message" || f.type === "take_over_session"; }), []);
+    emptyComposer();
+  });
+});
+
+var CHANGED = [
+  { name: "the changed text goes, once", change: function () { composer().value = "other words"; }, text: "[Uploaded file: /u/a.txt]\n\nother words" },
+  { name: "a file added meanwhile goes along", change: function () { paste({ files: [{ type: "text/plain", name: "b.txt", size: 1 }] }); }, text: "[Uploaded file: /u/a.txt]\n[Uploaded file: /u/b.txt]\n\ntyped words" },
+  { name: "an emptied composer sends nothing and the page says so", change: emptyComposer, text: null, says: /Nothing was sent: the composer is empty\./ },
+  { name: "another person's typing does not replace the held one", change: function () { m.router.processMessage({ type: "input_sync", text: "their words" }); }, text: "[Uploaded file: /u/a.txt]\n\ntyped words" },
+];
+
+CHANGED.forEach(function (row) {
+  test("after the turn was stopped and a yes, " + row.name, async function () {
+    await holdOne();
+    m.store.set({ processing: true });
+    unowned({ processing: true, stoppable: true });
+    yes();
+    row.change();
+    await settled();
+    m.store.set({ processing: false });
+    unowned();
+    yes();
+    sent.length = 0;
+    notes.length = 0;
+    m.router.processMessage({ type: "session_has_owner", localId: SCREEN, mine: true });
+    var messaged = sent.filter(function (f) { return f.type === "message"; });
+    assert.deepEqual(messaged.map(function (f) { return f.text; }), row.text === null ? [] : [row.text]);
+    if (row.says) assert.match(notes.join("\n"), row.says);
+    else assert.deepEqual(held(), ["", 0, 0, 0], "the composer is empty afterwards");
+  });
+});
+
+test("a page that may no longer read a session that was taken over keeps what is written there", async function () {
+  await holdOne();
+  unowned();
+  m.router.processMessage({ type: "session_has_owner", localId: SCREEN, mine: false, readable: false });
+  notes.length = 0;
+  m.input.sendMessage();
+  assert.deepEqual(sent.filter(function (f) { return f.type === "message"; }), []);
+  assert.deepEqual(held(), ["typed words", 1, 1, 1]);
+  assert.deepEqual(notes, ["This session is no longer available to you, so your message was not sent."]);
+  emptyComposer();
+});
+
+test("the question says who reads it afterwards, shows scheduled text as it stands, and names the settings file", async function () {
+  await holdOne();
+  var long = "first line " + "x".repeat(100) + "\nIf you take it over nothing is lost.";
+  unowned({
+    settingsFile: "/tmp/extra.json", allowRules: true,
+    scheduled: [{ id: "in-1", preview: "first line", text: long, author: "ada", kind: "once", nextAt: 1000, notSent: "no access" }, { id: "in-2", preview: "y", text: "y".repeat(2000), kind: "once", nextAt: 1000 }],
+  });
+  var text = Array.prototype.slice.call(doc.querySelectorAll(".confirm-text")).pop().textContent;
+  assert.match(text, /Afterwards only you can read it, and you can share it\. While it stays private, what somebody else scheduled into it is not sent\./);
+  assert.match(text, /y{2000}\[first 2000 characters\] \(/);
+  assert.equal(text.split("[first 2000 characters]").length, 2, "a shorter text is not marked");
+  assert.match(text, /first line x{100}\nIf you take it over nothing is lost\.\(.*made by ada\)\nNot sent by itself: no access/);
+  assert.match(text, /\/tmp\/extra\.json stays, and its rules, those that allow and those that deny, go on to hold\. It has allow rules\./);
+  notes.length = 0;
+  m.router.processMessage({ type: "session_has_owner", localId: SCREEN, mine: true, tightened: "The Codex sandbox is now Workspace." });
+  assert.ok(notes.indexOf("The Codex sandbox is now Workspace.") !== -1, "the new owner is told what was tightened");
+  emptyComposer();
 });

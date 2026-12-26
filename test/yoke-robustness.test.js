@@ -200,6 +200,14 @@ test("7b: removeFavorite works for v1 entries that were migrated (kind still pre
   });
 });
 
+test("an old list naming reserved words is moved over, the others unchanged", function() {
+  withCleanFavorites(function() {
+    var entries = ["__proto__", "constructor", "plain", "constructor"].map(function (name) { return { name: name, addedAt: 1 }; });
+    fs.writeFileSync(FAVORITES_PATH, JSON.stringify({ version: 1, favorites: entries, recents: entries }) + "\n");
+    assert.deepEqual(listFavorites().map(function (f) { return f.name; }), ["__proto__", "constructor", "plain"]);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Test 7c — codex queryHandle uses queryOpts.defaultModel when model is falsy
 //

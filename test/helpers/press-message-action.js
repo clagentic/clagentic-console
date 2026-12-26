@@ -4,8 +4,9 @@
 
 var { JSDOM } = require("jsdom");
 
-// `buttonMarkup` is the action's <button>. Answers what was sent, the notes the
-// conversation got, and how often the press reached the list's other handlers.
+// `buttonMarkup` is the action's <button>. Answers what was sent, what the
+// reader was told (in the conversation or by a notice), and how often the press
+// reached the list's other handlers.
 function pressMessageAction(rewind, buttonMarkup) {
   var doc = new JSDOM('<div id="list"><div class="msg-user" data-uuid="u1">' + buttonMarkup + "</div></div>").window.document;
   var list = doc.getElementById("list");
@@ -18,7 +19,17 @@ function pressMessageAction(rewind, buttonMarkup) {
     addSystemMessage: function (text) { seen.notes.push(text); },
   });
   list.addEventListener("click", function () { seen.reached++; });
-  list.querySelector("button").click();
+  // A notice is drawn into whatever the global document is at the press.
+  var had = { document: globalThis.document, window: globalThis.window };
+  globalThis.document = doc;
+  globalThis.window = doc.defaultView;
+  try {
+    list.querySelector("button").click();
+  } finally {
+    globalThis.document = had.document;
+    globalThis.window = had.window;
+  }
+  doc.querySelectorAll(".overlay-text").forEach(function (el) { seen.notes.push(el.textContent); });
   return seen;
 }
 

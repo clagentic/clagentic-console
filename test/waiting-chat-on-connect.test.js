@@ -186,10 +186,12 @@ var ROWS = [
     },
   },
   {
-    name: "with a second account nobody uses, the waiting message of a shared session comes with the connect, once",
+    name: "with a second account, the author of a text in a shared session gets it and the waiting message with the connect, once each",
     run: function (w) {
       leftByOwner(w, "shared");
-      assert.deepEqual(waiting(w.open({ id: "u1" })), [["still waits", false]]);
+      var back = w.open({ id: "u1" });
+      assert.deepEqual(waiting(back), [["still waits", false]]);
+      assert.deepEqual(kept(back), ["came back"]);
     },
   },
   {
@@ -202,7 +204,7 @@ var ROWS = [
     },
   },
   {
-    name: "somebody else in a shared session is shown the waiting message and not the kept text, and a switch sends both",
+    name: "somebody else in a shared session is shown the waiting message and never the kept text, on a connect and on a switch",
     run: function (w) {
       leftByOwner(w, "shared");
       var other = w.open({ id: "u2" });
@@ -211,7 +213,7 @@ var ROWS = [
       other.frames.length = 0;
       w.ctx.handleMessage(other, { type: "switch_session", id: w.session.localId });
       assert.deepEqual(waiting(other), [["still waits", false]]);
-      assert.deepEqual(kept(other), ["came back"]);
+      assert.deepEqual(kept(other), []);
     },
   },
   {

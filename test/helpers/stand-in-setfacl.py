@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
 # Stands in for setfacl where the host has none: sets the kernel's own access
 # entries, as whoever runs it, so the kernel refuses what it would refuse.
-# Knows -R, -d, -m and -x, with names taken from names.json beside it.
+# Knows -R, -d, -m, -n and -x, with names taken from names.json beside it.
 import json
 import os
 import struct
@@ -37,7 +37,7 @@ def bits(text, path):
     return (4 if 'r' in text else 0) | (2 if 'w' in text else 0) | (1 if 'x' in text or ('X' in text and execute) else 0)
 
 
-def change(path, key, entries, remove):
+def change(path, key, entries, remove, keep_mask):
     acl = read(path, key)
     if acl is None:
         if remove and key == DEFAULT:
@@ -53,7 +53,7 @@ def change(path, key, entries, remove):
         else:
             acl[at] = bits(perms, path)
             given_mask = given_mask or tag == MASK
-    if not given_mask and (MASK, NONE) in acl or any(t in (USER, GROUP) for t, i in acl):
+    if not keep_mask and ((MASK, NONE) in acl or any(t in (USER, GROUP) for t, i in acl)):
         if not given_mask:
             mask = 0
             for (t, i), p in acl.items():
@@ -64,7 +64,7 @@ def change(path, key, entries, remove):
 
 
 def main(argv):
-    recursive = default = False
+    recursive = default = keep_mask = False
     spec, remove, path = None, False, None
     args = iter(argv)
     for arg in args:
@@ -72,6 +72,8 @@ def main(argv):
             recursive = True
         elif arg == '-d':
             default = True
+        elif arg == '-n':
+            keep_mask = True
         elif arg in ('-m', '-x'):
             remove, spec = arg == '-x', next(args)
         elif arg != '--':
@@ -95,9 +97,9 @@ def main(argv):
             return
         try:
             if access:
-                change(where, ACCESS, access, remove)
+                change(where, ACCESS, access, remove, keep_mask)
             if inherited and os.path.isdir(where):
-                change(where, DEFAULT, inherited, remove)
+                change(where, DEFAULT, inherited, remove, keep_mask)
         except OSError as error:
             say(where, error)
 

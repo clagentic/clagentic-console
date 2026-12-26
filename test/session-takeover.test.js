@@ -13,17 +13,20 @@ var path = require("path");
 var harness = require("./access-harness");
 var backgroundTasks = require("../lib/session-background-tasks");
 var {
-  standIns, codexTurn, claudeTurn, contextOf, browser, bridgeNames, bridge,
+  standIns, codexTurn, claudeTurn, claudeQueries, threadCalls, contextOf, browser, bridgeNames, bridge,
 } = require("./helpers/session-browser");
 
 var H = null;
 var realLog = console.log;
 var seq = 0;
 var PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+// What the daemon would answer for the server and for each project's switches.
+var permissionSettings = {};
+var switchedOn = Object.create(null);
 
 test.before(async function () {
   console.log = function () {};
-  var projects = ["view", "write", "turn", "plain", "two", "armed", "fresh", "gone", "one", "owned"];
+  var projects = ["view", "write", "turn", "plain", "two", "armed", "fresh", "gone", "one", "owned", "private", "loop", "choices", "codex", "deleting", "last", "scheduled", "grants"];
   H = await harness.start({
     users: [
       { key: "ada", username: "ada", role: "admin" },
@@ -31,6 +34,10 @@ test.before(async function () {
       { key: "uma", username: "uma", permissions: { sessionDelete: true } },
     ],
     projects: projects.map(function (slug) { return { slug: slug, visibility: "public", ownerKey: "uma" }; }),
+    serverOpts: {
+      onGetPermissionSettings: function () { return permissionSettings; },
+      onGetProjectMcpServers: function (slug) { return (switchedOn[slug] || []).slice(); },
+    },
     beforeServer: standIns,
   });
 });
@@ -212,8 +219,8 @@ test("of two administrators who say yes the first owns it and the second is told
   await ask(ada, takeOver(session), "session_has_owner");
   var told = await abe.waitFor(function (m) { return m.type === "session_has_owner"; });
   assert.equal(told.mine, false);
-  var second = await ask(abe, takeOver(session), "session_has_owner");
-  assert.equal(second.mine, false);
+  var second = await ask(abe, takeOver(session), "session_takeover_refused");
+  assert.equal(second.text, "This session is not available.");
   assert.equal(session.ownerId, H.people.ada.id);
   assert.equal(recorded(session).length, 1);
 });
@@ -356,6 +363,308 @@ var AFTER_DELETION = [
   });
 });
 
+test("a session that is taken over is its new owner's alone until they share it", async function () {
+  var sm = contextOf(H, "private").sm;
+  var session = seed("private", null, { vendor: "claude" });
+  var ada = await open("private", "ada", session);
+  var abe = await open("private", "abe", session);
+  abe.inbox.length = 0;
+  await ask(ada, takeOver(session), "session_has_owner");
+  await idle();
+  assert.equal(stored("private", session).meta.sessionVisibility, "private");
+  assert.equal(of(abe, "session_has_owner")[0].mine, false, "the second administrator is told");
+  assert.deepEqual([of(ada, "session_has_owner")[0].readable, of(abe, "session_has_owner")[0].readable], [undefined, false]);
+  assert.equal(abe.inbox.filter(function (m) { return m.type === "error" && m.text === "This session is not available."; }).length, 1, "and is no longer on it");
+  abe.inbox.length = 0;
+  sm.sendAndRecord(session, { type: "delta", text: "after the taking over" });
+  var uma = await open("private", "uma", session);
+  uma.send({ type: "message", text: "let me in" });
+  await idle();
+  assert.equal(JSON.stringify(abe.inbox).indexOf("after the taking over"), -1);
+  assert.equal(JSON.stringify(uma.inbox).indexOf(session.title), -1, "a member neither sees nor opens it");
+  assert.equal(recorded(session).length, 1, "nor writes into it");
+  ada.send({ type: "set_session_visibility", sessionId: session.localId, visibility: "shared" });
+  await idle();
+  assert.equal(session.sessionVisibility, "shared");
+});
+
+test("a loop's session that is taken over asks before a tool runs, and the loop's others do not change", async function () {
+  var loop = { active: true, iteration: 1, role: "coder", loopId: "loop_2" };
+  var session = seed("loop", null, { vendor: "claude" });
+  var other = seed("loop", null, { vendor: "claude" });
+  // What the loop left in memory on each, and a turn of the finished round.
+  var ended = 0;
+  [session, other].forEach(function (s) {
+    Object.assign(s, { loop: Object.assign({}, loop), loopSettings: { permissionMode: "acceptEdits", disableAllHooks: true }, singleTurn: true, onQueryComplete: function () { ended++; } });
+  });
+  var round = (await claudeTurn(H, "loop", session)).adapterOptions.CLAUDE;
+  assert.deepEqual([round.permissionMode, round.settings.disableAllHooks], ["acceptEdits", true]);
+  session.queryInstance.close();
+  for (var j = 0; j < 50 && session.queryInstance; j++) await harness.settle(20);
+  session.acceptEditsAfterStart = true;
+  ended = 0;
+  var ada = await open("loop", "ada", session);
+  await ask(ada, takeOver(session), "session_has_owner");
+  var shown = of(ada, "config_state").pop();
+  var before = claudeQueries.length;
+  ada.send({ type: "message", text: "my turn" });
+  for (var i = 0; i < 50 && claudeQueries.length === before; i++) await harness.settle(20);
+  var mine = claudeQueries[before].opts.adapterOptions.CLAUDE;
+  assert.deepEqual([shown.mode, mine.permissionMode, (mine.settings || {}).disableAllHooks], ["default", undefined, undefined]);
+  claudeQueries[before].opts.canUseTool("Bash", { command: "rm -r build" }, { toolUseID: "loop-tool" });
+  var asked = await ada.waitFor(function (m) { return m.type === "prompt_request"; });
+  assert.equal(asked.kind, "permission");
+  session.queryInstance.close();
+  await idle();
+  assert.equal(ended, 0, "the loop's handler is not set off");
+  assert.deepEqual([other.loop, other.loopSettings.disableAllHooks, other.singleTurn, typeof other.onQueryComplete], [loop, true, true, "function"]);
+});
+
+test("what somebody else allowed or chose for a session does not go over to its new owner", async function () {
+  var sm = contextOf(H, "choices").sm;
+  sm._savedDefaultMode = "default";
+  var file = path.join(H.home, "extra-settings.json");
+  fs.writeFileSync(file, JSON.stringify({ permissions: { allow: ["Bash"], deny: ["WebFetch"] } }));
+  var session = seed("choices", null, { vendor: "claude", permissionMode: "acceptEdits", settingsFile: file });
+  session.allowedTools = { Bash: true };
+  var ada = await open("choices", "ada", session);
+  var question = await ask(ada, { type: "message", text: "hi" }, "session_unowned");
+  assert.deepEqual([question.settingsFile, question.allowRules], [file, true]);
+  await ask(ada, takeOver(session), "session_has_owner");
+  var meta = stored("choices", session).meta;
+  assert.deepEqual([Object.keys(session.allowedTools), meta.allowedTools, meta.permissionMode, meta.settingsFile], [[], undefined, "default", file]);
+});
+
+// A tool of a host's server and one of a browser's server, of two names.
+var GRANTED = [["stand", "ping"], ["mine", "browser_only"]];
+
+async function reportBrowser(c) {
+  c.send({ type: "mcp_servers_available", hostConnected: true, servers: [
+    { name: "mine", tools: [{ name: "browser_only", description: "d", inputSchema: { type: "object", properties: {} } }] },
+  ] });
+  await idle();
+}
+
+// Calls both tools of a started agent. A call the person is asked about reads
+// "asked", and its card is answered with `decision` on their page.
+async function callBoth(query, c, decision) {
+  var out = [];
+  for (var pair of GRANTED) {
+    c.inbox.length = 0;
+    var answered = query.canUseTool("mcp__" + pair[0] + "__" + pair[1], {}, { toolUseID: "grant-" + (++seq), mcpServer: { name: pair[0], source: "sdk" } });
+    var early = await Promise.race([answered, idle().then(function () { return null; })]);
+    out.push(early ? early.behavior : "asked");
+    if (early) continue;
+    var card = await c.waitFor(function (m) { return m.type === "prompt_request"; });
+    c.send({ type: "permission_response", requestId: card.requestId, decision: decision });
+    await answered;
+  }
+  return out;
+}
+
+// The agent the owner's next message starts.
+async function startedBy(c) {
+  var before = claudeQueries.length;
+  c.send({ type: "message", text: "call them" });
+  for (var i = 0; i < 100 && claudeQueries.length === before; i++) await harness.settle(20);
+  return claudeQueries[before].opts;
+}
+
+test("\"Allow for session\" for a host's tool server and a browser's does not go over to a new owner, also after a restart", async function () {
+  require("./helpers/mcp-stand-in").writeConfig(["stand"]);
+  switchedOn.grants = ["stand", "mine"];
+  permissionSettings = { autoApproveReadOnly: false };
+  // The yeses are given while the session is one person's, whose browser it has.
+  var session = seed("grants", "abe", { vendor: "claude" });
+  var abe = await open("grants", "abe", session);
+  await reportBrowser(abe);
+  await abe.waitFor(function (m) {
+    return m.type === "mcp_servers_state" && m.servers.some(function (s) { return s.name === "stand" && !s.hostDown; });
+  });
+  var query = await claudeTurn(H, "grants", session);
+  assert.deepEqual(await callBoth(query, abe, "allow_always"), ["asked", "asked"]);
+  assert.deepEqual(await callBoth(query, abe, "deny"), ["allow", "allow"], "both yeses hold");
+  assert.deepEqual(Object.keys(session.allowedTools).sort(), ["browser:mcp__mine__browser_only", "mcp__stand__ping"]);
+  session.queryInstance.close();
+  await idle();
+  delete session.ownerId;
+  contextOf(H, "grants").sm.saveSessionFile(session);
+  abe.ws.close();
+
+  var ada = await open("grants", "ada", session);
+  await reportBrowser(ada);
+  await ask(ada, takeOver(session), "session_has_owner");
+  assert.deepEqual(await callBoth(await startedBy(ada), ada, "deny"), ["asked", "asked"]);
+  assert.deepEqual((await ask(ada, { type: "list_session_grants" }, "session_grants")).grants, []);
+  assert.equal(stored("grants", session).meta.allowedTools, undefined);
+
+  // The project is loaded anew from what is on disk.
+  session.queryInstance.close();
+  await idle();
+  ada.ws.close();
+  H.relay.removeProject("grants");
+  H.relay.addProject(H.dirs.grants, "grants", "grants", null, H.people.uma.id);
+  var sm = contextOf(H, "grants").sm;
+  var again = Array.from(sm.sessions.values()).filter(function (s) { return s.cliSessionId === session.cliSessionId; })[0];
+  assert.equal(again.ownerId, H.people.ada.id);
+  var back = await open("grants", "ada", again);
+  await reportBrowser(back);
+  await back.waitFor(function (m) {
+    return m.type === "mcp_servers_state" && m.servers.some(function (s) { return s.name === "stand" && !s.hostDown; });
+  });
+  assert.deepEqual(await callBoth(await startedBy(back), back, "deny"), ["asked", "asked"]);
+  assert.deepEqual((await ask(back, { type: "list_session_grants" }, "session_grants")).grants, []);
+  assert.equal(stored("grants", again).meta.allowedTools, undefined);
+  again.queryInstance.close();
+  permissionSettings = {};
+});
+
+// The permission mode of a session of nobody, the project's default (`saved`),
+// and the one the new owner gets. `loop` is a mode a loop set for itself.
+var MODES = [
+  { name: "plan, under a default of acceptEdits", own: "plan", saved: "acceptEdits", holds: "plan" },
+  { name: "default, under a default of acceptEdits", own: "default", saved: "acceptEdits", holds: "default" },
+  { name: "plan, under a default of auto", own: "plan", saved: "auto", holds: "plan" },
+  { name: "default, under a default of auto", own: "default", saved: "auto", holds: "default" },
+  { name: "auto, under a default of default", own: "auto", saved: "default", holds: "default" },
+  { name: "acceptEdits, under a default of default", own: "acceptEdits", saved: "default", holds: "default" },
+  { name: "none of its own", own: undefined, saved: "acceptEdits", holds: "acceptEdits" },
+  { name: "a loop's session, whose loop ran in another", own: "acceptEdits", loop: "plan", saved: "default", holds: "default" },
+];
+
+MODES.forEach(function (row) {
+  test("taking over keeps the less approving mode: " + row.name, async function () {
+    var sm = contextOf(H, "choices").sm;
+    var session = seed("choices", null, { vendor: "claude" });
+    sm._savedDefaultMode = sm.currentPermissionMode = row.saved;
+    session.permissionMode = row.own;
+    if (row.loop) Object.assign(session, { loopSettings: { permissionMode: row.loop }, _loopPermissionMode: row.loop });
+    var ada = await open("choices", "ada", session);
+    await ask(ada, takeOver(session), "session_has_owner");
+    await idle();
+    var shown = of(ada, "config_state").pop();
+    var before = claudeQueries.length;
+    ada.send({ type: "message", text: "my turn" });
+    for (var i = 0; i < 50 && claudeQueries.length === before; i++) await harness.settle(20);
+    var started = claudeQueries[before].opts.adapterOptions.CLAUDE.permissionMode || "default";
+    sm._savedDefaultMode = sm.currentPermissionMode = "default";
+    assert.deepEqual([stored("choices", session).meta.permissionMode, shown.mode, started], [row.holds, row.holds, row.holds]);
+  });
+});
+
+// The Codex sandbox and approval policy of a session of nobody, and the ones a
+// new session of the project would get (`saved`, else the built-in ones).
+var CODEX_ACCESS = [
+  { name: "looser than the built-in default", own: ["danger-full-access", "never"], holds: ["workspace-write", "on-request"], told: /sandbox is now Workspace.*approval policy is now Ask/ },
+  { name: "of a session whose agent is Claude, which is told of none", vendor: "claude", own: ["danger-full-access", "never"], holds: ["workspace-write", "on-request"] },
+  { name: "tighter than it", own: ["read-only", "untrusted"], holds: ["read-only", "untrusted"] },
+  { name: "equal to it", own: ["workspace-write", "on-request"], holds: ["workspace-write", "on-request"] },
+  { name: "empty", own: [undefined, undefined], holds: ["workspace-write", "on-request"] },
+  { name: "of a value nobody knows", own: ["everything", "on-request"], holds: ["workspace-write", "on-request"], told: /sandbox is now Workspace/ },
+  { name: "one looser and one tighter than the saved default", saved: ["read-only", "never"], own: ["workspace-write", "untrusted"], holds: ["read-only", "untrusted"], told: /sandbox is now Read Only/ },
+  { name: "looser than a saved default that is loose too", saved: ["workspace-write", "never"], own: ["danger-full-access", "never"], holds: ["workspace-write", "never"], told: /sandbox is now Workspace/ },
+];
+
+CODEX_ACCESS.forEach(function (row) {
+  test("taking over keeps the tighter Codex access: " + row.name, async function () {
+    var sm = contextOf(H, "codex").sm;
+    var session = seed("codex", null, { vendor: row.vendor || "codex" });
+    sm._savedDefaultCodexSandbox = row.saved ? row.saved[0] : null;
+    sm._savedDefaultCodexApproval = row.saved ? row.saved[1] : null;
+    session.codexSandbox = row.own[0];
+    session.codexApproval = row.own[1];
+    session.codexWebSearch = "live";
+    var ada = await open("codex", "ada", session);
+    ada.inbox.length = 0;
+    var answer = await ask(ada, takeOver(session), "session_has_owner");
+    await idle();
+    var meta = stored("codex", session).meta;
+    assert.deepEqual([meta.codexSandbox, meta.codexApproval, meta.codexWebSearch], row.holds.concat("live"));
+    var shown = of(ada, "codex_config").pop();
+    assert.deepEqual([shown.sandbox, shown.approval], row.holds);
+    if (row.told) assert.match(answer.tightened || "", row.told);
+    else assert.equal(answer.tightened, undefined);
+  });
+});
+
+test("Codex is told the tighter access before the new owner's first turn, on a conversation it holds", async function () {
+  var sm = contextOf(H, "codex").sm;
+  sm._savedDefaultCodexSandbox = null;
+  sm._savedDefaultCodexApproval = null;
+  var session = seed("codex", null, { vendor: "codex" });
+  session.codexSandbox = "danger-full-access";
+  session.codexApproval = "never";
+  var loaded = await codexTurn(H, "codex", session);
+  assert.equal(loaded.call.params.sandbox, "danger-full-access");
+  session.isProcessing = false;
+  var ada = await open("codex", "ada", session);
+  var other = await open("codex", "abe", session);
+  other.inbox.length = 0;
+  var before = threadCalls("thread/resume").length;
+  await ask(ada, takeOver(session), "session_has_owner");
+  ada.send({ type: "message", text: "mine now" });
+  for (var i = 0; i < 100 && threadCalls("thread/resume").length === before; i++) await harness.settle(20);
+  var told = threadCalls("thread/resume")[before].params;
+  assert.deepEqual([told.sandbox, told.approvalPolicy], ["workspace-write", "on-request"]);
+  assert.deepEqual(of(other, "session_has_owner").map(function (m) { return m.tightened; }), [undefined], "nobody else is told");
+});
+
+// Who is moved when the session on screen is deleted: the person who deleted it,
+// whoever opened a session last.
+["delete_session", "bulk_delete_sessions"].forEach(function (type) {
+  test("after " + type + " of the session on their screen a person is moved, and nobody else", async function () {
+    var sm = contextOf(H, "deleting").sm;
+    var mine = seed("deleting", "ada");
+    var theirs = seed("deleting", "abe");
+    var ada = await open("deleting", "ada", mine);
+    var abe = await open("deleting", "abe", theirs);
+    ada.inbox.length = 0;
+    abe.inbox.length = 0;
+    ada.send(type === "delete_session" ? { type: type, id: mine.localId } : { type: type, sessionIds: [mine.localId, seed("deleting", "ada").localId] });
+    await idle();
+    var shown = of(ada, "session_switched").pop();
+    assert.ok(shown && sm.sessions.has(shown.id), "put into a session that is there");
+    assert.deepEqual(of(abe, "session_switched"), []);
+    ada.ws.close();
+    abe.ws.close();
+    await idle();
+  });
+});
+
+test("deleting the last session from a page whose own was deleted elsewhere leaves a new one", async function () {
+  var sm = contextOf(H, "last").sm;
+  var one = seed("last", "ada");
+  var two = seed("last", "ada");
+  var first = await open("last", "ada", one);
+  var second = await open("last", "ada", two);
+  assert.deepEqual([...sm.sessions.keys()].slice(-2), [one.localId, two.localId]);
+  [...sm.sessions.keys()].slice(0, -2).forEach(function (id) { sm.deleteSessionQuiet(id); });
+  assert.equal(sm.sessions.size, 2);
+  second.send({ type: "delete_session", id: one.localId });
+  await idle();
+  first.send({ type: "delete_session", id: two.localId });
+  await idle();
+  assert.deepEqual([...sm.sessions.values()].map(function (s) { return s.ownerId; }), [H.people.ada.id]);
+});
+
+test("what somebody else scheduled is not sent into a session that was taken over and stays private", async function () {
+  var service = H.relay.scheduledInput;
+  var session = seed("scheduled", null, { vendor: "claude" });
+  var made = service.create("scheduled", { target: { sessionId: String(session.localId), sessionIdKind: "console" }, session: session, kind: "once", text: "theirs", createdBy: "test", at: Date.now() + 1500, authorId: H.people.abe.id, authorName: "abe" });
+  assert.equal(made.ok, true, made.reason);
+  var ada = await open("scheduled", "ada", session);
+  await ask(ada, takeOver(session, [made.record.id]), "session_has_owner");
+  await harness.settle(1600);
+  service.tick();
+  var armed = function () { return service.armedForSession("scheduled", session)[0]; };
+  for (var i = 0; i < 50 && !(armed() || {}).notSent; i++) await harness.settle(20);
+  assert.match((armed() || {}).notSent || "", /session/);
+  // And the new owner's list of scheduled texts holds it, with that reason.
+  var listed = await ask(ada, { type: "scheduled_input_list_request" }, "scheduled_input_list");
+  assert.deepEqual(listed.inputs.map(function (i) { return [i.text, i.notSent]; }), [["theirs", armed().notSent]]);
+  assert.equal(recorded(session).length, 1);
+});
+
 test("others open and write into a session that has an owner with no question", async function () {
   var session = seed("owned", "uma", { vendor: "claude" });
   var ada = await open("owned", "ada", session);
@@ -388,6 +697,7 @@ test("with one user, opening or writing into a session of nobody takes no questi
   assert.deepEqual(of(c, "session_unowned"), []);
   assert.equal(recorded(written).length, 2);
   assert.equal(written.ownerId, H.people.ada.id);
+  assert.equal(written.sessionVisibility, "shared");
 });
 
 test("without users, a session of nobody is written into and stays nobody's", async function () {

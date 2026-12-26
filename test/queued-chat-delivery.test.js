@@ -299,17 +299,17 @@ test("only a uuid is accepted as a message id", function () {
 // ------------------------------------------------------------ the message handler
 
 // Runs the real user-message handler over a real session manager with a fake agent.
-async function harness(sdkOver) {
+async function harness(sdkOver, sendEach) {
   var tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "queued-chat-"));
   var origHome = process.env.CLAGENTIC_HOME;
   process.env.CLAGENTIC_HOME = tmpHome;
   var reload = ["../lib/config", "../lib/sessions", "../lib/utils"];
   reload.forEach(function (m) { delete require.cache[require.resolve(m)]; });
   var noop = function () {};
-  var out = { toSender: [], toSession: [], toOthers: [], pushed: [], cancelled: [], toWs: [] };
+  var out = { toSender: [], toSession: [], toOthers: [], pushed: [], cancelled: [], toWs: [], broadcast: [] };
   // Every frame the session manager sends to one socket (a session shown), by socket.
   function recordTo(to, obj) { out.toWs.push({ ws: to, obj: obj }); }
-  var sm = require("../lib/sessions").createSessionManager({ cwd: tmpHome, send: noop, sendTo: recordTo, sendEach: noop });
+  var sm = require("../lib/sessions").createSessionManager({ cwd: tmpHome, send: function (obj) { out.broadcast.push(obj); }, sendTo: recordTo, sendEach: sendEach || noop });
   var session = sm.createSessionRaw({});
   session.cliSessionId = "queued-chat-1";
   session.vendor = "claude";
@@ -326,7 +326,7 @@ async function harness(sdkOver) {
     pushMessage: function (s, text, images, initiator, messageId) { out.pushed.push({ text: text, messageId: messageId }); },
     startQuery: noop,
   }, sdkOver || {});
-  var handler = require("../lib/project-user-message").attachUserMessage({
+  function attach(sm, session) { return require("../lib/project-user-message").attachUserMessage({
     cwd: tmpHome, slug: "p", osUsers: false, sm: sm, sdk: sdk, nm: {}, tm: {},
     send: noop,
     sendTo: function (to, obj) { out.toSender.push(obj); },
@@ -334,6 +334,7 @@ async function harness(sdkOver) {
     sendToSessionOthers: function (w, id, obj) { out.toOthers.push(obj); },
     clients: clients, opts: {}, usersModule: {},
     getSessionForWs: function () { return session; },
+    canViewSession: function (from, s) { return !from._clagenticUser || require("../lib/users").canAccessSession(from._clagenticUser.id, s, { visibility: "public" }); },
     getLinuxUserForSession: function () { return null; },
     ensureProjectAccessForSession: function () { return null; },
     getOsUserInfoForWs: noop, hydrateImageRefs: function (m) { return m; }, saveImageFile: noop, imagesDir: tmpHome,
@@ -342,7 +343,8 @@ async function harness(sdkOver) {
     scheduledInput: {},
     loadContextSources: function () { return []; }, saveContextSources: noop,
     adapter: { renameSession: function () { return Promise.resolve(); } },
-  });
+  }); }
+  var handler = attach(sm, session);
   return {
     out: out, session: session, ws: ws, sm: sm, clients: clients, tmpHome: tmpHome,
     // A second tab on the same session: its own socket, shown the session, viewing it.
@@ -355,7 +357,8 @@ async function harness(sdkOver) {
       var rsm = require("../lib/sessions").createSessionManager({ cwd: tmpHome, send: noop, sendTo: function (to, obj) { shown.push({ ws: to, obj: obj }); }, sendEach: noop });
       var again = null;
       rsm.sessions.forEach(function (s) { if (s.cliSessionId === session.cliSessionId) again = s; });
-      return { sm: rsm, session: again, shown: shown };
+      var rehandled = attach(rsm, again);
+      return { sm: rsm, session: again, shown: shown, send: function (from, msg) { rehandled.handleUserMessage(from, msg); } };
     },
     records: function () { return session.history.filter(function (h) { return h.type === "user_message"; }); },
     delivered: function () { return out.toSession.filter(function (m) { return m.type === "message_delivered"; }); },
@@ -1515,4 +1518,115 @@ test("a message typed after the Stop stays queued, and a second Stop during its 
     assert.equal(queuedChat.has(h.session, ID_C), false);
     assert.deepEqual(droppedReplies(h).map(function (m) { return [m.messageId, m.cause]; }), [[ID_C, "stopped"]]);
   } finally { h.done(); }
+});
+
+// A text that comes back belongs to the person who wrote it. "a" writes, "b" has
+// the same shared session open.
+async function twoPeople(sdkOver) {
+  var pages = ["a", "b"].map(function (id) {
+    var page = { id: id, got: [], readyState: 1, _clagenticUser: { id: id }, send: function (data) { page.got.push(JSON.parse(data)); } };
+    return page;
+  });
+  var h = await harness(sdkOver, function (fn) { pages.forEach(function (page) { fn(page); }); });
+  h.session.ownerId = "a";
+  pages.forEach(function (page) { page._clagenticActiveSession = h.session.localId; });
+  h.a = pages[0];
+  h.b = pages[1];
+  return h;
+}
+function madePrivate(h) { h.session.sessionVisibility = "private"; }
+function removed(h) { h.b._clagenticEnded = true; }
+
+// "a" wrote it, "b" takes it back and may no longer read the session by the time the agent answers.
+async function takenBack(h, wantsText) {
+  h.sendFrom(h.a, { type: "message", text: "of a", messageId: ID_A });
+  h.sendFrom(h.b, { type: "cancel_queued_message", messageId: ID_A, wantsText: wantsText });
+  await settle();
+  assert.deepEqual(h.out.toSender.filter(function (m) { return m.text !== undefined; }), [], "b is sent no text");
+  assert.deepEqual(queuedChat.parked(h.session, h.a).map(function (p) { return p.text; }), wantsText ? ["of a"] : []);
+  var toA = handBacks(h.a).concat(h.out.toSession.filter(function (m) { return m.type === "queued_message_cancelled"; }));
+  if (wantsText) assert.deepEqual(handedBack(toA.map(function (m) { return { ws: h.a, obj: m }; }), h.a).map(function (m) { return m.text; }), ["of a"]);
+  else assert.deepEqual(toA.map(function (m) { return [m.messageId, m.result, m.text]; }), [[ID_A, "cancelled", undefined]]);
+}
+
+function handBacks(page) { return page.got.filter(function (m) { return m.type === "queued_message_cancelled"; }); }
+function shownTo(h, frames, page) { return handedBack(frames, page).map(function (m) { return [m.text, m.author]; }); }
+
+[
+  { name: "a query that closes: the author gets the text, the other page only drops its item", run: function (h) {
+    h.sendFrom(h.a, { type: "message", text: "of a", messageId: ID_A });
+    queuedChat.dropAll(h.session);
+    assert.deepEqual(handBacks(h.a).map(function (m) { return [m.result, m.text, m.author]; }), [["dropped", "of a", undefined]]);
+    assert.deepEqual(handBacks(h.b), [{ type: "queued_message_cancelled", messageId: ID_A, result: "cancelled" }]);
+    assert.deepEqual(h.out.toSession.filter(function (m) { return m.text === "of a"; }), []);
+  } },
+  { name: "the other person is shown nothing and removes nothing, and the author's acknowledgement removes it after a restart", run: function (h) {
+    h.sendFrom(h.a, { type: "message", text: "of a", messageId: ID_A });
+    queuedChat.dropAll(h.session);
+    h.sm.switchSession(h.session.localId, h.b);
+    h.sendFrom(h.b, ackFrame([ID_A]));
+    assert.deepEqual(shownTo(h, h.out.toWs, h.b), []);
+    var r = h.restart();
+    r.sm.switchSession(r.session.localId, h.b);
+    r.sm.switchSession(r.session.localId, h.a);
+    assert.deepEqual(shownTo(h, r.shown, h.b), []);
+    assert.deepEqual(shownTo(h, r.shown, h.a), [["of a", undefined]]);
+    r.send(h.a, ackFrame([ID_A]));
+    assert.deepEqual(queuedChat.parked(r.session, h.a), []);
+  } },
+  { name: "a console without users: a record with no author goes to every page", run: function (h) {
+    queuedChat.loadParked(h.session, [{ messageId: ID_A, text: "written before", pastes: [], imageCount: 0 }]);
+    h.sm.switchSession(h.session.localId, h.b);
+    h.sm.switchSession(h.session.localId, h.a);
+    assert.deepEqual(shownTo(h, h.out.toWs, h.a).concat(shownTo(h, h.out.toWs, h.b)), [["written before", undefined], ["written before", undefined]]);
+  } },
+  { name: "an author who may no longer read the session: nobody else gets it and the record stays", run: function (h) {
+    h.sendFrom(h.a, { type: "message", text: "of a", messageId: ID_A });
+    queuedChat.dropAll(h.session);
+    h.session.ownerId = "b";
+    h.session.sessionVisibility = "private";
+    h.sm.switchSession(h.session.localId, h.b);
+    h.sendFrom(h.b, ackFrame([ID_A]));
+    assert.deepEqual(shownTo(h, h.out.toWs, h.b), []);
+    assert.deepEqual(h.out.toWs.filter(function (f) { return f.ws === h.b && f.obj.type === "error"; }), []);
+    assert.equal(queuedChat.parked(h.session, h.a).length, 1);
+  } },
+  { name: "a console that has no users any more: a page without a user gets the text, live and on a show, and may acknowledge it", run: function (h) {
+    h.sendFrom(h.a, { type: "message", text: "of a", messageId: ID_A });
+    delete h.b._clagenticUser;
+    queuedChat.dropAll(h.session);
+    assert.deepEqual(handBacks(h.b).map(function (m) { return [m.result, m.text, m.author]; }), [["dropped", "of a", undefined]]);
+    h.sm.switchSession(h.session.localId, h.b);
+    assert.deepEqual(shownTo(h, h.out.toWs, h.b), [["of a", undefined]]);
+    h.sendFrom(h.b, ackFrame([ID_A]));
+    assert.deepEqual(queuedChat.parked(h.session, h.b), []);
+  } },
+  { name: "a switch with no page of its own sends no text that has an author", run: function (h) {
+    h.sendFrom(h.a, { type: "message", text: "of a", messageId: ID_A });
+    queuedChat.dropAll(h.session);
+    h.sm.switchSession(h.session.localId, null);
+    assert.ok(h.out.broadcast.length > 0, "the switch was sent");
+    assert.deepEqual(h.out.broadcast.filter(function (m) { return m.text === "of a"; }), []);
+    assert.equal(queuedChat.parked(h.session, h.a).length, 1);
+  } },
+  { name: "no frame to any page holds an author", run: function (h) {
+    h.sendFrom(h.a, { type: "message", text: "of a", messageId: ID_A });
+    h.sm.switchSession(h.session.localId, h.a);
+    h.sm.switchSession(h.session.localId, h.b);
+    queuedChat.dropAll(h.session);
+    h.sm.switchSession(h.session.localId, h.a);
+    var frames = h.a.got.concat(h.b.got, h.out.toSession, h.out.toOthers, h.out.toSender, h.out.broadcast, h.out.toWs.map(function (f) { return f.obj; }));
+    assert.ok(frames.some(function (m) { return m.type === "queued_message_tracked" && m.text === "of a"; }), "drawn as queued");
+    assert.deepEqual(frames.filter(function (m) { return "author" in m; }), []);
+  } },
+  { name: "a session made private while the other person's Edit is answered", meanwhile: madePrivate, run: function (h) { return takenBack(h, true); } },
+  { name: "a person removed while their Edit is answered", meanwhile: removed, run: function (h) { return takenBack(h, true); } },
+  { name: "a person removed while their plain Cancel is answered: the author's page is told the item is gone", meanwhile: removed, run: function (h) { return takenBack(h, false); } },
+].forEach(function (row) {
+  test("returned text goes to its author: " + row.name, async function () {
+    var h = null;
+    // What happens to the other person while the agent answers a withdrawal.
+    h = await twoPeople(row.meanwhile && { cancelQueuedMessage: function () { row.meanwhile(h); return Promise.resolve(true); } });
+    try { await row.run(h); } finally { h.done(); }
+  });
 });

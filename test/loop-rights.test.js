@@ -9,7 +9,8 @@ var fs = require("fs");
 var path = require("path");
 var harness = require("./access-harness");
 
-var server, engine, ctx, alice, bob, carol, erin, rootUser;
+var server, engine, betaEngine, ctx, alice, bob, carol, erin, rootUser;
+var removedProjects = [];
 
 function allowed() { return { scheduledTasks: true }; }
 
@@ -26,8 +27,9 @@ test.before(async function () {
     beforeServer: function () {
       var mod = require("../lib/project-loop");
       var attach = mod.attachLoop;
-      mod.attachLoop = function (c) { var made = attach(c); if (c.slug === "alpha") engine = made; return made; };
+      mod.attachLoop = function (c) { var made = attach(c); if (c.slug === "alpha" && !engine) engine = made; if (c.slug === "beta") betaEngine = made; return made; };
     },
+    serverOpts: { onRemoveProject: function (slug) { removedProjects.push(slug); return { ok: true }; } },
   });
   server.relay.forEachProject(function (c, slug) { if (slug === "alpha") ctx = c; });
   alice = await server.connect("alpha", "alice");
@@ -443,10 +445,11 @@ test("a loop made through the console says who made it", async function () {
 
 // The loop module alone, with the console's own rights: os-users mode needs a
 // second account for anything that reads a loop's files, and these read none.
-function bareEngine(osUsers, noRights) {
+function bareEngine(osUsers, noRights, prepare) {
   var noop = function () {};
   var said = [];
   var repo = fs.mkdtempSync(path.join(server.home, "bare-"));
+  if (prepare) prepare(repo);
   var made = require("../lib/project-loop").attachLoop({
     cwd: repo, slug: "alpha", osUsers: osUsers,
     rights: noRights ? null : require("../lib/rights").createRights({
@@ -460,6 +463,7 @@ function bareEngine(osUsers, noRights) {
   });
   made.stopTimer();
   made.said = said;
+  made.repo = repo;
   return made;
 }
 
@@ -555,5 +559,518 @@ test("the choice to approve tools goes back when it is not taken", async functio
     });
   } finally {
     globalThis.document = had;
+  }
+});
+
+// --- Values that cannot be used, and records that are set aside ---------------
+
+// One value each that cannot be used, and the field the refusal names.
+var UNUSABLE = [
+  ["name", {}], ["task", 5], ["description", {}], ["prompt", 5], ["promptText", 5], ["judgeText", 5],
+  ["taskId", { toString: 1, valueOf: 1 }], ["linkedTaskId", { toString: 1, valueOf: 1 }],
+  ["maxIterations", 0], ["maxIterations", 101], ["maxIterations", 2.5], ["maxIterations", "3"],
+  ["cron", 5], ["cron", "0 9 * *"], ["cron", "0 9 * * 8"], ["cron", "abc 9 * * *"], ["cron", "5-1 9 * * *"],
+  ["cron", "*/0 9 * * *"], ["cron", "0 9 */-2 * *"], ["cron", "0 9 30 2 *"], ["cron", "0 9 * * " + new Array(97).join("1,") + "1"],
+  ["date", "soon"], ["time", "later"],
+  ["recurrenceEnd", "x"], ["recurrenceEnd", { type: "never" }], ["recurrenceEnd", { type: "until", date: "soon" }],
+  ["recurrenceEnd", { type: "after", count: 0 }], ["intervalEnd", { type: "until", time: "x" }], ["intervalEnd", { type: "after", count: 1.5 }],
+];
+
+// The three requests that bring a record, with a sound one of each.
+var BRINGING = {
+  schedule_create: function () { return { data: { name: "more", cron: "0 4 * * *" } }; },
+  loop_registry_update: function (id) { return { id: id, data: { name: "renamed" } }; },
+  ralph_wizard_complete: function () { return { data: { name: "new", task: "t", mode: "own", promptText: "p", judgeText: "j" } }; },
+};
+
+function formAnswer(person, type, msg) {
+  person.inbox.length = 0;
+  person.send(Object.assign({ type: type, formId: "f" }, msg));
+  return person.waitFor(function (m) { return m.type === "loop_form_result"; }, 1500);
+}
+
+test("a value that cannot be used is refused where it comes in", async function (t) {
+  for (var type of Object.keys(BRINGING)) {
+    for (var row of UNUSABLE) {
+      await t.test(type + " " + row[0] + " " + JSON.stringify(row[1]).slice(0, 30), async function () {
+        var id = seed();
+        setState({});
+        var msg = BRINGING[type](id);
+        msg.data[row[0]] = row[1];
+        var before = snapshot(id);
+        var answer = await formAnswer(alice, type, msg);
+        assert.equal(answer.ok, false);
+        assert.ok(answer.text.indexOf(row[0]) !== -1, answer.text);
+        await harness.settle(20);
+        assert.equal(snapshot(id), before, "nothing changed");
+      });
+    }
+  }
+});
+
+// What the page's form makes, and a cron that says the same within the fields.
+var FROM_THE_FORM = [
+  { data: { cron: "0,30 * * * *", intervalEnd: { type: "after", count: 5 } } },
+  { data: { cron: "0 1,9,17 * * *", intervalEnd: { type: "until", time: "18:00" } } },
+  { data: { cron: "0 9 29-35 * 1" }, same: "0 9 29,30,31 * 1" },
+  // 29 February is timed only within a year of it, on a clock set for the row.
+  { data: { cron: "0 9 29 2 *", date: "2028-02-29", time: "09:00" }, at: new Date(2027, 11, 1).getTime(), runs: new Date(2028, 1, 29, 9, 0).getTime() },
+  { data: { cron: "0 9 29 2 *", date: "2028-02-29", time: "09:00" }, at: new Date(2026, 11, 25).getTime(), runs: null },
+  { data: { cron: "0 9 */45 * *" }, same: "0 9 1 * *" },
+  { data: { cron: "0 9 31 */2 *", maxIterations: 100 } },
+  { data: { cron: "*/1 * * * *", recurrenceEnd: { type: "until", date: "2999-02-29" }, maxIterations: 1 } },
+  { data: { cron: "0 9 * * 1-5", recurrenceEnd: { type: "after", count: 10 }, description: "" } },
+  { data: { date: "2999-02-28", time: "09:00", cron: null, recurrenceEnd: null, intervalEnd: null } },
+];
+
+test("what the form makes is taken, with the same next run", async function (t) {
+  var next = require("../lib/scheduler").nextRunTime;
+  for (var row of FROM_THE_FORM) {
+    await t.test(JSON.stringify(row.data).slice(0, 60), async function (sub) {
+      if (row.at) sub.mock.method(Date, "now", function () { return row.at; });
+      var id = seed();
+      setState({});
+      var answer = await formAnswer(alice, "schedule_create", { data: Object.assign({ name: "of the form" }, row.data) });
+      assert.equal(answer.ok, true, answer.text);
+      var made = engine.loopRegistry.getAll().filter(function (r) { return r.id !== id; })[0];
+      var cron = row.same || row.data.cron;
+      if ("runs" in row) return assert.strictEqual(made.nextRunAt, row.runs);
+      assert.equal(made.nextRunAt, cron ? next(cron, made.createdAt) : new Date(2999, 1, 28, 9, 0).getTime());
+    });
+  }
+});
+
+test("a change is asked only about the values that differ from the stored ones", async function () {
+  var id = seed();
+  setState({});
+  var long = "0 3 * * " + new Array(126).join("1,") + "1";
+  engine.loopRegistry.updateRecord(id, { cron: long, maxIterations: 150 });
+  var answer = await formAnswer(alice, "loop_registry_update", { id: id, data: { name: "renamed", cron: long, maxIterations: 150 } });
+  assert.equal(answer.ok, true, answer.text);
+  assert.equal(recordOf(id).name, "renamed");
+});
+
+function registryFileOf(dir) {
+  return path.join(require("../lib/config").CONFIG_DIR, "loops", require("../lib/utils").encodeCwd(dir) + ".jsonl");
+}
+
+// Alice's two sound schedules and one that is set aside, read as at a start.
+function seedSetAside(engineOf, dir, personId) {
+  var line = JSON.stringify({ id: "loop_aside", name: "aside", source: "schedule", enabled: true, cron: "0 9 30 2 *", date: 5, personId: personId });
+  var sound = ["one", "two"].map(function (name) {
+    return JSON.stringify({ id: "loop_" + name, name: name, source: "schedule", enabled: true, cron: "0 3 * * *", maxIterations: 150, personId: personId, runs: [] });
+  });
+  fs.writeFileSync(registryFileOf(dir), sound.concat(line).join("\n") + "\n");
+  engineOf.loopRegistry.load();
+  return line;
+}
+
+function fileHas(dir, line) {
+  return fs.readFileSync(registryFileOf(dir), "utf8").split("\n").indexOf(line) !== -1;
+}
+
+// Reading `file` fails until the returned function is called.
+function unreadable(t, file) {
+  var read = fs.readFileSync;
+  var denied = t.mock.method(fs, "readFileSync", function (p) {
+    if (p === file) throw Object.assign(new Error("denied"), { code: "EACCES" });
+    return read.apply(fs, arguments);
+  });
+  return function () { denied.mock.restore(); };
+}
+
+test("with schedules that cannot be read, who makes one is told and no folder is made", function (t) {
+  t.mock.method(console, "error", function () {});
+  var made = bareEngine(false);
+  var file = registryFileOf(made.repo);
+  fs.writeFileSync(file, "kept\n");
+  var restore = unreadable(t, file);
+  made.loopRegistry.load();
+  for (var type of ["schedule_create", "ralph_wizard_complete"]) {
+    made.said.length = 0;
+    made.handleLoopMessage({ readyState: 1 }, Object.assign({ type: type, formId: "f" }, BRINGING[type]()));
+    var answer = made.said.filter(function (m) { return m.type === "loop_form_result"; })[0];
+    assert.equal(answer.ok, false, type);
+    assert.match(answer.text, /cannot be saved now/);
+  }
+  restore();
+  assert.equal(fs.readFileSync(file, "utf8"), "kept\n");
+  assert.ok(!fs.existsSync(path.join(made.repo, ".claude", "loops")));
+});
+
+function namesIn(engineOf) {
+  return engineOf.loopRegistry.getAll().filter(function (r) { return r.name === "one" || r.name === "two"; })
+    .map(function (r) { return [r.name, r.cron, r.maxIterations]; });
+}
+
+test("a move leaves a set-aside schedule, and a refused one takes nothing and keeps the project", async function (t) {
+  t.mock.method(console, "error", function () {});
+  setState({});
+  var line = seedSetAside(engine, server.dirs.alpha, server.people.alice.id);
+  var before = namesIn(engine);
+  var restore = unreadable(t, registryFileOf(server.dirs.beta));
+  betaEngine.loopRegistry.load();
+
+  async function answerTo(msg, type) {
+    rootUser.inbox.length = 0;
+    rootUser.send(msg);
+    return rootUser.waitFor(function (m) { return m.type === type; }, 1500);
+  }
+  var one = { type: "schedule_move", recordId: "loop_one", fromSlug: "alpha", toSlug: "beta" };
+  var all = { type: "remove_project", slug: "alpha", moveTasksTo: "beta" };
+  var aside = { type: "schedule_move", recordId: "loop_aside", fromSlug: "alpha", toSlug: "beta" };
+  for (var msg of [one, all]) {
+    var refused = await answerTo(msg, msg.type + "_result");
+    assert.equal(refused.ok, false, msg.type);
+    assert.match(refused.error, /cannot be saved now/);
+    assert.deepEqual(namesIn(engine), before, "nothing is taken away");
+  }
+  assert.deepEqual(removedProjects, []);
+  restore();
+  betaEngine.loopRegistry.load();
+
+  assert.equal((await answerTo(aside, "schedule_move_result")).ok, false);
+  assert.equal((await answerTo(all, "remove_project_result")).ok, true);
+  assert.deepEqual(removedProjects, ["alpha"]);
+  assert.deepEqual(namesIn(betaEngine), before, "there once, with their values");
+  assert.deepEqual(namesIn(engine), []);
+  assert.ok(fileHas(server.dirs.alpha, line));
+});
+
+// --- Discarding a draft, and whose schedules a saved text is ------------------
+
+var GONE = "Nothing was discarded or started: the prepared loop is no longer the one you saw.";
+var DISCARDS = ["ralph_wizard_cancel", "ralph_cancel_crafting"];
+
+function who(name) { return { alice: alice, bob: bob }[name]; }
+function idOf(name) { return server.people[name].id; }
+
+// A schedule of the loop with `taskId` that `person` made.
+function scheduleOf(taskId, person) {
+  return engine.importSchedule({ name: person + "'s of the task", source: "schedule", linkedTaskId: taskId, cron: "0 4 * * *", enabled: true, personId: idOf(person), madeBy: person }).id;
+}
+
+function answered(person, msg) {
+  person.inbox.length = 0;
+  person.send(msg);
+  return harness.settle(150).then(function () {
+    return person.inbox.filter(function (m) { return m.type === "loop_registry_error"; }).map(function (m) { return m.text; });
+  });
+}
+
+// What a discard or a start may mean, by the state it arrives in.
+var NOT_THE_DRAFT = [
+  { name: "a schedule of another's task is running", running: true, state: function (task, mine) { return { active: true, phase: "executing", loopId: mine, loopFilesId: task, personId: idOf("bob") }; } },
+  { name: "a schedule of another's task has run last", state: function (task, mine) { return { phase: "done", loopId: mine, loopFilesId: task, personId: idOf("bob") }; } },
+  { name: "the draft named is another than the one there", named: "loop_seen", state: function (task, mine) { return { phase: "approval", loopId: mine, personId: idOf("bob"), wizardData: { name: "b" } }; } },
+];
+
+test("a discard touches nothing but the draft it means", async function (t) {
+  for (var row of NOT_THE_DRAFT) {
+    for (var type of DISCARDS.concat(row.running ? [] : ["loop_start"])) {
+      await t.test(type + ": " + row.name, async function () {
+        var task = seed();
+        var mine = scheduleOf(task, "bob");
+        setState(row.state(task, mine));
+        var before = snapshot(task);
+        var said = await answered(bob, { type: type, loopId: row.named });
+        assert.equal(snapshot(task), before, "nothing changed");
+        assert.deepEqual(said, [GONE]);
+        setState({});
+      });
+    }
+  }
+});
+
+test("the one user of a console is told when the draft is no longer the one seen", function () {
+  var made = bareEngine(false);
+  Object.assign(made.loopState, { phase: "approval", loopId: "loop_now", wizardData: {} });
+  made.said.length = 0;
+  made.handleLoopMessage({ readyState: 1 }, { type: "ralph_wizard_cancel", loopId: "loop_seen" });
+  assert.deepEqual(made.said.map(function (m) { return m.text; }), [GONE]);
+  assert.equal(made.loopState.loopId, "loop_now");
+});
+
+// A loop made through the console with both texts typed in; its id.
+async function typedLoop(person) {
+  var answer = await formAnswer(person, "ralph_wizard_complete", { data: { name: "typed", task: "t", mode: "own", promptText: "p", judgeText: "j" } });
+  assert.equal(answer.ok, true, answer.text);
+  await harness.settle(50);
+  return engine.loopState.loopId;
+}
+
+test("a draft of one's own goes with its folder, named or not", async function (t) {
+  for (var row of [["named", true], ["by a page that names none", false]]) {
+    await t.test(row[0], async function () {
+      seed();
+      setState({});
+      var id = await typedLoop(bob);
+      assert.deepEqual(await answered(bob, { type: "ralph_wizard_cancel", loopId: row[1] ? id : undefined }), []);
+      assert.equal(engine.loopState.phase, "idle");
+      assert.ok(!fs.existsSync(loopDirOf(id)));
+    });
+  }
+});
+
+test("a draft whose record was removed is still its maker's to discard", async function () {
+  seed();
+  setState({ personId: idOf("alice") });
+  var id = await typedLoop(bob);
+  await answered(bob, { type: "loop_registry_remove", id: id });
+  assert.deepEqual(await answered(bob, { type: "ralph_wizard_cancel", loopId: id }), []);
+  assert.ok(!fs.existsSync(loopDirOf(id)));
+});
+
+test("discarding a new loop leaves the session of the draft before alone", async function (t) {
+  seed();
+  var theirs = ctx.sm.createSessionRaw({ ownerId: idOf("alice") });
+  setState({ phase: "crafting", loopId: "loop_before", personId: idOf("alice"), craftingSessionId: theirs.localId, wizardData: {} });
+  var stopped = t.mock.method(ctx.sdk, "stopTurn", function () {});
+  var id = await typedLoop(bob);
+  await answered(bob, { type: "ralph_cancel_crafting", loopId: id });
+  assert.equal(engine.loopState.phase, "idle");
+  assert.equal(stopped.mock.callCount(), 0);
+});
+
+test("the files of a second draft are noticed", async function (t) {
+  t.mock.method(ctx.sdk, "startQuery", function () {});
+  var draftOf = async function () {
+    var answer = await formAnswer(alice, "ralph_wizard_complete", { data: { name: "d", task: "t" } });
+    assert.equal(answer.ok, true, answer.text);
+    return engine.loopState.loopId;
+  };
+  seed();
+  setState({});
+  await draftOf();
+  var second = await draftOf();
+  alice.inbox.length = 0;
+  fs.writeFileSync(path.join(loopDirOf(second), "PROMPT.md"), "p\n");
+  fs.writeFileSync(path.join(loopDirOf(second), "JUDGE.md"), "j\n");
+  await alice.waitFor(function (m) { return m.type === "ralph_files_status" && m.bothReady && m.taskId === second; }, ARRIVES_MS);
+  engine.stopClaudeDirWatch();
+  setState({});
+});
+
+// Drafts the console takes up at its start, whose stored wizard data do not name them.
+var TAKEN_UP = [
+  { name: "a draft saved with another loop's id", wizardData: { name: "d", loopId: "loop_other" }, phase: "approval" },
+  { name: "a draft saved with no id", wizardData: { name: "d" }, phase: "approval" },
+  { name: "a loop found complete in its folder", phase: "idle" },
+];
+
+test("a draft taken up at a start is named by its own id", async function (t) {
+  for (var row of TAKEN_UP) {
+    await t.test(row.name, function () {
+      var made = bareEngine(false, false, function (repo) {
+        var dir = path.join(repo, ".claude", "loops", "loop_taken");
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, "PROMPT.md"), "p\n");
+        fs.writeFileSync(path.join(dir, "LOOP.json"), JSON.stringify({ loopMode: "simple" }));
+        if (row.phase === "idle") return;
+        var loops = path.join(require("../lib/config").CONFIG_DIR, "loops");
+        fs.mkdirSync(loops, { recursive: true });
+        fs.writeFileSync(path.join(loops, require("../lib/utils").resolveEncodedFile(loops, repo, ".json") + ".json"),
+          JSON.stringify({ phase: row.phase, loopId: "loop_taken", wizardData: row.wizardData }));
+      });
+      made.said.length = 0;
+      made.sendConnectionState({ readyState: 1 });
+      var phase = made.said.filter(function (m) { return m.type === "ralph_phase"; })[0];
+      assert.equal(phase.wizardData.loopId, "loop_taken");
+    });
+  }
+});
+
+// Each way the text or settings of Alice's task are saved by her.
+var SAVES = [
+  { name: "its text", msg: function (task) { return { type: "loop_registry_save_files", id: task, prompt: "changed" }; } },
+  { name: "its settings", msg: function (task) { return { type: "loop_registry_save_files", id: task, settings: { model: "m" } }; } },
+  { name: "a start with settings", state: draft, msg: function () { return { type: "loop_start", settings: { model: "m" } }; } },
+];
+
+test("saving a task leaves each schedule of it with the person who made it", async function (t) {
+  for (var row of SAVES) {
+    await t.test(row.name, async function () {
+      var task = seed();
+      var hers = scheduleOf(task, "alice");
+      var his = scheduleOf(task, "bob");
+      setState(row.state ? row.state(task) : {});
+      await answered(alice, row.msg(task));
+      assert.deepEqual([task, hers, his].map(function (id) { return recordOf(id).personId; }), [idOf("alice"), idOf("alice"), idOf("bob")]);
+      setState({});
+    });
+  }
+});
+
+var SHARED_TEXT = [
+  { name: "a schedule of somebody else is named, and a no saves nothing", say: false, asks: 1 },
+  { name: "with a yes it is saved", say: true, asks: 1 },
+  { name: "schedules that are the reader's or nobody's are not asked about", say: false, others: false, asks: 0 },
+  { name: "the one user of a console is asked nothing", say: false, me: null, asks: 0 },
+];
+
+test("before a text is saved the page names whose schedules use it", async function (t) {
+  var { store } = await import("../lib/public/modules/store.js");
+  var people = await import("../lib/public/modules/loop-people.js");
+  var had = globalThis.window;
+  try {
+    for (var row of SHARED_TEXT) {
+      await t.test(row.name, function () {
+        var asked = [];
+        globalThis.window = { confirm: function (text) { asked.push(text); return row.say; } };
+        store.set({ myUserId: row.me === null ? null : "me" });
+        var records = [
+          { id: "loop_t", personId: "me" },
+          { id: "s1", source: "schedule", linkedTaskId: "loop_t", name: "nightly", personId: row.others === false ? "me" : "bob", takenBy: "Bob" },
+          { id: "s2", source: "schedule", linkedTaskId: "loop_t", name: "nobody's" },
+          { id: "s3", source: "schedule", linkedTaskId: "loop_else", name: "elsewhere", personId: "bob" },
+        ];
+        var go = people.confirmTextChange(records[0], records, "loop_t");
+        assert.equal(go, row.asks ? row.say : true);
+        assert.equal(asked.length, row.asks);
+        if (row.asks) {
+          assert.match(asked[0], /- nightly, Bob\n/);
+          assert.doesNotMatch(asked[0], /nobody|elsewhere/);
+        }
+      });
+    }
+  } finally {
+    globalThis.window = had;
+    store.set({ myUserId: null });
+  }
+});
+
+test("discarding a ready draft ends the turn of its own agent", async function (t) {
+  seed();
+  setState({});
+  var id = await typedLoop(bob);
+  var own = ctx.sm.createSessionRaw({ ownerId: idOf("bob") });
+  engine.loopState.craftingSessionId = own.localId;
+  var stopped = t.mock.method(ctx.sdk, "stopTurn", function () {});
+  await answered(bob, { type: "ralph_wizard_cancel", loopId: id });
+  assert.deepEqual(stopped.mock.calls.map(function (c) { return c.arguments[0]; }), [own]);
+});
+
+// A draft half written at a stop of the console, and another loop that is
+// complete in its folder: what is taken up at the start is that loop alone.
+var BESIDE_A_HALF_WRITTEN = [
+  { name: "one user", users: false },
+  { name: "several people, the complete loop somebody else's task", users: true, record: "alice" },
+  { name: "several people, the complete loop without a record", users: true },
+];
+
+test("a loop taken up at a start takes nothing of the draft before", async function (t) {
+  for (var row of BESIDE_A_HALF_WRITTEN) {
+    await t.test(row.name, function () {
+      var config = require("../lib/config").CONFIG_DIR;
+      var loops = path.join(config, "loops");
+      var made = bareEngine(false, false, function (repo) {
+        var dir = path.join(repo, ".claude", "loops", "loop_taken");
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(path.join(dir, "PROMPT.md"), "p\n");
+        fs.writeFileSync(path.join(dir, "LOOP.json"), JSON.stringify({ loopMode: "simple" }));
+        fs.mkdirSync(loops, { recursive: true });
+        if (row.record) fs.writeFileSync(path.join(loops, require("../lib/utils").encodeCwd(repo) + ".jsonl"),
+          JSON.stringify({ id: "loop_taken", name: "done task", personId: idOf(row.record), runs: [] }) + "\n");
+        fs.writeFileSync(path.join(loops, require("../lib/utils").resolveEncodedFile(loops, repo, ".json") + ".json"), JSON.stringify({
+          phase: "crafting", loopId: "loop_half", personId: row.users ? idOf("bob") : null,
+          wizardData: { name: "half written", task: "t", cron: "0 3 * * *", source: "ralph", loopId: "loop_half" },
+        }));
+      });
+      var ws = row.users ? { readyState: 1, _clagenticUser: { id: idOf("bob"), username: "bob" } } : { readyState: 1 };
+      made.said.length = 0;
+      made.sendConnectionState(ws);
+      var phase = made.said.filter(function (m) { return m.type === "ralph_phase"; })[0];
+      assert.equal(phase.phase, "approval");
+      assert.equal(phase.source, null, "no bar of a loop being prepared");
+      assert.deepEqual(phase.wizardData, { name: row.record ? "done task" : null, loopMode: "simple", loopId: "loop_taken" });
+      assert.equal(made.loopState.personId, null);
+      var folder = path.join(made.repo, ".claude", "loops", "loop_taken");
+      made.handleLoopMessage(ws, { type: "ralph_wizard_cancel", loopId: "loop_half" });
+      assert.ok(fs.existsSync(folder), "a discard of the old draft removes nothing");
+      if (!row.users) return;
+      made.handleLoopMessage(ws, { type: "ralph_wizard_cancel", loopId: "loop_taken" });
+      assert.ok(fs.existsSync(folder), "and the loop is not the other draft's maker's");
+    });
+  }
+});
+
+// A run of Alice's brought to its judge's answer, with a stand-in for the agent.
+var judgedRepo = false;
+async function judged(t, row) {
+  if (!judgedRepo) {
+    var git = function () { require("child_process").execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test"].concat(Array.prototype.slice.call(arguments)), { cwd: server.dirs.alpha, stdio: "ignore" }); };
+    git("init", "-q");
+    git("commit", "-q", "--allow-empty", "-m", "base");
+    judgedRepo = true;
+  }
+  var id = seed();
+  fs.writeFileSync(path.join(loopDirOf(id), "JUDGE.md"), "judge it\n");
+  setState({});
+  var run = [];
+  t.mock.method(ctx.sdk, "startQuery", function (session) { run.push(session); });
+  alice.send({ type: "loop_registry_rerun", id: id });
+  await harness.settle(150);
+  run[0].onQueryComplete(run[0]);
+  // Without os-users mode a run leaves its sessions without an owner.
+  assert.equal(run[1].ownerId, null);
+  if (row.owned) run[1].ownerId = server.people.alice.id;
+  if (row.owned) run[1].sessionVisibility = row.visibility;
+  run[1].history.push({ type: "delta", text: row.answer });
+  [alice, bob, rootUser].forEach(function (p) { p.inbox.length = 0; });
+  run[1].onQueryComplete(run[1]);
+  engine.stopLoop();
+  // After a fail the stop is seen when the next iteration would have begun.
+  await harness.settle(row.verdict === "pass" ? 150 : 1300);
+}
+
+var ELSEWHERE = "The judge's reason is in its session, for those who may read it.";
+var SECRET = "the word is kestrel";
+// Alice is the loop's person and no administrator; root is one.
+var VERDICTS = [
+  { name: "a pass in a private session", owned: true, visibility: "private", verdict: "pass", bob: ELSEWHERE, root: ELSEWHERE },
+  { name: "a fail in a private session", owned: true, visibility: "private", verdict: "fail", bob: ELSEWHERE, root: ELSEWHERE },
+  { name: "a fail in a session the project reads", owned: true, visibility: "shared", verdict: "fail", bob: SECRET, root: SECRET },
+  { name: "a fail in a session without an owner, as a run leaves it", owned: false, verdict: "fail", bob: ELSEWHERE, root: SECRET },
+];
+
+test("the judge's reason goes to the loop's person and who may read its session, and the ending carries none", async function (t) {
+  for (var row of VERDICTS) {
+    await t.test(row.name, async function (t) {
+      row.answer = row.verdict.toUpperCase() + ": " + SECRET;
+      await judged(t, row);
+      var reasons = [alice, bob, rootUser].map(function (p) {
+        return p.inbox.filter(function (m) { return m.type === "loop_verdict"; }).map(function (m) { return [m.verdict, m.summary]; });
+      });
+      assert.deepEqual(reasons, [SECRET, row.bob, row.root].map(function (said) { return [[row.verdict, said]]; }));
+      [alice, bob, rootUser].forEach(function (p) {
+        var ends = p.inbox.filter(function (m) { return m.type === "loop_finished"; });
+        assert.equal(ends.length, 1);
+        assert.equal(ends[0].results.length, 1);
+        assert.equal(JSON.stringify(ends).indexOf("kestrel"), -1);
+      });
+    });
+  }
+});
+
+var CONTENTS = [
+  { name: "opened", msg: function (id) { return { type: "loop_registry_files", id: id }; }, content: [1, 0, 0], result: [0, 0, 0] },
+  { name: "saved", msg: function (id) { return { type: "loop_registry_save_files", id: id, prompt: "changed" }; }, content: [1, 1, 0], result: [1, 0, 0] },
+];
+
+test("a loop's files are sent to who opened them, and after a save to who has the permission", async function (t) {
+  for (var row of CONTENTS) {
+    await t.test(row.name, async function () {
+      var id = seed();
+      setState({});
+      var pages = [alice, bob, carol];
+      await arrived(pages);
+      pages.forEach(function (p) { p.inbox.length = 0; });
+      alice.send(row.msg(id));
+      await harness.settle(200);
+      await arrived(pages);
+      function count(type) { return pages.map(function (p) { return p.inbox.filter(function (m) { return m.type === type; }).length; }); }
+      assert.deepEqual(count("loop_registry_files_content"), row.content);
+      assert.deepEqual(count("loop_registry_save_files_result"), row.result);
+    });
   }
 });

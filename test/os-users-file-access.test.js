@@ -109,7 +109,8 @@ function standIns(name, home) {
   ["su", "loginctl"].forEach(function (n) { script(path.join(bin, n), "exit 0\n"); });
   ["useradd", "usermod", "userdel", "groupadd", "groupmod", "groupdel", "gpasswd", "chpasswd", "passwd", "sudo"]
     .forEach(function (n) { script(path.join(bin, n), "exit 1\n"); });
-  script(path.join(bin, "git"), "if [ \"$1\" = clone ]; then exit 0; fi\nexec " + real("git") + " \"$@\"\n");
+  script(path.join(bin, "git"), "if [ \"$1\" = clone ]; then exit 0; fi\n" +
+    "if [ \"$1\" = init ] && [ -e '" + FLAGS + "/stall-init' ]; then exec sleep 60; fi\nexec " + real("git") + " \"$@\"\n");
   return bin;
 }
 
@@ -184,6 +185,14 @@ function filesOfRoot(dir) {
   }
 }
 
+// An entry of a person without access, on the folder, on a file in it and as
+// the default for what is made there.
+function entryOfMem(dir) {
+  fs.writeFileSync(path.join(dir, "inside"), "x\n");
+  fs.chownSync(path.join(dir, "inside"), OWN, OWN);
+  childProcess.execFileSync(path.join(SANDBOX, "main", "bin", "setfacl.py"), ["-R", "-m", "u:fa-mem:rwX,d:u:fa-mem:rwX", dir]);
+}
+
 function newRepo(dir) {
   childProcess.execFileSync("git", ["init", "-q", dir]);
   childProcess.execFileSync("chown", ["-R", OWN + ":" + OWN, dir]);
@@ -207,6 +216,8 @@ var PROJECTS = [
   { slug: "two", allowedUsers: ["mem", "car"] },
   { slug: "open", visibility: "public" },
   { slug: "alone" },
+  { slug: "left", visibility: null, before: entryOfMem },
+  { slug: "unsure", allowedUsers: ["mem"] },
 ];
 
 // A session that starts in `slug` for "mem".
@@ -313,25 +324,51 @@ var ROWS = [
 
   { name: "a refused path, a person named and the project made public", run: async function (c) {
     var named = await users(c, "adm", "linked", ["mem"]);
-    assert.match(assertTold(named, "notGiven", ["mem (fa-mem)", "own (fa-own)"]), /^the link /);
+    // The run was for two people: who has access all the same is not known.
+    assert.match(assertTold(named, "notGiven", []), /^the link /);
     var opened = await c.setVisibility("linked", "public");
-    assert.match(assertTold(opened, "notGiven", ["adm (fa-adm)", "car (fa-car)", "mem (fa-mem)", "own (fa-own)"]), /^the link /);
+    assert.match(assertTold(opened, "notGiven", []), /^the link /);
   } },
   { name: "a refused path, a project added", run: async function (c) {
     var dir = newRepo(folder(["main", "owner-home", "add-linked"]));
     refusedLink(dir);
     var added = await c.ask("adm", "fine", { type: "add_project", path: dir }, "add_project_result");
-    assert.match(assertTold(added, "notGiven", ["adm (fa-adm)"]), /^the link /);
+    assert.match(assertTold(added, "notGiven", []), /^the link /);
+  } },
+  { name: "a failing run for several people, of whom some have access, names nobody", run: async function (c) {
+    var answer = await failing("fail-m", function () { return users(c, "adm", "unsure", ["mem", "car"]); });
+    assert.match(assertTold(answer, "notGiven", []), REASON);
   } },
   { name: "a failing setfacl, a project created", run: async function (c) {
     var created = await failing("fail-m", function () { return c.ask("own", "fine", { type: "create_project", name: "made" }, "add_project_result"); });
-    assert.match(assertTold(created, "notGiven", ["own (fa-own)"]), REASON);
+    assert.match(assertTold(created, "notGiven", []), REASON);
   } },
   { name: "a failing setfacl, a project cloned", run: async function (c) {
     var cloned = await failing("fail-m", function () {
       return c.ask("own", "fine", { type: "clone_project", url: "https://example.invalid/cloned.git" }, "add_project_result");
     });
-    assert.match(assertTold(cloned, "notGiven", ["own (fa-own)"]), REASON);
+    assert.match(assertTold(cloned, "notGiven", []), REASON);
+  } },
+  { name: "a git init that is ended leaves no folder, and the name can be used again", run: async function (c) {
+    var msg = { type: "create_project", name: "late" };
+    var page = await c.listen("own", "fine");
+    try {
+      await failing("stall-init", async function () {
+        page.send(msg);
+        // Longer than the console's own limit for git init.
+        await pause(14000);
+        await until("the answer", function () { return page.of("add_project_result").length; });
+      });
+    } finally {
+      page.close();
+    }
+    var ended = page.of("add_project_result")[0];
+    assert.equal(ended.ok, false);
+    assert.match(ended.error, /Git took longer than 15 seconds/);
+    assert.equal(fs.existsSync(path.join(c.made, "late")), false);
+    var again = await c.ask("own", "fine", msg, "add_project_result");
+    assert.equal(again.ok, true, again.error);
+    assert.equal(again.slug, "late");
   } },
   { name: "files of an account without access are counted, five of them named", run: async function (c) {
     var answer = await users(c, "adm", "files", ["mem"]);
@@ -440,6 +477,17 @@ var ROWS = [
     fs.symlinkSync(dir, link);
     fs.lchownSync(link, OWN, OWN);
     await nested(c, dir, link);
+  } },
+
+  { name: "a project stored without a visibility, made private by hand: an entry from before is gone", run: async function (c) {
+    function held() {
+      return [c.dir("left"), path.join(c.dir("left"), "inside")].filter(function (file) {
+        return childProcess.execFileSync(path.join(c.bin, "getfacl"), [file], { encoding: "utf8" }).indexOf("user:" + MEM + ":") !== -1;
+      });
+    }
+    assert.equal(held().length, 2);
+    assert.deepEqual(await c.setVisibility("left", "private"), { ok: true });
+    assert.deepEqual(held(), []);
   } },
 
   { name: "who can still open the files of a project that is removed", run: async function (c) {

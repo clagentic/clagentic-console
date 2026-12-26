@@ -28,7 +28,7 @@ var APP_HEADER_JS = fs.readFileSync(
 test("prependOlderHistory: measures whether the batch rendered any visible DOM", () => {
   var idx = APP_HEADER_JS.indexOf("export function prependOlderHistory");
   assert.ok(idx !== -1, "expected prependOlderHistory to be exported");
-  var block = APP_HEADER_JS.slice(idx, idx + 4000);
+  var block = APP_HEADER_JS.slice(idx, APP_HEADER_JS.indexOf("\n}\n", idx));
 
   assert.match(
     block,
@@ -45,7 +45,7 @@ test("prependOlderHistory: measures whether the batch rendered any visible DOM",
 test("prependOlderHistory: auto-advances (does not settle loadingMore:false) when the page rendered nothing visible and more history exists", () => {
   var idx = APP_HEADER_JS.indexOf("export function prependOlderHistory");
   assert.ok(idx !== -1);
-  var block = APP_HEADER_JS.slice(idx, idx + 5000);
+  var block = APP_HEADER_JS.slice(idx, APP_HEADER_JS.indexOf("\n}\n", idx));
 
   assert.match(
     block,
@@ -57,7 +57,7 @@ test("prependOlderHistory: auto-advances (does not settle loadingMore:false) whe
 test("prependOlderHistory: settles loadingMore:false only in the branch where content rendered or nothing more remains", () => {
   var idx = APP_HEADER_JS.indexOf("export function prependOlderHistory");
   assert.ok(idx !== -1);
-  var block = APP_HEADER_JS.slice(idx, idx + 5000);
+  var block = APP_HEADER_JS.slice(idx, APP_HEADER_JS.indexOf("\n}\n", idx));
 
   // The `else` branch (rendered something, or hasMore is false) is the only
   // place that flips loadingMore back to false.
@@ -87,7 +87,7 @@ test("sendLoadMoreHistory helper is not gated by the loadingMore guard (auto-adv
 test("updateHistorySentinel: detects whether any visible content is rendered below the sentinel position", () => {
   var idx = APP_HEADER_JS.indexOf("export function updateHistorySentinel");
   assert.ok(idx !== -1, "expected updateHistorySentinel to be exported");
-  var block = APP_HEADER_JS.slice(idx, idx + 1200);
+  var block = APP_HEADER_JS.slice(idx, APP_HEADER_JS.indexOf("\n}\n", idx));
 
   assert.match(
     block,
@@ -99,7 +99,7 @@ test("updateHistorySentinel: detects whether any visible content is rendered bel
 test("updateHistorySentinel: triggers a load instead of rendering a solitary sentinel, but only outside an in-progress initial replay", () => {
   var idx = APP_HEADER_JS.indexOf("export function updateHistorySentinel");
   assert.ok(idx !== -1);
-  var block = APP_HEADER_JS.slice(idx, idx + 1500);
+  var block = APP_HEADER_JS.slice(idx, APP_HEADER_JS.indexOf("\n}\n", idx));
 
   assert.match(
     block,

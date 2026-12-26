@@ -1290,6 +1290,11 @@ test("confirm: labels, the plain-text message, the destructive option, replaceme
   assert.equal(el.querySelector(".confirm-text")._children.length, 0);
   assert.equal(el.querySelector(".confirm-delete").textContent, "Delete", "the default label");
 
+  m.modals.showConfirm(["Scheduled:", { quoted: "<b>x</b>" }], function () {});
+  el = m.top();
+  assert.equal(el.querySelector(".confirm-text blockquote").textContent, "<b>x</b>", "a quoted part is text in a block of its own");
+  assert.equal(el.querySelector(".confirm-text blockquote")._children.length, 0);
+
   m.modals.showConfirm("Stop it?", function () {}, "Stop", false);
   assert.equal(m.registry.isModalOpen(el), false, "a second confirmation replaces the first");
   var second = m.top();

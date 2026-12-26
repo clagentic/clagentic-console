@@ -100,6 +100,7 @@ function makeHarness() {
   engine.loopState.loopId = "loop_tabs";
   engine.loopState.loopFilesId = "loop_tabs";
   engine.loopState.wizardData = { loopMode: "judge" };
+  engine.loopState.phase = "approval";
 
   return {
     engine: engine, ctx: ctx, c1: clients[0], c2: clients[1],
