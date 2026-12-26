@@ -499,6 +499,7 @@
   display: flex;
   flex-direction: column;
 }
+.loop-text-dialog > :not(.loop-text-files) { flex-shrink: 0; }
 .loop-text-files {
   overflow-y: auto;
   min-height: 0;

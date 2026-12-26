@@ -387,3 +387,61 @@ test("the Codex bridge leaves to Codex only the tool servers this machine runs i
     await harness.settle(100);
   }
 });
+
+var UNFIT = [
+  { name: "a field missing", args: {} },
+  { name: "a field of a wrong kind", args: { tabId: "seven" } },
+  { name: "no arguments at all", args: undefined },
+  { name: "a required field that is null", args: { tabId: null } },
+];
+
+var NULLED = [
+  { tool: "browser_read_page", args: { tabId: 7, selector: null }, sends: "tab_page_text" },
+  { tool: "browser_dom", args: { tabId: 7, selector: null, depth: null }, sends: "tab_evaluate" },
+];
+
+test("a call of a browser tool that does not fit its parameters ends in an error and sends nothing", async function (t) {
+  var alice = await browser(H, "pub", "alice", "alice");
+  var credential = (await codexTurn(H, "pub", openSession(H, "pub", "alice", "codex"))).credential;
+  function call(args) {
+    return bridge(H, "pub", credential, { action: "call_tool", server: "clay-browser", tool: "browser_read_page", args: args });
+  }
+  for (var row of UNFIT) {
+    await t.test(row.name, async function () {
+      var before = alice.commands.length;
+      var result = (await call(row.args)).body.result;
+      assert.equal(result && result.isError, true);
+      assert.match(text(result), /tabId/);
+      assert.equal(alice.commands.length, before, "nothing reached the browser");
+    });
+  }
+  assert.equal(text((await call({ tabId: 7 })).body.result), "page of alice");
+  for (var fit of NULLED) {
+    await t.test("an optional field that is null, " + fit.tool, async function () {
+      var before = alice.commands.length;
+      var res = await bridge(H, "pub", credential, { action: "call_tool", server: "clay-browser", tool: fit.tool, args: fit.args });
+      assert.equal(res.body.result && res.body.result.isError, undefined);
+      assert.deepEqual(alice.commands.slice(before), [fit.sends]);
+    });
+  }
+  alice.ws.close();
+  await harness.settle(100);
+});
+
+test("the schema of a reported tool is compiled once, however often it is listed and called", async function (t) {
+  var alice = await browser(H, "pub", "alice", "alice");
+  var compiled = t.mock.method(require("ajv/dist/2020").prototype, "compile");
+  var tools = [];
+  for (var i = 0; i < 50; i++) {
+    tools.push({ name: "small" + i, inputSchema: { type: "object", properties: { ["f" + i]: { type: "string" } } } });
+  }
+  alice.send({ type: "mcp_servers_available", hostConnected: true, servers: [{ name: "srv", tools: tools }] });
+  await harness.settle(120);
+  var credential = (await codexTurn(H, "pub", openSession(H, "pub", "alice", "codex"))).credential;
+  for (var list = 0; list < 3; list++) await bridgeNames(H, "pub", credential);
+  var res = await bridge(H, "pub", credential, { action: "call_tool", server: "srv", tool: "small0", args: {} });
+  assert.equal(text(res.body.result), "tool of alice");
+  assert.equal(compiled.mock.callCount(), 50);
+  alice.ws.close();
+  await harness.settle(100);
+});

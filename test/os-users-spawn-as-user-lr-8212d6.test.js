@@ -2911,7 +2911,7 @@ LOOP_PERSON_ROWS.push(
 
 [true, false].forEach(function (on) {
   var mode = on ? "" : ", without os-users mode";
-  LOOP_PERSON_ROWS.push({ id: "the contents of a loop's files go " + (on ? "to the connection that asked only" : "to every connection") + mode, drive: function () {
+  LOOP_PERSON_ROWS.push({ id: "the contents of a loop's files are not sent to the whole project" + mode, drive: function () {
     var h = loopCase(U_GROUPED, on);
     var ws = { readyState: 1, _clagenticUser: userOf(GROUPED) };
     withSetpriv(function () {
@@ -2920,9 +2920,11 @@ LOOP_PERSON_ROWS.push(
     });
     function contents(m) { return /^loop_registry_(files_content|save_files_result)$/.test(m.type); }
     var direct = h.direct.filter(function (d) { return contents(d.msg); });
-    assert.equal(direct.length, on ? 3 : 0);
+    // Without os-users mode the saved files go to the connected pages with the
+    // permission, and this connection never joined as one.
+    assert.equal(direct.length, on ? 3 : 2);
     direct.forEach(function (d) { assert.equal(d.ws, ws); });
-    assert.equal(h.broadcast.filter(contents).length, on ? 0 : 3);
+    assert.equal(h.broadcast.filter(contents).length, 0);
   } });
 
   [true, false].forEach(function (fails) {

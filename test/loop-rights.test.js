@@ -993,3 +993,84 @@ test("a loop taken up at a start takes nothing of the draft before", async funct
     });
   }
 });
+
+// A run of Alice's brought to its judge's answer, with a stand-in for the agent.
+var judgedRepo = false;
+async function judged(t, row) {
+  if (!judgedRepo) {
+    var git = function () { require("child_process").execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.test"].concat(Array.prototype.slice.call(arguments)), { cwd: server.dirs.alpha, stdio: "ignore" }); };
+    git("init", "-q");
+    git("commit", "-q", "--allow-empty", "-m", "base");
+    judgedRepo = true;
+  }
+  var id = seed();
+  fs.writeFileSync(path.join(loopDirOf(id), "JUDGE.md"), "judge it\n");
+  setState({});
+  var run = [];
+  t.mock.method(ctx.sdk, "startQuery", function (session) { run.push(session); });
+  alice.send({ type: "loop_registry_rerun", id: id });
+  await harness.settle(150);
+  run[0].onQueryComplete(run[0]);
+  // Without os-users mode a run leaves its sessions without an owner.
+  assert.equal(run[1].ownerId, null);
+  if (row.owned) run[1].ownerId = server.people.alice.id;
+  if (row.owned) run[1].sessionVisibility = row.visibility;
+  run[1].history.push({ type: "delta", text: row.answer });
+  [alice, bob, rootUser].forEach(function (p) { p.inbox.length = 0; });
+  run[1].onQueryComplete(run[1]);
+  engine.stopLoop();
+  // After a fail the stop is seen when the next iteration would have begun.
+  await harness.settle(row.verdict === "pass" ? 150 : 1300);
+}
+
+var ELSEWHERE = "The judge's reason is in its session, for those who may read it.";
+var SECRET = "the word is kestrel";
+// Alice is the loop's person and no administrator; root is one.
+var VERDICTS = [
+  { name: "a pass in a private session", owned: true, visibility: "private", verdict: "pass", bob: ELSEWHERE, root: ELSEWHERE },
+  { name: "a fail in a private session", owned: true, visibility: "private", verdict: "fail", bob: ELSEWHERE, root: ELSEWHERE },
+  { name: "a fail in a session the project reads", owned: true, visibility: "shared", verdict: "fail", bob: SECRET, root: SECRET },
+  { name: "a fail in a session without an owner, as a run leaves it", owned: false, verdict: "fail", bob: ELSEWHERE, root: SECRET },
+];
+
+test("the judge's reason goes to the loop's person and who may read its session, and the ending carries none", async function (t) {
+  for (var row of VERDICTS) {
+    await t.test(row.name, async function (t) {
+      row.answer = row.verdict.toUpperCase() + ": " + SECRET;
+      await judged(t, row);
+      var reasons = [alice, bob, rootUser].map(function (p) {
+        return p.inbox.filter(function (m) { return m.type === "loop_verdict"; }).map(function (m) { return [m.verdict, m.summary]; });
+      });
+      assert.deepEqual(reasons, [SECRET, row.bob, row.root].map(function (said) { return [[row.verdict, said]]; }));
+      [alice, bob, rootUser].forEach(function (p) {
+        var ends = p.inbox.filter(function (m) { return m.type === "loop_finished"; });
+        assert.equal(ends.length, 1);
+        assert.equal(ends[0].results.length, 1);
+        assert.equal(JSON.stringify(ends).indexOf("kestrel"), -1);
+      });
+    });
+  }
+});
+
+var CONTENTS = [
+  { name: "opened", msg: function (id) { return { type: "loop_registry_files", id: id }; }, content: [1, 0, 0], result: [0, 0, 0] },
+  { name: "saved", msg: function (id) { return { type: "loop_registry_save_files", id: id, prompt: "changed" }; }, content: [1, 1, 0], result: [1, 0, 0] },
+];
+
+test("a loop's files are sent to who opened them, and after a save to who has the permission", async function (t) {
+  for (var row of CONTENTS) {
+    await t.test(row.name, async function () {
+      var id = seed();
+      setState({});
+      var pages = [alice, bob, carol];
+      await arrived(pages);
+      pages.forEach(function (p) { p.inbox.length = 0; });
+      alice.send(row.msg(id));
+      await harness.settle(200);
+      await arrived(pages);
+      function count(type) { return pages.map(function (p) { return p.inbox.filter(function (m) { return m.type === type; }).length; }); }
+      assert.deepEqual(count("loop_registry_files_content"), row.content);
+      assert.deepEqual(count("loop_registry_save_files_result"), row.result);
+    });
+  }
+});
