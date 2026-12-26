@@ -38,7 +38,7 @@ The first, third and fifth rows are stored with the other server settings in `da
 - the read-only built-in tools: `Read`, `Glob`, `Grep`, `WebFetch`, `WebSearch`;
 - Bash commands on the console's read-only list (`lib/bash-auto-approve.js`), such as `ls`, `cat`, `grep` and `git status`, in forms that cannot write, run another program or hang. `sleep` is not on the list: it can wait forever, so it asks;
 - the browser tools `browser_watch_tab` and `browser_unwatch_tab` from the console's own browser server;
-- the tools of the MCP servers you enabled in project settings.
+- the tools of the MCP servers you enabled in project settings. A browser's server that stands in for one of the host's is always asked about.
 
 **Off.** Every item above goes to the normal permission prompt instead, for Claude and Codex sessions alike. Nothing else changes: a call that is already auto-approved by the session's mode, by an "Allow for session" answer you gave, or by your own allow rules still is, and an ask that one of your own ask rules forces is still a prompt either way.
 
@@ -50,9 +50,13 @@ Loop and scheduled-task runs have nobody at the keyboard. By default they approv
 
 **On (the default, and what a loop does when its record never had the field).** The loop runs every tool without asking.
 
-**Off.** The loop's tool calls take the normal path: the read-only list (if "Auto-approve read-only tools" is on), then a permission prompt. A prompt in a run nobody is watching waits for an answer.
+**Off.** The console then approves none of the loop's calls by itself, except those on the read-only list (if "Auto-approve read-only tools" is on). Whether another call asks first depends on the agent and on the mode its sessions run in. A prompt in a run nobody is watching waits for an answer.
 
-The setting is stored on the loop's own record (`approveToolsAutomatically`), so a one-off loop, a recurring schedule and a re-run each keep their own. It is shown and edited in three places: the loop preview before a loop starts, the Model tab of a task in the scheduler, and the schedule form. A loop's `LOOP.json` settings do not carry it.
+A Claude loop whose settings name no mode starts its sessions in Accept edits, so Claude Code changes files and runs some file commands, such as `touch`, without a question, and the rest asks. To be asked before those too, choose the Mode **Default** for the loop, in the loop preview before the start or on the Model tab of the task in the scheduler. Press it also when it is already marked: it is marked too while no mode is stored. A choice made in the preview is saved when the loop is started from that page, and your own Claude settings, allow rules included, still apply.
+
+For a Codex loop the Mode is not passed to Codex. The approval policy and sandbox of its session decide which calls Codex asks about (built in: `on-request` and `workspace-write`).
+
+The setting is stored on the loop's own record (`approveToolsAutomatically`), so a one-off loop, a recurring schedule and a re-run each keep their own. It is shown and edited in three places: the loop preview before a loop starts, the Model tab of a task in the scheduler, and the schedule form. A loop's `LOOP.json` settings do not carry it. Starting a prepared loop from its preview, or from its bar once the preview has been open, stores the switch as the preview shows it, which is on until turned off there. So turn it off in the preview for such a start; **Run now** on the task takes what is stored.
 
 Either way the loop stays autonomous in two respects this setting does not touch: a question to you (`AskUserQuestion`) and entering plan mode are denied, and an MCP server's request for input is rejected.
 
@@ -130,6 +134,6 @@ The console's browser tools come from the session's own person: a session, Claud
 
 ## What is not changed by these settings
 
-- A loop keeps its own mode source (the mode in its `LOOP.json`); these settings do not set it.
+- A loop keeps its own mode source (the mode in its `LOOP.json` settings, and where none is named there, what [Approve tools automatically during this loop](#approve-tools-automatically-during-this-loop) says); the mode settings on this page do not set it.
 - Answering a plan prompt changes the answering session's mode only, as before.
 - Nothing here lets a session do something its agent's own permissions refuse.
