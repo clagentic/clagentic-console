@@ -1,8 +1,9 @@
 "use strict";
 // A session opened without a page is removed when its first turn does not
-// start. Only the pages on it move on: each to another session of the project
-// that its person may read, else to a new one of their own. Real session
-// manager, real session-input and trigger watcher, real access rule.
+// start, or a page removes it and has gone by the time it is removed. Only the
+// pages on it move on: each to another session of the project that its person
+// may read, else to a new one of their own. Real session manager, real
+// session-input, trigger watcher and session handlers, real access rule.
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
@@ -18,6 +19,8 @@ var users = require("../lib/users");
 var { createSessionManager } = require("../lib/sessions");
 var { createSessionInput } = require("../lib/session-input");
 var { createProjectBrowser } = require("../lib/project-browser");
+var { createProjectAccess } = require("../lib/project-access");
+var { attachSessions } = require("../lib/project-sessions");
 var { attachExternalTrigger } = require("../lib/project-external-trigger");
 
 test.after(function () { removeTempHome(home); });
@@ -36,7 +39,9 @@ function nextTick() { return new Promise(function (r) { setImmediate(r); }); }
 // Each page: [name, person, the session it is on when the start fails]. A page
 // named in `leaves` disconnects after it went there, one in `closing` is still
 // listed but its socket is no longer open. `expect` names the session each
-// remaining page is on afterwards; "new" is one made for its person.
+// remaining page is on afterwards; "new" is one made for its person. With
+// `asked`, the start does not fail: a page of that person asks to delete the
+// session here and in its agent, and is closed before the agent answers.
 var ROWS = [
   { name: "a second person's page moves to a session they may read",
     pages: [["bob", "bob", "opened"], ["alice", "alice", "private"]],
@@ -68,7 +73,32 @@ var ROWS = [
   { name: "no new session is made for a page that is closing", noAccounts: true, onlyOpened: true, closing: ["one"],
     pages: [["one", null, "opened"]],
     expect: { one: "opened" } },
+  { name: "the page that asked has gone: the pages on the session move on", asked: "alice",
+    pages: [["bob", "bob", "opened"], ["alice2", "alice", "opened"]],
+    expect: { bob: "shared", alice2: "private" } },
 ];
+
+// A page asks to delete session `id` here and in its agent. It is on that
+// session, and its socket is closed by the time the agent has answered.
+async function deleteFromPageThatGoes(row, sm, dir, id, pages) {
+  var agentAnswers;
+  var noop = function () {};
+  var handlers = attachSessions({
+    cwd: dir, slug: "p", osUsers: false, sm: sm, clients: new Set(), opts: {}, usersModule: users,
+    sdk: { deleteVendorSession: function () { return new Promise(function (resolve) { agentAnswers = resolve; }); } },
+    projectAccess: createProjectAccess({ users: users, onGetProjectAccess: null, isMultiUser: function () { return true; } }),
+    send: noop, sendTo: noop, sendToSession: noop, sendToSessionOthers: noop, getSessionForWs: noop,
+    onProcessingChanged: noop,
+  });
+  var gone = { readyState: 1, send: noop, _clagenticAuthenticated: true, _clagenticUser: { id: PEOPLE[row.asked], role: "user", permissions: { sessionDelete: true } } };
+  pages.push(gone);
+  sm.switchSession(id, gone);
+  sm.sessions.get(id).cliSessionId = "stored-in-the-agent";
+  handlers.handleSessionsMessage(gone, { type: "delete_session", id: id, deleteVendorSession: true });
+  pages.splice(pages.indexOf(gone), 1);
+  gone.readyState = 3;
+  agentAnswers({ ran: true });
+}
 
 async function runRow(row, dir) {
   var pages = [];
@@ -136,8 +166,12 @@ async function runRow(row, dir) {
   pages.forEach(function (ws) { before[ws.name] = ws._clagenticActiveSession; ws.frames.length = 0; });
 
   var count = sm.sessions.size;
-  fail(new Error("no worker"));
-  if (result) assert.equal((await result).result, "error");
+  if (row.asked) {
+    await deleteFromPageThatGoes(row, sm, dir, ids.opened, pages);
+  } else {
+    fail(new Error("no worker"));
+    if (result) assert.equal((await result).result, "error");
+  }
   await nextTick();
 
   assert.ok(!sm.sessions.has(ids.opened), "the opened session is removed");
