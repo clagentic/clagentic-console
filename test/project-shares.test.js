@@ -221,6 +221,37 @@ function refusing(status) {
   };
 }
 
+// A setfacl on PATH that says `line` and fails, while `fn` runs.
+async function saying(line, fn) {
+  var bin = dir(path.join(base(), "bin"), null);
+  fs.writeFileSync(path.join(bin, "setfacl"), "#!/bin/sh\necho '" + line + "' >&2\nexit 1\n");
+  fs.chmodSync(path.join(bin, "setfacl"), 0o755);
+  var saved = process.env.PATH;
+  process.env.PATH = bin + path.delimiter + saved;
+  try {
+    await fn();
+  } finally {
+    process.env.PATH = saved;
+  }
+}
+
+// A run refused on what is its own account's gives nothing, and the next
+// session start makes it again.
+function refusedOwn(line) {
+  return function () {
+    var project = dir(path.join(base(), "project"), P);
+    file(path.join(project, "mine"), P);
+    return saying(line, async function () {
+      var shares = started();
+      for (var start = 0; start < 2; start++) {
+        var result = await all(shares.grantSessionAccess(project, P, who(P)));
+        assert.equal(result.ok, false);
+        assert.equal(result.reason, line);
+      }
+    });
+  };
+}
+
 // Two people start a session each, twice: each gets access once, and a second
 // start makes no run.
 async function startsTwice(project) {
@@ -476,6 +507,8 @@ var ROWS = [
     assert.equal(await round(), 0);
     assert.match(said.join("\n"), /cannot open were left as they are: shut/);
   } },
+  { name: "a refusal on the project's own folder fails the run", run: refusedOwn("setfacl: .: Permission denied") },
+  { name: "a refusal of a file of the run's own account that is not about opening it fails the run", run: refusedOwn("setfacl: ./mine: Operation not permitted") },
   { name: "a file that vanishes during a person's run does not fail it", run: function () { return vanishing(P); } },
   { name: "a file that vanishes during the console's own run does not fail it", run: function () { return vanishing(null); } },
 
