@@ -109,7 +109,8 @@ function standIns(name, home) {
   ["su", "loginctl"].forEach(function (n) { script(path.join(bin, n), "exit 0\n"); });
   ["useradd", "usermod", "userdel", "groupadd", "groupmod", "groupdel", "gpasswd", "chpasswd", "passwd", "sudo"]
     .forEach(function (n) { script(path.join(bin, n), "exit 1\n"); });
-  script(path.join(bin, "git"), "if [ \"$1\" = clone ]; then exit 0; fi\nexec " + real("git") + " \"$@\"\n");
+  script(path.join(bin, "git"), "if [ \"$1\" = clone ]; then exit 0; fi\n" +
+    "if [ \"$1\" = init ] && [ -e '" + FLAGS + "/stall-init' ]; then exec sleep 60; fi\nexec " + real("git") + " \"$@\"\n");
   return bin;
 }
 
@@ -347,6 +348,27 @@ var ROWS = [
       return c.ask("own", "fine", { type: "clone_project", url: "https://example.invalid/cloned.git" }, "add_project_result");
     });
     assert.match(assertTold(cloned, "notGiven", []), REASON);
+  } },
+  { name: "a git init that is ended leaves no folder, and the name can be used again", run: async function (c) {
+    var msg = { type: "create_project", name: "late" };
+    var page = await c.listen("own", "fine");
+    try {
+      await failing("stall-init", async function () {
+        page.send(msg);
+        // Longer than the console's own limit for git init.
+        await pause(14000);
+        await until("the answer", function () { return page.of("add_project_result").length; });
+      });
+    } finally {
+      page.close();
+    }
+    var ended = page.of("add_project_result")[0];
+    assert.equal(ended.ok, false);
+    assert.match(ended.error, /Git took longer than 15 seconds/);
+    assert.equal(fs.existsSync(path.join(c.made, "late")), false);
+    var again = await c.ask("own", "fine", msg, "add_project_result");
+    assert.equal(again.ok, true, again.error);
+    assert.equal(again.slug, "late");
   } },
   { name: "files of an account without access are counted, five of them named", run: async function (c) {
     var answer = await users(c, "adm", "files", ["mem"]);
