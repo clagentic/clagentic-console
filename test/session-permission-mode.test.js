@@ -167,13 +167,14 @@ test("a resume from the stored record keeps the mode, and refuses one the server
 // Shown to clients from the session
 // ---------------------------------------------------------------------------
 
-test("the session's effective mode is its own, then the project default, then default", function () {
+test("the session's effective mode is its own, then the one Claude named, then none", function () {
   var { effectiveSessionMode } = require("../lib/sessions");
   assert.equal(effectiveSessionMode({ permissionMode: "plan" }, { currentPermissionMode: "acceptEdits" }), "plan");
-  assert.equal(effectiveSessionMode({}, { currentPermissionMode: "acceptEdits" }), "acceptEdits");
+  assert.equal(effectiveSessionMode({}, { currentPermissionMode: "acceptEdits" }), null);
+  assert.equal(effectiveSessionMode({ reportedMode: "auto" }, {}), "auto");
   assert.equal(effectiveSessionMode(null, { currentPermissionMode: "acceptEdits" }), "acceptEdits");
-  assert.equal(effectiveSessionMode({}, {}), "default");
-  assert.equal(effectiveSessionMode(undefined, undefined), "default");
+  assert.equal(effectiveSessionMode({}, {}), null);
+  assert.equal(effectiveSessionMode(undefined, undefined), null);
 });
 
 test("session_switched, switch_session and set_vendor carry the session's mode, not the project's", async function () {

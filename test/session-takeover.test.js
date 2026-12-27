@@ -410,7 +410,7 @@ test("a loop's session that is taken over asks before a tool runs, and the loop'
   ada.send({ type: "message", text: "my turn" });
   for (var i = 0; i < 50 && claudeQueries.length === before; i++) await harness.settle(20);
   var mine = claudeQueries[before].opts.adapterOptions.CLAUDE;
-  assert.deepEqual([shown.mode, mine.permissionMode, (mine.settings || {}).disableAllHooks], ["default", undefined, undefined]);
+  assert.deepEqual([shown.mode, mine.permissionMode, (mine.settings || {}).disableAllHooks], [null, undefined, undefined]);
   claudeQueries[before].opts.canUseTool("Bash", { command: "rm -r build" }, { toolUseID: "loop-tool" });
   var asked = await ada.waitFor(function (m) { return m.type === "prompt_request"; });
   assert.equal(asked.kind, "permission");
@@ -528,7 +528,7 @@ var MODES = [
   { name: "default, under a default of auto", own: "default", saved: "auto", holds: "default" },
   { name: "auto, under a default of default", own: "auto", saved: "default", holds: "default" },
   { name: "acceptEdits, under a default of default", own: "acceptEdits", saved: "default", holds: "default" },
-  { name: "none of its own", own: undefined, saved: "acceptEdits", holds: "acceptEdits" },
+  { name: "none of its own", own: undefined, saved: "acceptEdits", holds: undefined, shows: null },
   { name: "a loop's session, whose loop ran in another", own: "acceptEdits", loop: "plan", saved: "default", holds: "default" },
 ];
 
@@ -546,9 +546,9 @@ MODES.forEach(function (row) {
     var before = claudeQueries.length;
     ada.send({ type: "message", text: "my turn" });
     for (var i = 0; i < 50 && claudeQueries.length === before; i++) await harness.settle(20);
-    var started = claudeQueries[before].opts.adapterOptions.CLAUDE.permissionMode || "default";
+    var started = claudeQueries[before].opts.adapterOptions.CLAUDE.permissionMode;
     sm._savedDefaultMode = sm.currentPermissionMode = "default";
-    assert.deepEqual([stored("choices", session).meta.permissionMode, shown.mode, started], [row.holds, row.holds, row.holds]);
+    assert.deepEqual([stored("choices", session).meta.permissionMode, shown.mode, started], [row.holds, "shows" in row ? row.shows : row.holds, row.holds]);
   });
 });
 

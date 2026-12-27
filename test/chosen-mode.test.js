@@ -1,0 +1,529 @@
+"use strict";
+// A mode somebody chose in the console is handed to Claude, Default included.
+// Where nobody chose one, Claude's own settings decide: nothing is stored, the
+// mode is left out at the query's start and the page is shown what Claude names.
+// Real session manager, bridge and message processor; the agent is a stand-in.
+
+var test = require("node:test");
+var assert = require("node:assert/strict");
+var fs = require("fs");
+var path = require("path");
+var world = require("./prompt-harness-world");
+
+test.before(function () { return require("../lib/prompt-kinds/codecs").load(); });
+
+// What lib/project.js does once the project's defaults can be read.
+function defaults(server, project, serverWide) {
+  require("../lib/session-settings").refreshSavedDefaults(server.sm, {
+    onGetProjectDefaultMode: function () { return { mode: project || null }; },
+    onGetServerDefaultMode: function () { return { mode: serverWide || null }; },
+  }, "harness");
+  server.sm.adoptDefaultMode(server.sm._savedDefaultMode);
+}
+
+function init(mode, sessionId) {
+  return require("../lib/yoke/adapters/claude")._test_flattenEvent({ type: "system", subtype: "init", session_id: sessionId, permissionMode: mode });
+}
+
+function meta(server, session) {
+  return JSON.parse(fs.readFileSync(path.join(server.sm.sessionsDir, session.cliSessionId + ".jsonl"), "utf8").split("\n")[0]);
+}
+
+// The mode the next start of this session is created with.
+async function handedOver(server, session) {
+  await server.bridge.startQuery(session, "go", null, null);
+  await world.flush();
+  var mode = server.queryOptions[server.queryOptions.length - 1].adapterOptions.CLAUDE.permissionMode;
+  if (session.queryInstance) session.queryInstance.close();
+  if (session.streamPromise) await session.streamPromise;
+  return mode;
+}
+
+async function restarted(server) {
+  var id = server.session.cliSessionId;
+  server.shutdown();
+  return world.createServer({ home: server.home, cliSessionId: id });
+}
+
+async function withWorld(fn) {
+  var holder = { server: await world.createServer() };
+  try {
+    await fn(holder.server, holder);
+  } finally {
+    holder.server.shutdown();
+    world.removeHome(holder.server.home);
+  }
+}
+
+// An agent that says `events` once go() is called, then waits for its close.
+function speaking(server, events, methods) {
+  var before = server.queryOptions.length;
+  var seen = { closed: false, go: null, get starts() { return server.queryOptions.length - before; } };
+  var gate = new Promise(function (resolve) { seen.go = resolve; });
+  var real = server.adapter.createQuery;
+  server.adapter.createQuery = function (queryOpts) {
+    server.adapter.createQuery = real;
+    server.queryOptions.push(queryOpts);
+    var queue = events.slice(), end = null;
+    var closed = new Promise(function (resolve) { end = resolve; });
+    function close() { seen.closed = true; end({ done: true }); }
+    var handle = { pushMessage: function () {}, endInput: function () {}, close: close, abort: close };
+    handle[Symbol.asyncIterator] = function () {
+      return { next: function () {
+        return gate.then(function () {
+          if (!queue.length) return closed;
+          var value = queue.shift();
+          return value instanceof Error ? Promise.reject(value) : { value: value, done: false };
+        });
+      } };
+    };
+    if (methods) Object.assign(handle, methods(close, queryOpts));
+    return Promise.resolve(handle);
+  };
+  return seen;
+}
+
+function texts(session, type) {
+  return session.history.filter(function (e) { return e.type === type; }).map(function (e) { return e.text; });
+}
+
+var UNCHOSEN = [
+  { id: "a new session", run: async function (server) {
+    defaults(server);
+    var made = server.sm.createSessionRaw({});
+    made.cliSessionId = "made-" + path.basename(server.home);
+    server.sm.saveSessionFile(made);
+    assert.equal(meta(server, made).permissionMode, undefined, "nothing stored");
+    assert.equal(await handedOver(server, made), undefined, "left out");
+  } },
+  { id: "loaded again, then resumed from the store", run: async function (server, holder) {
+    defaults(server);
+    server = holder.server = await restarted(server);
+    defaults(server);
+    assert.equal(await handedOver(server, server.session), undefined, "loaded");
+    var id = server.session.cliSessionId;
+    server.sm.sessions.delete(server.session.localId);
+    server.sm._savedDefaultMode = "plan";
+    var resumed = await require("../lib/session-resume").resumeStoredSession({ sm: server.sm }, id, { activate: false });
+    assert.equal(meta(server, resumed).permissionMode, undefined, "a default chosen since does not reach it");
+  } },
+];
+
+var CHOOSE = {
+  "the chip": function (server, c) { server.handlers.handleSessionsMessage(c.ws, { type: "set_permission_mode", mode: "default" }); },
+  "apply to running sessions": function (server, c) { server.handlers.handleSessionsMessage(c.ws, { type: "set_project_default_mode", mode: "default", applyToRunning: true }); },
+  "the project's default": function (server) { defaults(server, "default"); server.session = server.sm.createSessionRaw({}); },
+  "the server's default": function (server) { defaults(server, null, "default"); server.session = server.sm.createSessionRaw({}); },
+  "open-session --permission-mode default --settings": function (server) { server.session = server.sm.createSessionRaw({ permissionMode: "default", settingsFile: null }); },
+};
+
+var HANDED = Object.keys(CHOOSE).map(function (name) {
+  return { id: "a Default chosen by " + name, run: async function (server, holder) {
+    defaults(server);
+    var c = world.client();
+    c.ws._clagenticAuthenticated = true;
+    server.connect(c.ws);
+    CHOOSE[name](server, c);
+    await world.flush();
+    var session = server.session;
+    if (!session.cliSessionId) session.cliSessionId = "chosen-" + path.basename(server.home);
+    server.sm.saveSessionFile(session);
+    assert.equal(meta(server, session).modeChosen, true, "the record says so");
+    assert.equal(await handedOver(server, session), "default");
+    var id = session.cliSessionId;
+    server.shutdown();
+    server = holder.server = await world.createServer({ home: server.home, cliSessionId: id });
+    assert.equal(await handedOver(server, server.session), "default", "after a restart");
+  } };
+});
+
+// A record as `fields` leave it, loaded after a restart and then resumed from
+// the store, under the project's default `project`.
+function storedAs(fields, project, handed) {
+  return async function (server, holder) {
+    var file = path.join(server.sm.sessionsDir, server.session.cliSessionId + ".jsonl");
+    var lines = fs.readFileSync(file, "utf8").split("\n");
+    lines[0] = JSON.stringify(Object.assign(JSON.parse(lines[0]), fields));
+    var id = server.session.cliSessionId;
+    server.shutdown();
+    fs.writeFileSync(file, lines.join("\n"));
+    server = holder.server = await world.createServer({ home: server.home, cliSessionId: id });
+    defaults(server, project);
+    assert.equal(await handedOver(server, server.session), handed, "loaded");
+    server.sm.sessions.delete(server.session.localId);
+    fs.writeFileSync(file, lines.join("\n"));
+    var resumed = await require("../lib/session-resume").resumeStoredSession({ sm: server.sm }, id, { activate: false });
+    assert.equal(resumed.permissionMode || undefined, handed, "resumed");
+  };
+}
+
+var EARLIER = [
+  { stored: "default", project: "plan", handed: undefined },
+  { stored: "default", project: "acceptEdits", handed: undefined },
+  { stored: "acceptEdits", project: "plan", handed: "acceptEdits" },
+  { stored: undefined, project: "plan", handed: "plan" },
+  { stored: "bypassPermissions", project: "plan", handed: "default" },
+].map(function (row) {
+  return { id: "an earlier record that says " + row.stored + " under the project's " + row.project,
+    run: storedAs({ permissionMode: row.stored, modeChosen: undefined }, row.project, row.handed) };
+}).concat({ id: "a record of this version with no chosen mode", run: async function (server, holder) {
+  defaults(server);
+  server.sm.saveSessionFile(server.session);
+  assert.equal(meta(server, server.session).modeChosen, false, "the record says so");
+  await storedAs({}, "plan", undefined)(server, holder);
+} });
+
+var NAMED = [
+  { id: "the mode Claude names is shown and not stored", run: async function (server, holder) {
+    defaults(server);
+    var c = world.client();
+    server.connect(c.ws);
+    server.sdk(init("acceptEdits"));
+    var said = c.inbox.filter(function (m) { return m.type === "config_state"; }).pop();
+    assert.deepEqual([said.mode, said.modeChosen], ["acceptEdits", false]);
+    server.sm.saveSessionFile(server.session);
+    assert.equal(meta(server, server.session).permissionMode, undefined);
+    server = holder.server = await restarted(server);
+    assert.equal(server.sm.sessionConfigState(server.session).mode, null, "none after a restart");
+  } },
+  { id: "a person's own command in the Plan Claude's settings name is refused", run: async function (server) {
+    defaults(server);
+    server.sdk(init("plan"));
+    var shell = require("../lib/project-user-shell").attachUserShell({
+      slug: "harness", cwd: server.home, osUsers: false, sm: server.sm, sdk: server.bridge,
+      send: function () {}, sendTo: function () {}, usersModule: null, projectAccess: null,
+      opts: { onGetUserShellSettings: function () { return require("../lib/user-shell-settings").readUserShellSettings({}); } },
+      getSessionForWs: function () { return server.session; },
+    });
+    shell.handleUserShellMessage(world.client().ws, { type: "shell", command: "ls" });
+    await world.flush();
+    var result = server.session.history.filter(function (e) { return e.type === "shell_result"; })[0];
+    assert.equal(result.reason, require("../lib/project-user-shell").REASONS.plan.code);
+  } },
+];
+
+// `round` is what a loop sets on a session before it starts a round.
+var LOOPS = [
+  { id: "a round with no mode of its own", round: {}, handed: "acceptEdits" },
+  { id: "a round under the project's chosen Default", project: "default", round: {}, handed: "acceptEdits" },
+  { id: "a round of a loop whose own mode is Default", round: { loopSettings: { permissionMode: "default" } }, handed: "default" },
+].map(function (row) {
+  return { id: row.id, run: async function (server) {
+    defaults(server, row.project);
+    var session = server.sm.createSessionRaw({});
+    Object.assign(session, { cliSessionId: "loop-" + path.basename(server.home), loop: { active: true }, acceptEditsAfterStart: true }, row.round);
+    assert.equal(await handedOver(server, session), row.handed);
+  } };
+});
+
+var OPENED = [
+  { id: "a Default set for sessions opened by command reaches open-session", run: async function (server) {
+    defaults(server);
+    var project = { cwd: server.home, sm: server.sm, sdk: server.bridge, onProcessingChanged: function () {}, getLinuxUserForSession: function () { return null; } };
+    var opened = require("../lib/session-input").createSessionInput({
+      getProject: function () { return project; },
+      getPermissionSettings: function () { return { openedSessionMode: "default" }; },
+    }).openSession({ projectSlug: "harness", prompt: "go" });
+    assert.equal((await opened).result, "opened");
+    await world.flush();
+    assert.equal(server.queryOptions[server.queryOptions.length - 1].adapterOptions.CLAUDE.permissionMode, "default");
+    server.sm.sessions.forEach(function (s) { if (s.queryInstance) s.queryInstance.close(); });
+  } },
+];
+
+var TAKEN = [
+  { project: "default", had: null, then: "default" },
+  { project: "plan", had: null, then: "plan" },
+  { project: "acceptEdits", had: null, then: null },
+  { project: null, had: null, then: null },
+  { project: null, had: "acceptEdits", then: "default" },
+].map(function (row) {
+  return { id: "taken over or copied with " + row.had + " under the project's " + row.project, run: async function (server) {
+    defaults(server, row.project);
+    var session = server.session;
+    session.permissionMode = row.had;
+    session.reportedMode = "auto";
+    var ws = { _clagenticUser: { id: "u1" } };
+    require("../lib/session-takeover").createSessionTakeover({
+      slug: "harness", sm: server.sm, sdk: server.bridge, clients: new Set(), sendTo: function () {},
+      getSessionForWs: function () { return session; }, canViewSession: function () { return true; },
+    }).handle(ws, { type: "take_over_session", localId: session.localId, scheduled: [] });
+    assert.equal(session.permissionMode || null, row.then);
+    assert.equal(session.reportedMode, undefined, "forgotten");
+    var copied = require("../lib/permission-mode-policy").lessApproving(row.had, server.sm._savedDefaultMode);
+    assert.equal(server.sm.createSessionRaw({ permissionMode: copied }).permissionMode || null, row.then, "a copy");
+  } };
+});
+
+function send(server, c, type, mode) {
+  var msg = type === "chip" ? { type: "set_permission_mode", mode: mode } : { type: "set_project_default_mode", mode: mode, applyToRunning: true };
+  server.handlers.handleSessionsMessage(c.ws, msg);
+}
+
+function lastConfig(c) {
+  return c.inbox.filter(function (m) { return m.type === "config_state"; }).pop();
+}
+
+var REFUSAL = Object.assign(new Error("not this one"), { errorClass: "control_request_failed" });
+
+var STARTING = [
+  { id: "Default on the chip", picks: ["default"], handed: ["default"], holds: "default" },
+  { id: "Default by Apply to running sessions", via: "apply", picks: ["default"], handed: ["default"], holds: "default" },
+  { id: "two choices, the last wins", picks: ["plan", "acceptEdits"], handed: ["acceptEdits"], holds: "acceptEdits" },
+  { id: "a choice taken back", had: "acceptEdits", picks: ["plan", "acceptEdits"], handed: [], holds: "acceptEdits" },
+  { id: "a mode Claude refuses", picks: ["default"], refused: true, handed: ["default"], holds: null },
+  { id: "a loop that runs in a mode of its own", loop: "plan", picks: ["default"], handed: [], holds: "default" },
+  { id: "Default for the worker of a Linux account", linuxUser: "harness-nobody", picks: ["default"], handed: ["default"], holds: "default" },
+].map(function (row) {
+  return { id: "chosen while the agent starts: " + row.id, run: async function (server) {
+    defaults(server);
+    var c = world.client();
+    c.ws._clagenticAuthenticated = true; // the admin, for the project's default
+    server.connect(c.ws);
+    var session = server.session;
+    if (row.had) session.permissionMode = row.had;
+    if (row.loop) Object.assign(session, { loop: { active: true }, loopSettings: { permissionMode: row.loop } });
+    var handed = [], running = !row.linuxUser;
+    // The worker has its query only once it has said something.
+    var agent = speaking(server, row.linuxUser ? [init("acceptEdits", session.cliSessionId)] : [], function () {
+      return {
+        setPermissionMode: function (mode) {
+          if (!running) return Promise.reject(new Error("no running query"));
+          handed.push(mode);
+          return row.refused ? Promise.reject(REFUSAL) : Promise.resolve();
+        },
+        pushMessage: function () { handed.push("message"); },
+      };
+    });
+    var made = server.adapter.createQuery;
+    server.adapter.createQuery = function (queryOpts) {
+      row.picks.forEach(function (mode) { send(server, c, row.via || "chip", mode); });
+      return made(queryOpts);
+    };
+    await server.bridge.startQuery(session, "go", null, row.linuxUser || null);
+    running = true;
+    agent.go();
+    for (var i = 0; i < 5; i++) await world.flush();
+    assert.equal(server.queryOptions[server.queryOptions.length - 1].adapterOptions.CLAUDE.permissionMode, row.loop || row.had, "fixed before the choice");
+    var expected = row.linuxUser ? ["message"].concat(row.handed) : row.handed.concat("message");
+    assert.deepEqual(handed, expected);
+    assert.equal(session.permissionMode || null, row.holds);
+    assert.equal(meta(server, session).permissionMode || null, row.holds, "stored");
+    if (row.refused) {
+      assert.deepEqual(texts(session, "error"), [], "not recorded");
+      assert.deepEqual(c.inbox.filter(function (m) { return m.type === "error"; }).map(function (m) { return m.text; }), ["Failed to set permission mode: not this one"]);
+      assert.deepEqual([lastConfig(c).mode, lastConfig(c).unavailableModes.default], [null, "not this one"]);
+    }
+    session.queryInstance.close();
+  } };
+});
+
+// An agent that answers a switch of mode only when the row does. Closing it
+// breaks off what is still unanswered, as the SDK does.
+function holding(server, events, asked) {
+  return speaking(server, events, function (close, queryOpts) {
+    function end() {
+      close();
+      asked.forEach(function (a) { a.reject(new Error("Query closed before response received")); });
+    }
+    queryOpts.abortController.signal.addEventListener("abort", end);
+    return {
+      setPermissionMode: function (mode) {
+        return new Promise(function (resolve, reject) { asked.push({ mode: mode, resolve: resolve, reject: reject }); });
+      },
+      close: end,
+      abort: end,
+    };
+  });
+}
+
+async function settle() {
+  for (var i = 0; i < 5; i++) await world.flush();
+}
+
+// A stored Accept edits, Default chosen while the start is under way, and two
+// pages on the session. The answer to the switch is still out.
+async function chosenWhileStarting(server, events) {
+  defaults(server);
+  var session = server.session, asked = [], pages = [world.client(), world.client()];
+  pages.forEach(function (c) { server.connect(c.ws); });
+  session.permissionMode = "acceptEdits";
+  var agent = holding(server, events || [], asked);
+  var made = server.adapter.createQuery;
+  server.adapter.createQuery = function (queryOpts) {
+    send(server, pages[0], "chip", "default");
+    return made(queryOpts);
+  };
+  session.isProcessing = true;
+  await server.bridge.startQuery(session, "go", null, null);
+  await settle();
+  assert.deepEqual(asked.map(function (a) { return a.mode; }), ["default"]);
+  return { session: session, asked: asked, agent: agent, pages: pages };
+}
+
+function holds(server, session, mode) {
+  assert.equal(session.permissionMode, mode);
+  assert.equal(meta(server, session).permissionMode, mode, "stored");
+}
+
+var ENDS = [
+  { id: "the start fails", events: [new Error("the start failed")], end: function (server, r) {
+    r.asked[0].reject(new Error("Query closed before response received"));
+  } },
+  { id: "Stop is pressed", end: function (server, r) {
+    server.handlers.handleSessionsMessage(r.pages[0].ws, { type: "stop" });
+  } },
+  { id: "the session is ended", end: function (server, r) {
+    require("../lib/session-end").endLiveSession({ session: r.session, sm: server.sm, slug: "harness", source: "test", notice: "Ended." });
+  } },
+].map(function (row) {
+  return { id: "a choice stays when the query ends before Claude answered: " + row.id, run: async function (server) {
+    var r = await chosenWhileStarting(server, row.events);
+    row.end(server, r);
+    r.agent.go();
+    await r.session.streamPromise;
+    await settle();
+    holds(server, r.session, "default");
+    assert.equal(await handedOver(server, r.session), "default", "the next turn");
+  } };
+});
+
+var PENDING = [
+  { id: "a choice not yet answered is what the record and a reloaded page say", run: async function (server, holder) {
+    var r = await chosenWhileStarting(server);
+    holds(server, r.session, "default");
+    var reloaded = world.client();
+    server.connect(reloaded.ws);
+    assert.equal(reloaded.inbox.filter(function (m) { return m.type === "session_switched"; }).pop().mode, "default");
+    server = holder.server = await restarted(server);
+    assert.equal(server.sm.sessionConfigState(server.session).mode, "default", "loaded again");
+  } },
+  { id: "a choice Claude takes is told to every page", run: async function (server) {
+    var r = await chosenWhileStarting(server);
+    r.pages.forEach(function (c) { c.inbox.length = 0; });
+    r.asked[0].resolve();
+    await settle();
+    assert.deepEqual(r.pages.map(function (c) { return lastConfig(c) && lastConfig(c).mode; }), ["default", "default"]);
+    r.session.queryInstance.close();
+  } },
+  { id: "a refusal takes the choice back to the mode of the start", run: async function (server) {
+    var r = await chosenWhileStarting(server);
+    r.pages.forEach(function (c) { c.inbox.length = 0; });
+    r.asked[0].reject(REFUSAL);
+    await settle();
+    holds(server, r.session, "acceptEdits");
+    r.pages.forEach(function (c) {
+      assert.deepEqual([lastConfig(c).mode, lastConfig(c).unavailableModes.default], ["acceptEdits", "not this one"]);
+    });
+    r.session.queryInstance.close();
+  } },
+  { id: "a refusal that comes late leaves a newer choice", run: async function (server) {
+    var r = await chosenWhileStarting(server);
+    send(server, r.pages[0], "chip", "plan");
+    r.asked[1].resolve();
+    await settle();
+    r.asked[0].reject(REFUSAL);
+    await settle();
+    holds(server, r.session, "plan");
+    assert.equal(r.session.unavailableModes.default, "not this one");
+    r.session.queryInstance.close();
+  } },
+];
+
+// The daemon's side of a Linux account's worker, over a stand-in for its
+// channel. As the worker does, it refuses a switch before it has its query.
+function workerOfAccount(server) {
+  var worker = { sent: [], process: null, exitPromise: null, running: false };
+  worker.onMessage = function (fn) { worker.handler = fn; };
+  worker.send = function (msg) {
+    worker.sent.push(msg);
+    if (msg.type !== "set_permission_mode" || worker.running) return;
+    Promise.resolve().then(function () { worker.handler({ type: "worker_error", error: "no running query", requestId: msg.requestId }); });
+  };
+  worker.switches = function () { return worker.sent.filter(function (m) { return m.type === "set_permission_mode"; }); };
+  worker.init = function () {
+    worker.running = true;
+    worker.handler({ type: "sdk_event", event: { type: "system", subtype: "init", session_id: server.session.cliSessionId, permissionMode: "acceptEdits" } });
+  };
+  server.adapter.createQuery = function (queryOpts) {
+    server.queryOptions.push(queryOpts);
+    if (worker.whileMade) worker.whileMade();
+    return Promise.resolve(require("../lib/yoke/adapters/claude")._test_createWorkerQueryHandle(worker, null, null, null));
+  };
+  return worker;
+}
+
+// A Linux account's session whose worker has no init message yet. `picks` are
+// chosen once its handle is there, or `early`, while the handle is being made.
+async function workerStarting(server, had, picks, early) {
+  defaults(server);
+  var session = server.session, page = world.client();
+  server.connect(page.ws);
+  if (had) session.permissionMode = had;
+  var worker = workerOfAccount(server);
+  function choose() { picks.forEach(function (mode) { send(server, page, "chip", mode); }); }
+  if (early) worker.whileMade = choose;
+  await server.bridge.startQuery(session, "go", null, "harness-nobody");
+  if (!early) choose();
+  await settle();
+  return { session: session, worker: worker, page: page };
+}
+
+function shown(page) {
+  return page.inbox.filter(function (m) { return m.type === "error"; }).map(function (m) { return m.text; });
+}
+
+var WORKER = [
+  { id: "choices before the worker has its query are stored, the last goes over", run: async function (server) {
+    var r = await workerStarting(server, null, ["acceptEdits", "default"]);
+    assert.deepEqual([r.worker.switches(), shown(r.page)], [[], []]);
+    holds(server, r.session, "default");
+    r.worker.init();
+    await settle();
+    assert.deepEqual(r.worker.switches().map(function (m) { return m.mode; }), ["default"]);
+    r.session.queryInstance.close();
+  } },
+].concat([
+  { id: "Claude refuses it", answer: { type: "worker_error", error: "not this one", errorClass: "control_request_failed" }, holds: "acceptEdits",
+    says: ["Failed to set permission mode: not this one"] },
+  { id: "the worker's query ends before the answer", answer: { type: "query_error", error: "worker died" }, holds: "default" },
+  { id: "the question breaks off and the query lives on", answer: { type: "worker_error", error: "no answer" }, holds: "default",
+    says: ["Failed to set permission mode: no answer. A turn still running keeps its mode."] },
+].map(function (row) {
+  return { id: "a choice handed to a Linux account's worker: " + row.id, run: async function (server) {
+    var r = await workerStarting(server, "acceptEdits", ["default"], true);
+    r.worker.init();
+    await settle();
+    r.worker.handler(Object.assign({ requestId: r.worker.switches()[0].requestId }, row.answer));
+    await settle();
+    holds(server, r.session, row.holds);
+    if (row.says) assert.deepEqual(shown(r.page), row.says);
+    if (r.session.queryInstance) r.session.queryInstance.close();
+  } };
+}));
+
+var SHARED = [
+  { id: "a mode chosen", mode: "acceptEdits", holds: "acceptEdits" },
+  { id: "a mode the console refuses", mode: "nonsense", holds: null },
+  { id: "a mode Claude refuses", mode: "plan", refused: true, holds: null },
+].map(function (row) {
+  return { id: "both pages of a session are told: " + row.id, run: async function (server) {
+    defaults(server);
+    var a = world.client(), b = world.client();
+    server.connect(a.ws);
+    server.connect(b.ws);
+    if (row.refused) {
+      await server.startQuery();
+      server.session.queryInstance.setPermissionMode = function () { return Promise.reject(REFUSAL); };
+    }
+    b.inbox.length = 0;
+    send(server, a, "chip", row.mode);
+    await world.flush();
+    assert.deepEqual([lastConfig(b) && lastConfig(b).mode, lastConfig(a).mode], [row.holds, row.holds]);
+    if (server.session.queryInstance) server.session.queryInstance.close();
+  } };
+});
+
+[].concat(UNCHOSEN, HANDED, OPENED, EARLIER, NAMED, LOOPS, TAKEN, STARTING, ENDS, PENDING, WORKER, SHARED).forEach(function (row) {
+  test(row.id, function () { return withWorld(row.run); });
+});

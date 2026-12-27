@@ -194,7 +194,7 @@ var SESSION_VIEW = { currentModel: "claude-haiku-4-5", currentMode: "plan", curr
     saved: { server: SAVED.server, project: { model: "claude-opus-4-7", mode: "plan", effort: "max", betas: ["project-beta"], thinking: "adaptive", thinkingBudget: null } },
     expect: { currentModel: "claude-opus-4-7", currentMode: "plan", currentEffort: "max", currentBetas: ["project-beta"], currentThinking: "adaptive", currentThinkingBudget: 10000 },
   },
-  { name: "server page with nothing saved", level: "server", saved: { server: {}, project: {} }, expect: { currentModel: "", currentMode: "default", currentEffort: "medium", currentBetas: [], currentThinking: "adaptive", currentThinkingBudget: 10000 } },
+  { name: "server page with nothing saved", level: "server", saved: { server: {}, project: {} }, expect: { currentModel: "", currentMode: null, currentEffort: "medium", currentBetas: [], currentThinking: "adaptive", currentThinkingBudget: 10000 } },
 ].forEach(function (row) {
   test("default pickers show the saved defaults, not the session's: " + row.name, function () {
     var picked = defaults.defaultPickerValues(row.saved, row.level);

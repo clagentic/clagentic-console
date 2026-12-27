@@ -180,12 +180,12 @@ test("plan mode refuses with a visible reason, asks nothing and runs nothing, an
   });
 });
 
-test("plan mode is read from the project mode when the session has none of its own", async function () {
+test("plan mode is read from what Claude named when the session has no mode of its own", async function () {
   await withShell({}, async function (h) {
     delete h.session.permissionMode;
-    h.server.sm.currentPermissionMode = "plan";
+    h.session.reportedMode = "plan";
     await h.say(READ_ONLY);
-    assertNothingRan(h, "plan mode from the project default");
+    assertNothingRan(h, "plan mode Claude named");
     assert.equal(h.refusals()[0].reason, REASONS.plan.code);
   });
 });
