@@ -86,6 +86,8 @@ async function setup(caps) {
     messageUuidMap: function () { return []; },
   };
   input.initInput(env.ctx);
+  env.drafts = await import(dom.moduleUrl("composer-drafts.js"));
+  env.drafts.identifyDrafts({ userId: "", slug: "t" });
   env.paste = function (files, text) {
     var clipboardData = { files: files, getData: function (type) { return type === "text/plain" ? text : ""; } };
     onPaste.forEach(function (fn) { fn({ clipboardData: clipboardData, preventDefault: function () {} }); });
@@ -1236,6 +1238,8 @@ var RELOAD_ROWS = [
   { name: "the same conversation", made: "one", shown: "one", sent: ["queued"] },
   { name: "typed before the session had an id", made: null, shown: null, sent: [] },
   { name: "stored without the field", made: "one", strip: true, shown: "one", sent: [] },
+  { name: "stored without a person by an older version", made: "one", moved: "clagentic-console-shell-queue", shown: "one", sent: [] },
+  { name: "stored under another person", made: "one", moved: "clagentic-console-shell-queue:someone", shown: "one", sent: [] },
 ];
 
 RELOAD_ROWS.forEach(function (row) {
@@ -1243,8 +1247,13 @@ RELOAD_ROWS.forEach(function (row) {
     var env = await queuedFor(row.made);
     var saved = global.window.sessionStorage;
     if (row.strip) {
-      var key = "clagentic-console-shell-queue";
+      var key = "clagentic-console-shell-queue:";
       saved.setItem(key, saved.getItem(key).replace(/,"cli":"one"/g, ""));
+    }
+    if (row.moved) {
+      // So that only what lies under that name can be what the page reads.
+      saved.setItem(row.moved, saved.getItem("clagentic-console-shell-queue:"));
+      saved.removeItem("clagentic-console-shell-queue:");
     }
     newSocket(env);
     var fresh = await import(dom.moduleUrl("user-shell.js") + "?lasting=" + (++reloads));

@@ -68,7 +68,7 @@ function toasts() {
 test.before(async function () {
   installPage();
   m.store = (await load("store.js")).store;
-  (await load("store.js")).createStore({ myUserId: null, permissions: null, activeSessionId: null, sessionDrafts: {}, cachedAllUsers: [] });
+  (await load("store.js")).createStore({ myUserId: null, permissions: null, activeSessionId: null, cachedAllUsers: [] });
   m.router = await load("app-messages.js");
   m.rendering = await load("app-rendering.js");
   m.mention = await load("mention.js");
@@ -565,7 +565,8 @@ async function fillComposer() {
 var SHOWN_AGAIN = [
   { name: "redrawn after a rewind", redraw: true, conversation: "after", attached: 3, focus: "elsewhere", home: true },
   { name: "shown by a reconnect", conversation: "before", attached: 3, focus: "composer", home: false },
-  { name: "shown with another conversation", conversation: "after", attached: 0, focus: "composer", home: false },
+  { name: "shown with another conversation in the same run", conversation: "after", attached: 1, focus: "composer", home: false },
+  { name: "shown with another conversation after a restart", conversation: "after", mark: "next", text: "", attached: 0, focus: "composer", home: false },
 ];
 
 test("a page shown its session again", async function (t) {
@@ -582,18 +583,22 @@ test("a page shown its session again", async function (t) {
   hub.initHomeHub();
   var elsewhere = doc.createElement("input");
   doc.body.appendChild(elsewhere);
+  var drafts = await load("composer-drafts.js");
+  var run = function (mark) { drafts.identifyDrafts({ userId: "", slug: "t", draftMark: mark }); };
   for (var row of SHOWN_AGAIN) {
     await t.test(row.name, async function () {
       var inputEl = doc.getElementById("input");
       var bar = doc.getElementById("image-preview-bar");
       m.input.clearPendingImages();
-      show(5);
-      m.store.set({ cliSessionId: "before" });
+      run("first");
+      // The draft follows the session the page was shown, so it is shown one.
+      m.router.processMessage({ type: "session_switched", id: 5, cliSessionId: "before", hasHistory: true });
       await fillComposer();
       hub.showHomeHub();
       elsewhere.focus();
+      if (row.mark) run(row.mark);
       m.router.processMessage({ type: "session_switched", id: 5, redraw: row.redraw, cliSessionId: row.conversation, hasHistory: true });
-      assert.equal(inputEl.value, "half a sentence");
+      assert.equal(inputEl.value, row.text === undefined ? "half a sentence" : row.text);
       assert.equal(bar.children.length, row.attached, "attached");
       assert.equal(doc.activeElement, row.focus === "composer" ? inputEl : elsewhere, "focus");
       assert.equal(hub.isHomeHubVisible(), row.home, "home view");
@@ -610,29 +615,29 @@ var REDRAWN_MEANWHILE = [
 
 test("a redraw of the session on screen", async function (t) {
   var wsRef = await load("ws-ref.js");
-  for (var row of REDRAWN_MEANWHILE) {
+  // Each row has sessions of its own: a draft outlives the row.
+  for (var [index, row] of REDRAWN_MEANWHILE.entries()) {
     await t.test(row.name, function () {
       var inputEl = doc.getElementById("input");
-      var drafts = m.store.get("sessionDrafts");
+      var one = 50 + index * 2, two = one + 1;
       var shown = function (id, redraw) { m.router.processMessage({ type: "session_switched", id: id, redraw: redraw, capabilities: {} }); };
       m.input.clearPendingImages();
-      shown(5);
-      delete drafts[5];
-      delete drafts[6];
+      shown(one);
       inputEl.value = row.typed || "";
       if (row.asked) wsRef.noteAsking(JSON.stringify({ type: "new_session" }), function () {});
       if (row.refused) m.input.sendMessage();
-      shown(5, true);
+      shown(one, true);
       assert.equal(wsRef.isWaiting(), !!row.asked, "waiting");
       assert.equal(inputEl.value, row.typed || "");
-      assert.equal(drafts[5], undefined, "no draft written");
-      shown(6);
+      shown(two);
       assert.equal(wsRef.isWaiting(), false, "free once the session asked for is named");
       if (row.refused) {
         assert.equal(inputEl.value, row.typed, "the text goes along");
-        assert.equal(drafts[5], undefined, "and is no draft of the old session");
+        inputEl.value = "";
+        shown(one);
+        assert.equal(inputEl.value, "", "and is no draft of the old session");
       } else if (row.typed) {
-        shown(5);
+        shown(one);
         assert.equal(inputEl.value, row.typed, "once, after leaving and coming back");
       }
       inputEl.value = "";

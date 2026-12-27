@@ -301,6 +301,22 @@ var ROWS = [
     w = await restart(w);
     assert.equal(w.shown(w.connect()), "newest");
   }],
+  ["a connect says who the page is and marks the run, before it names the session", undefined, async function (w) {
+    var said = function (ws) { return ws.got.filter(function (m) { return m.type === "info"; })[0]; };
+    var ws = w.connect();
+    var first = said(ws);
+    assert.equal(first.userId, "user-a");
+    assert.ok(ws.got.indexOf(first) < ws.got.findIndex(function (m) { return m.type === "session_switched"; }));
+    // Also for a session nobody wrote in, the history is said to be complete.
+    newSession(w, ws);
+    var blank = w.connect();
+    var types = blank.got.map(function (m) { return m.type; });
+    assert.ok(types.indexOf("history_done", types.indexOf("session_switched")) !== -1);
+    assert.equal(said(w.connect()).draftMark, first.draftMark);
+    assert.equal(said(w.connect(null)).userId, "");
+    w = await restart(w);
+    assert.ok(first.draftMark && said(w.connect()).draftMark !== first.draftMark);
+  }],
 ];
 
 ROWS.forEach(function (row) {

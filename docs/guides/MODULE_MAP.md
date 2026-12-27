@@ -192,6 +192,7 @@ Bootstraps UI, initializes store, wires remaining Tier 3 modules. All business l
 | `app-messages.js` | WebSocket message router: a handler registry (`registerHandlers({ type: fn })` populated by this file's own core registration plus domain modules that self-register — e.g. filebrowser.js, server-settings.js). `processMessage(type)` dispatches to every registered handler for that type, in registration order |
 | `app-history-replay.js` | `history_meta` / `history_done` handlers: sticky-bottom scroll arming across a full history replay batch, batched syntax highlight/mermaid pass, context/usage panel restore from the last result in history |
 | `app-dm.js` | DM mode (open/enter/exit), DM message rendering, typing indicators |
+| `composer-drafts.js` | Unsent composer text, kept in the browser for each person, project and conversation; the ids of handed-back messages already taken in |
 | `app-home-hub.js` | Home hub rendering, weather, tip rotation, upcoming schedules, project summary |
 | `app-rate-limit.js` | Rate limit UI, countdown timers, scheduled-message bubbles (one per armed scheduled input, drawn from the server's list), fast mode indicator |
 | `schedule-panel.js` | The panel the clock button opens: once or repeat, the resolved time before arming, and the session's armed scheduled inputs with Send now and Cancel |

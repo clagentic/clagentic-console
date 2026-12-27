@@ -27,6 +27,13 @@ async function boot() {
     setItem: function (k, v) { backing[k] = String(v); },
     removeItem: function (k) { delete backing[k]; },
   };
+  // The stand-in's storage keeps nothing; a draft needs one that does.
+  var kept = {};
+  global.localStorage = {
+    getItem: function (k) { return Object.prototype.hasOwnProperty.call(kept, k) ? kept[k] : null; },
+    setItem: function (k, v) { kept[k] = String(v); },
+    removeItem: function (k) { delete kept[k]; },
+  };
   global.WebSocket = function () {
     var sock = { readyState: 0, sent: [], onopen: null, onclose: null, onmessage: null,
       send: function (data) { sock.sent.push(JSON.parse(data)); }, close: function () { sock.readyState = 3; } };
@@ -331,17 +338,24 @@ var NAMED_AGAIN = [
   { name: "the same session again, with no lasting id yet", id: 25, again: 25, first: null, cli: null, pastes: ["a paste"] },
   { name: "the same session again, its message held for the takeover question", id: 26, again: 26, takeover: true, pastes: ["a paste"] },
   { name: "another session", id: 22, again: 23, pastes: undefined },
-  { name: "the number with another conversation", id: 24, again: 24, cli: "other", pastes: undefined },
+  { name: "the number with another conversation in the same run", id: 24, again: 24, cli: "other", mark: ["one", "one"], pastes: ["a paste"] },
+  { name: "the number with another conversation after a restart", id: 27, again: 27, cli: "other", mark: ["one", "two"], pastes: undefined },
 ];
 NAMED_AGAIN.forEach(function (row) {
   test("through the real page, what is attached when " + row.name + " is named", async function () {
     var p = await boot();
     await p.onOne();
     var owner = row.takeover ? { needsOwner: true } : {};
+    var drafts = await load("modules/composer-drafts.js");
+    var run = function (i) {
+      if (row.mark) drafts.identifyDrafts({ userId: "", slug: "w", draftMark: row.mark[i] });
+    };
+    run(0);
     p.named(row.id, Object.assign(row.first === null ? { cliSessionId: null } : {}, owner));
     p.hears({ type: "queued_message_cancelled", messageId: "m" + row.id, result: "dropped", cause: "conversation_gone", sessionId: row.id, text: "words", pastes: ["a paste"], imageCount: 0 });
     await pause();
     if (row.takeover) p.write("asked about");
+    run(1);
     p.named(row.again, Object.assign(row.cli !== undefined ? { cliSessionId: row.cli } : {}, owner));
     p.socket().sent.length = 0;
     p.write("sent");
