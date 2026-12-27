@@ -600,3 +600,42 @@ test("a page shown its session again", async function (t) {
     });
   }
 });
+
+// A redraw answers nothing the page asked for, and leaves typed text and drafts.
+var REDRAWN_MEANWHILE = [
+  { name: "while a new session is asked for, the page goes on waiting", asked: true },
+  { name: "after a send refused in that wait, the text goes to the new session", asked: true, typed: "words", refused: true },
+  { name: "with typed text and no wait, the text stays as it is, once", typed: "words" },
+];
+
+test("a redraw of the session on screen", async function (t) {
+  var wsRef = await load("ws-ref.js");
+  for (var row of REDRAWN_MEANWHILE) {
+    await t.test(row.name, function () {
+      var inputEl = doc.getElementById("input");
+      var drafts = m.store.get("sessionDrafts");
+      var shown = function (id, redraw) { m.router.processMessage({ type: "session_switched", id: id, redraw: redraw, capabilities: {} }); };
+      m.input.clearPendingImages();
+      shown(5);
+      delete drafts[5];
+      delete drafts[6];
+      inputEl.value = row.typed || "";
+      if (row.asked) wsRef.noteAsking(JSON.stringify({ type: "new_session" }), function () {});
+      if (row.refused) m.input.sendMessage();
+      shown(5, true);
+      assert.equal(wsRef.isWaiting(), !!row.asked, "waiting");
+      assert.equal(inputEl.value, row.typed || "");
+      assert.equal(drafts[5], undefined, "no draft written");
+      shown(6);
+      assert.equal(wsRef.isWaiting(), false, "free once the session asked for is named");
+      if (row.refused) {
+        assert.equal(inputEl.value, row.typed, "the text goes along");
+        assert.equal(drafts[5], undefined, "and is no draft of the old session");
+      } else if (row.typed) {
+        shown(5);
+        assert.equal(inputEl.value, row.typed, "once, after leaving and coming back");
+      }
+      inputEl.value = "";
+    });
+  }
+});
