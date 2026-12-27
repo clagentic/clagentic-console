@@ -657,6 +657,19 @@ function ten(n) { return Array.from({ length: n }, function () { return 3; }); }
       h.send({ text: "changed message" });
     },
     check: function (h) { assert.deepEqual(pushedTexts(h), [together("changed message")]); } },
+  { name: "a text sent mid-turn that came back is not sent with its correction",
+    run: async function (h) {
+      // A turn under way that takes nothing, then the drop its query's end makes.
+      h.session.queryInstance = { pushMessage: function () {} };
+      h.session.isProcessing = true;
+      h.send({ text: "sent mid-turn", sendNow: true, messageId: ID_S });
+      await settle();
+      require("../lib/queued-chat").dropAll(h.session);
+      h.session.queryInstance = null;
+      h.session.isProcessing = false;
+      h.send({ text: "changed message" });
+    },
+    check: function (h) { assert.deepEqual(pushedTexts(h), [together("changed message")]); } },
   { name: "a shared session that cannot go on gives the text back to its author alone", people: ["a", "b"], history: answeredBy({ type: "delta", text: "hello" }),
     run: function (h) { h.send({ text: "mine", pastes: [PASTE], images: [{ mediaType: "image/png", data: "aGk=" }], messageId: ID_S }); },
     check: function (h) {
