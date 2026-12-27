@@ -382,9 +382,19 @@ var ROWS = [
   // Last: from here on the page is loading itself anew.
   ["another person finds nothing of it, and the first one's draft stays", function () {
     show(90, "c90");
+    type("!ls");
+    m.input.sendMessage();
+    type("waiting for ann");
+    m.input.sendMessage();
     type("ann's words");
+    sent.length = 0;
     connect("p", { userId: "bo" });
     assert.equal(reloaded, 1);
+    server({ type: "history_done" });
+    m.store.set({ processing: true });
+    m.store.set({ processing: false });
+    assert.deepEqual(sent.filter(function (f) { return f.type === "message" || f.type === "shell"; }), []);
+    assert.ok(!Object.keys(win.sessionStorage).some(function (k) { return /shell-queue:bo/.test(k); }));
     assert.match(stored(), /\["ann","p","c90"\][^\n]*ann's words/);
     type("typed while leaving");
     assert.ok(!/typed while leaving/.test(stored()));

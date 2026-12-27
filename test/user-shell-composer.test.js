@@ -97,6 +97,7 @@ async function setup(opts) {
   };
   input.initInput(env.ctx);
   global.document.addEventListener = addListener;
+  (await import(dom.moduleUrl("composer-drafts.js"))).identifyDrafts({ userId: "", slug: "t" });
   return env;
 }
 
