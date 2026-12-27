@@ -75,7 +75,7 @@ function fakeQuery() {
 
 // The real bridge over the harness's real session manager, with the agent's queries
 // supplied by the test. The handler pushes through the bridge, as in the daemon.
-function bridgeFor(h, queries) {
+function bridgeFor(h, queries, more) {
   var modPath = require.resolve("../lib/sdk-bridge");
   delete require.cache[modPath];
   var { createSDKBridge } = require("../lib/sdk-bridge");
@@ -87,10 +87,10 @@ function bridgeFor(h, queries) {
     supportedModels: function () { return Promise.resolve([]); },
     generateTitle: null, renameSession: null, forkSession: null,
   };
-  return createSDKBridge({
+  return createSDKBridge(Object.assign({
     cwd: h.tmpHome, slug: "p", sessionManager: h.sm, send: function () {},
     adapter: adapter, adapters: { claude: adapter }, onProcessingChanged: function () {}, getConfig: null,
-  });
+  }, more));
 }
 
 async function settle() { for (var i = 0; i < 6; i++) await tick(); }
@@ -1628,5 +1628,64 @@ function shownTo(h, frames, page) { return handedBack(frames, page).map(function
     // What happens to the other person while the agent answers a withdrawal.
     h = await twoPeople(row.meanwhile && { cancelQueuedMessage: function () { row.meanwhile(h); return Promise.resolve(true); } });
     try { await row.run(h); } finally { h.done(); }
+  });
+});
+
+// A message sent now into the running turn stands in the history once sent; one
+// the agent never takes goes back to its author, and only to them.
+function textShownTo(h, restarted, userId) {
+  var page = { id: userId, _clagenticUser: { id: userId } };
+  restarted.sm.switchSession(restarted.session.localId, page);
+  return framesTo(restarted.shown, page, "queued_message_cancelled").map(function (m) { return m.text; });
+}
+
+var SENT_NOW = [
+  { name: "the turn is stopped before the agent takes it", end: function (h, q) { q.finish(); }, back: ["steered"], after: ["steered"] },
+  { name: "the console restarts", end: function () {}, back: [], after: ["steered"] },
+  { name: "the agent takes it", end: function (h, q) { q.emit({ yokeType: "result", userMessageUuids: [ID_A] }); }, back: [], after: [] },
+  { name: "it is refused", refused: true, end: function () {}, back: [], after: [] },
+  {
+    name: "the full buffer drops a waiting message", waiting: true, back: ["steered"], after: ["steered"],
+    end: function (h, q, bridge) { for (var i = 0; i < 20; i++) bridge.pushMessage(h.session, "more " + i, null, "trigger", undefined); },
+  },
+];
+
+SENT_NOW.forEach(function (row) {
+  test("a message pushed behind a turn: " + row.name, async function () {
+    var query = fakeQuery();
+    var bridge = null;
+    var live = [];
+    var pages = ["ada", "bo"].map(function (id) {
+      var page = { _clagenticUser: { id: id }, readyState: 1 };
+      page.send = function (data) { var m = JSON.parse(data); if (m.result === "dropped") live.push([id, m.text]); };
+      return page;
+    });
+    var h = await harness({
+      pushMessage: function () { return bridge.pushMessage.apply(null, arguments); },
+      steerMessage: function () { return bridge.steerMessage.apply(null, arguments); },
+    }, function (each) { pages.forEach(function (page) { each(page); }); });
+    try {
+      var refusing = false;
+      bridge = bridgeFor(h, [query], { getRightsRefusal: function () { return refusing ? { text: "no access" } : null; } });
+      h.ws._clagenticUser = { id: "ada" };
+      pages.forEach(function (page) { page._clagenticActiveSession = h.session.localId; });
+      await bridge.startQuery(h.session, "first", null, null);
+      h.session.isProcessing = true;
+      refusing = !!row.refused;
+      if (row.waiting) {
+        query.acceptsMessages = function () { return false; };
+        query.stopPending = function () { return false; };
+      }
+      h.send({ type: "message", text: "steered", sendNow: !row.waiting, messageId: ID_A });
+      await settle();
+      assert.equal(queuedChat.has(h.session, ID_A), !row.refused, "tracked until it ends one way");
+      if (!row.waiting) assert.deepEqual(queuedChat.pending(h.session), [], "a reload draws it once, from the history");
+      row.end(h, query, bridge);
+      await settle();
+      assert.deepEqual(live, row.back.map(function (text) { return ["ada", text]; }), "live, to its author alone");
+      var restarted = h.restart();
+      assert.deepEqual(textShownTo(h, restarted, "bo"), [], "in nobody else's composer");
+      assert.deepEqual(textShownTo(h, restarted, "ada"), row.after);
+    } finally { h.done(); }
   });
 });
