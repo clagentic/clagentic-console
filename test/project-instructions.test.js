@@ -8,6 +8,7 @@
 
 "use strict";
 
+var childProcess = require("child_process");
 var test = require("node:test");
 var assert = require("node:assert/strict");
 var crypto = require("crypto");
@@ -18,6 +19,16 @@ var path = require("path");
 var SANDBOX = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-instructions-")));
 process.env.HOME = path.join(SANDBOX, "daemon-home");
 process.env.CLAGENTIC_CONSOLE_HOME = path.join(SANDBOX, "data");
+// Git looks for no repository above the sandbox.
+process.env.GIT_CEILING_DIRECTORIES = SANDBOX;
+
+// Set by a row to see, or answer, what the console starts. It is in place before
+// lib/ is loaded, so it also sees a module that keeps its own reference.
+var execHook = null;
+var realExec = childProcess.execFileSync;
+childProcess.execFileSync = function () {
+  return execHook ? execHook.apply(null, arguments) : realExec.apply(childProcess, arguments);
+};
 
 require("../lib/yoke");
 var { attachPermissions } = require("../lib/users-permissions");
@@ -25,6 +36,7 @@ var { attachInstructions } = require("../lib/project-instructions");
 var { createFileAccess } = require("../lib/project-file-scope");
 var { createProjectAccess } = require("../lib/project-access");
 var { encodeCwd } = require("../lib/utils");
+var { folderNames } = require("../lib/conversation-place");
 
 test.after(function () {
   fs.rmSync(SANDBOX, { recursive: true, force: true });
@@ -410,13 +422,265 @@ var ROWS = [
   },
 ];
 
+// --- the memory files: the folder Claude reads them from ----------------------
+
+// A real git call, with no config of this host and an identity of its own.
+function git(cwd, args) {
+  var env = Object.assign({}, process.env, { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
+  realExec("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "protocol.file.allow=always"].concat(args), { cwd: cwd, env: env, stdio: "pipe" });
+}
+
+function dir(parent, name) {
+  var made = path.join(parent, name);
+  fs.mkdirSync(made, { recursive: true });
+  return made;
+}
+
+function repository(at) {
+  fs.mkdirSync(at, { recursive: true });
+  git(at, ["init", "-q"]);
+  git(at, ["commit", "-q", "--allow-empty", "-m", "first"]);
+  return at;
+}
+
+// Each makes f.project and sets f.top, the folder whose memory is the right one.
+var PROJECTS = {
+  "a project registered through a link": function (f) {
+    f.top = f.project;
+    f.project = path.join(f.root, "link");
+    fs.symlinkSync(f.top, f.project);
+  },
+  "a project with a very long path": function (f) {
+    f.project = f.top = dir(f.project, "a".repeat(120) + path.sep + "b".repeat(120));
+  },
+  "a git worktree": function (f) {
+    f.top = repository(path.join(f.root, "main"));
+    f.project = path.join(f.root, "tree");
+    git(f.top, ["worktree", "add", "-q", f.project]);
+  },
+  "a folder below the repository's top": function (f) {
+    f.top = repository(f.project);
+    f.project = dir(f.top, "packages" + path.sep + "one");
+  },
+  "a folder below the top of a worktree": function (f) {
+    PROJECTS["a git worktree"](f);
+    f.project = dir(f.project, "packages" + path.sep + "one");
+  },
+  "a worktree of a bare repository": function (f, bareName) {
+    var source = repository(path.join(f.root, "source"));
+    var bare = path.join(f.root, bareName || "store.git");
+    git(f.root, ["clone", "-q", "--bare", source, bare]);
+    f.project = f.top = path.join(f.root, "tree");
+    git(bare, ["worktree", "add", "-q", f.project]);
+  },
+  "a worktree of a bare repository kept in a folder named .git": function (f) {
+    PROJECTS["a worktree of a bare repository"](f, "holder" + path.sep + ".git");
+  },
+  "a submodule": function (f) {
+    var source = repository(path.join(f.root, "source"));
+    var outer = repository(path.join(f.root, "outer"));
+    git(outer, ["submodule", "add", "-q", source, "part"]);
+    f.project = f.top = path.join(outer, "part");
+  },
+};
+
+// The memory folder of `folder` under `home`, as Claude names it.
+function memoryOf(home, folder) {
+  return path.join(home, ".claude", "projects", folderNames(fs.realpathSync(folder)).written, "memory");
+}
+
+// The folder the settings used to name: the registered path, encoded as it is.
+function oldMemoryOf(home, project) {
+  return path.join(home, ".claude", "projects", encodeCwd(project), "memory");
+}
+
+function put(folder, name, text) {
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, name), text);
+}
+
+function memoryEntries(list) {
+  assert.equal(list.ok, true);
+  return list.files.filter(function (e) { return e.scope === "memory"; });
+}
+
+// The list, a read and a save all use the memory folder of f.top.
+function usesMemoryOfTop(f, r, ws) {
+  var right = memoryOf(f.home, f.top);
+  put(right, "note.md", "kept");
+  var listed = memoryEntries(r.list(ws)).filter(function (e) { return e.id; }).map(function (e) { return e.path; });
+  assert.deepEqual(listed, ["memory/MEMORY.md", "memory/note.md"], "the right folder is listed");
+  assert.equal(r.read(ws, "memory:note.md").content, "kept");
+  assert.equal(r.write(ws, "memory:MEMORY.md", "- index\n", null).created, true);
+  assert.equal(fs.readFileSync(path.join(right, "MEMORY.md"), "utf8"), "- index\n");
+}
+
+// Nothing on the page says that the memory is shared, or that Claude reads it.
+function saysNothingOfSharing(list) {
+  memoryEntries(list).forEach(function (e) {
+    assert.equal(e.label, e.path.replace("memory/", ""));
+    assert.equal(/shared|repository|claude/i.test(e.label + " " + (e.reason || "")), false, JSON.stringify(e));
+  });
+}
+
+function folderRow(kind) {
+  return {
+    name: "memory files of " + kind + " are listed, read and saved in the folder Claude reads",
+    setup: PROJECTS[kind],
+    run: usesMemoryOfTop,
+  };
+}
+
+function sharedLabelRow(kind) {
+  return {
+    name: "the memory files of " + kind + " are labelled as the repository's, shared by its folders and worktrees",
+    setup: PROJECTS[kind],
+    run: function (f, r, ws) {
+      memoryEntries(r.list(ws)).filter(function (e) { return e.id; }).forEach(function (e) {
+        [/repository/i, /shared/i, /folders/i, /worktrees/i].forEach(function (word) { assert.match(e.label, word); });
+      });
+    },
+  };
+}
+
+function ownFolderRow(kind) {
+  return {
+    name: "memory files of " + kind + " stay in the project's own folder, with nothing said of sharing",
+    setup: PROJECTS[kind],
+    run: function (f, r, ws) {
+      usesMemoryOfTop(f, r, ws);
+      saysNothingOfSharing(r.list(ws));
+    },
+  };
+}
+
+function oldFolderRow(kind) {
+  return {
+    name: "memory files in the old folder of " + kind + " are named with their place, and can be neither opened nor written",
+    setup: PROJECTS[kind],
+    run: function (f, r, ws) {
+      var old = oldMemoryOf(f.home, f.project);
+      put(old, "MEMORY.md", "old index");
+      put(old, "old-note.md", "old note");
+      var named = memoryEntries(r.list(ws)).filter(function (e) { return e.path.indexOf(encodeCwd(f.project)) !== -1; });
+      assert.equal(named.length, 1, "one entry names the old place");
+      assert.deepEqual([named[0].id, named[0].accessible, named[0].writable], [null, false, false]);
+      assert.match(named[0].reason, /Claude does not read/);
+      ["memory:old-note.md", named[0].path, "memory:" + named[0].path, "memory:../../" + encodeCwd(f.project) + "/memory/old-note.md", null].forEach(function (id) {
+        var read = r.read(ws, id);
+        assert.equal(read.ok, false, String(id));
+        assert.equal(read.content, undefined);
+        assert.equal(r.write(ws, id, "pwned", sha("old note")).ok, false, String(id));
+      });
+      assert.equal(r.read(ws, "memory:MEMORY.md").content, "", "the id of the index is the new file's");
+      assert.equal(r.write(ws, "memory:MEMORY.md", "new index", sha("old index")).ok, false);
+      assert.equal(r.write(ws, "memory:MEMORY.md", "new index", null).created, true);
+      assert.deepEqual(fs.readdirSync(old).sort(), ["MEMORY.md", "old-note.md"]);
+      assert.equal(fs.readFileSync(path.join(old, "MEMORY.md"), "utf8"), "old index");
+      assert.equal(fs.readFileSync(path.join(old, "old-note.md"), "utf8"), "old note");
+    },
+  };
+}
+
+// The project's own folder, when git gives no answer about it.
+function ownFolderWithoutGit(f, r, ws) {
+  f.top = f.project;
+  usesMemoryOfTop(f, r, ws);
+  saysNothingOfSharing(r.list(ws));
+}
+
+ROWS.push(
+  {
+    name: "memory files of an ordinary repository and of a folder without git stay where they were, with nothing said of sharing",
+    run: function (f, r, ws) {
+      put(oldMemoryOf(f.home, f.project), "note.md", "kept");
+      [false, true].forEach(function (isRepository) {
+        if (isRepository) repository(f.project);
+        var list = r.list(ws);
+        assert.deepEqual(memoryEntries(list).map(function (e) { return e.path; }), ["memory/MEMORY.md", "memory/note.md"]);
+        assert.equal(r.read(ws, "memory:note.md").content, "kept");
+        saysNothingOfSharing(list);
+      });
+    },
+  },
+  folderRow("a project registered through a link"),
+  folderRow("a project with a very long path"),
+  folderRow("a git worktree"),
+  folderRow("a folder below the repository's top"),
+  folderRow("a folder below the top of a worktree"),
+  sharedLabelRow("a git worktree"),
+  sharedLabelRow("a folder below the repository's top"),
+  sharedLabelRow("a folder below the top of a worktree"),
+  oldFolderRow("a git worktree"),
+  oldFolderRow("a project registered through a link"),
+  {
+    name: "no entry names an old memory folder that holds no memory file",
+    setup: PROJECTS["a git worktree"],
+    run: function (f, r, ws) {
+      put(oldMemoryOf(f.home, f.project), "notes.txt", "not a memory file");
+      var entries = memoryEntries(r.list(ws));
+      assert.equal(entries.filter(function (e) { return !e.id; }).length, 0);
+      assert.equal(JSON.stringify(entries).indexOf(encodeCwd(f.project)), -1);
+    },
+  },
+  {
+    name: "a member who may open a worktree and is no administrator gets nothing of its memory, by list, read or save",
+    who: "member",
+    options: { multiUser: true },
+    setup: PROJECTS["a git worktree"],
+    run: function (f, r, ws) {
+      var right = memoryOf(f.home, f.top);
+      var old = oldMemoryOf(f.home, f.project);
+      put(right, "MEMORY.md", "OUTSIDE-SECRET index");
+      put(right, "note.md", "OUTSIDE-SECRET note");
+      put(old, "old-note.md", "OUTSIDE-SECRET old");
+      var list = r.list(ws);
+      assert.deepEqual(memoryEntries(list).map(function (e) { return [e.id, e.label, e.path, e.accessible]; }), [[null, "Auto-memory", "memory/", false]]);
+      assert.equal(JSON.stringify(list).indexOf("projects/"), -1, "no memory folder is named");
+      ["memory:MEMORY.md", "memory:note.md", "memory:old-note.md"].forEach(function (id) {
+        noContent(r.read(ws, id));
+        assert.equal(r.write(ws, id, "pwned", sha("OUTSIDE-SECRET note")).ok, false, id);
+        assert.equal(r.write(ws, id, "pwned", null).ok, false, id);
+      });
+      assert.equal(fs.readFileSync(path.join(right, "MEMORY.md"), "utf8"), "OUTSIDE-SECRET index");
+      assert.equal(fs.readFileSync(path.join(right, "note.md"), "utf8"), "OUTSIDE-SECRET note");
+      assert.equal(fs.readFileSync(path.join(old, "old-note.md"), "utf8"), "OUTSIDE-SECRET old");
+    },
+  },
+  {
+    name: "without git on the path the list comes, with the project's own memory folder",
+    setup: PROJECTS["a git worktree"],
+    run: function (f, r, ws) {
+      var saved = process.env.PATH;
+      process.env.PATH = dir(f.root, "no-programs");
+      try {
+        ownFolderWithoutGit(f, r, ws);
+      } finally {
+        process.env.PATH = saved;
+      }
+    },
+  },
+  {
+    name: "when git fails the list comes, with the project's own memory folder",
+    setup: function (f) {
+      fs.writeFileSync(path.join(f.project, ".git"), "gitdir: " + path.join(f.root, "gone") + "\n");
+    },
+    run: ownFolderWithoutGit,
+  },
+  ownFolderRow("a worktree of a bare repository"),
+  ownFolderRow("a worktree of a bare repository kept in a folder named .git"),
+  ownFolderRow("a submodule")
+);
+
 ROWS.forEach(function (row) {
   test(row.name, function () {
     var f = fixture(row.files);
+    if (row.setup) row.setup(f);
     var r = rig(f, row.options);
     try {
       row.run(f, r, r.socket(row.who === undefined ? null : row.who));
     } finally {
+      execHook = null;
       r.restore();
     }
   });
@@ -482,13 +746,86 @@ var OS_ROWS = [
   },
 ];
 
+// Stands in for starting git as an account, as the fsAsUser fake does for files:
+// records who each git command was started as, then runs it for real, or hands
+// it to `answer`.
+function gitByAccount(answer) {
+  var ran = [];
+  execHook = function (command, args, options) {
+    if (command !== "git") return realExec.apply(childProcess, arguments);
+    ran.push({ uid: options && options.uid, args: args });
+    var own = Object.assign({}, options);
+    delete own.uid;
+    delete own.gid;
+    return (answer || realExec)(command, args, own);
+  };
+  return ran;
+}
+
+function account(uid, home) {
+  return { uid: uid, gid: uid, home: home, user: "u" + uid, shell: "/bin/sh", groups: [] };
+}
+
+OS_ROWS.push(
+  {
+    name: "os-users: two people on one worktree each get the memory of their own home, read, saved and asked of git as themselves",
+    setup: PROJECTS["a git worktree"],
+    run: function (f, r) {
+      var ran = gitByAccount();
+      var people = [["osA", account(4301, dir(f.root, "a")), "A"], ["osB", account(4302, dir(f.root, "b")), "B"]];
+      people.forEach(function (p) { put(memoryOf(p[1].home, f.top), "note.md", p[2] + " note"); });
+      r.strayWrites.length = 0;
+      people.forEach(function (p) {
+        var info = p[1];
+        var ws = r.socket(p[0], info);
+        ran.length = 0;
+        r.calls.length = 0;
+        // The one question about the folder; reading git's trust settings aside.
+        function askedOnce(what) {
+          assert.equal(ran.filter(function (c) { return c.args[0] !== "config"; }).length, 1, what + " asks git once");
+          ran.forEach(function (c) { assert.equal(c.uid, info.uid, what + " asks git as the caller"); });
+          ran.length = 0;
+        }
+        var listed = memoryEntries(r.list(ws)).map(function (e) { return e.path; });
+        assert.deepEqual(listed, ["memory/MEMORY.md", "memory/note.md"]);
+        askedOnce("a list");
+        assert.equal(r.read(ws, "memory:note.md").content, p[2] + " note");
+        askedOnce("a read");
+        assert.equal(r.write(ws, "memory:MEMORY.md", p[2] + " index", null).created, true);
+        askedOnce("a save");
+        r.calls.forEach(function (c) { assert.deepEqual(c.info, info); });
+        assert.equal(fs.readFileSync(path.join(memoryOf(info.home, f.top), "MEMORY.md"), "utf8"), p[2] + " index");
+      });
+      assert.deepEqual(r.strayWrites, [], "no write was made as the daemon");
+    },
+  },
+  {
+    name: "os-users: when git refuses the folder to the person the list comes, with the project's own memory folder",
+    setup: PROJECTS["a git worktree"],
+    run: function (f, r) {
+      var ran = gitByAccount(function (command, args, options) {
+        if (args[0] === "config") return realExec(command, args, options);
+        throw Object.assign(new Error("refused"), { status: 128, stderr: "fatal: detected dubious ownership in repository at '" + options.cwd + "'\n" });
+      });
+      var info = account(4303, f.home);
+      var ws = r.socket("osA", info);
+      f.top = f.project;
+      usesMemoryOfTop(f, r, ws);
+      saysNothingOfSharing(r.list(ws));
+      ran.forEach(function (c) { assert.equal(c.uid, info.uid); });
+    },
+  }
+);
+
 OS_ROWS.forEach(function (row) {
   test(row.name, function () {
     var f = fixture(row.files);
+    if (row.setup) row.setup(f);
     var r = rig(f, { osUsers: true, multiUser: true });
     try {
       row.run(f, r);
     } finally {
+      execHook = null;
       r.restore();
     }
   });

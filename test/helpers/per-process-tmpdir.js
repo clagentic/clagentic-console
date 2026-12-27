@@ -1,7 +1,10 @@
 "use strict";
 
 // Preload for every `node --test` process (node --require): gives the process
-// its own temp root and removes it on exit. Tests build their scratch dirs with
+// its own temp root and a home inside it, and removes both on exit. A test file
+// that must be safe when started by hand also requires it first.
+//
+// Tests build their scratch dirs with
 // fs.mkdtempSync(path.join(os.tmpdir(), ...)); os.tmpdir() reads TMPDIR on each
 // call and child processes inherit the environment, so every such dir, in this
 // process and in the processes it spawns, lands inside the one directory this
@@ -13,6 +16,7 @@
 var fs = require("fs");
 var os = require("os");
 var path = require("path");
+var { ALIASES } = require("../../lib/env-compat");
 
 // A Unix socket path holds about 107 bytes, and tests bind sockets at
 // <tmp root>/<test dir ~30>/<name ~20>.sock. The per-process dir adds one level,
@@ -36,6 +40,21 @@ fs.chmodSync(root, 0o755);
 process.env.TMPDIR = root;
 process.env.TMP = root;
 process.env.TEMP = root;
+
+// The caller's home is never used: loading lib/config.js looks there for older
+// data and copies it, and tests write what they find no other folder for.
+var home = path.join(root, "home");
+fs.mkdirSync(home, { mode: 0o700 });
+process.env.HOME = home;
+process.env.USERPROFILE = home;
+// Under sudo the console takes the invoking account's home over HOME, and an
+// inherited console home or config file wins over both. No console home is set
+// here: it would win over the older names that tests set.
+delete process.env.SUDO_USER;
+delete process.env.SUDO_HOME;
+["CLAGENTIC_CONSOLE_HOME", "CLAGENTIC_CONSOLE_CONFIG"].forEach(function (name) {
+  [name].concat(ALIASES[name]).forEach(function (known) { delete process.env[known]; });
+});
 
 process.on("exit", function () {
   // A test may call process.emit("exit") to exercise its own exit handler; only

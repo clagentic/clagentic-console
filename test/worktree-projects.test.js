@@ -7,6 +7,9 @@
 // stand-in setfacl, first on PATH, writes down the folder it is run in, so no
 // row needs root, a second account or the acl tools.
 
+// First: a home of its own, also when this file is started by hand.
+require("./helpers/per-process-tmpdir");
+
 var test = require("node:test");
 var assert = require("node:assert/strict");
 var fs = require("fs");

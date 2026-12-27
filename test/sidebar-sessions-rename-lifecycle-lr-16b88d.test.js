@@ -649,3 +649,39 @@ test("the import picker tags each row with its agent and shows a row the console
     assert.deepEqual(sentMessages.filter(function (m) { return m.type === "resume_session"; }), [{ type: "resume_session", cliSessionId: "p-1" }]);
   });
 });
+
+test("a load with a collapsed sidebar sizes the bar and the resize handle for the collapsed column", function () {
+  var sessionListEl = setupFakeGlobals();
+  // The fake DOM has no layout. This column stands in for the browser's width
+  // transition: it keeps its old width until a layout is forced while the
+  // transition is off.
+  var collapsed = false;
+  var shown = 240;
+  var stripWidth = 72;
+  var column = new FakeElement(fakeDoc, "div", { permissive: true });
+  Object.defineProperty(column, "offsetWidth", {
+    get: function () {
+      if (column.style.transition === "none") shown = collapsed ? 0 : 240;
+      return shown;
+    },
+  });
+  column.getBoundingClientRect = function () { return { left: stripWidth, right: stripWidth + shown }; };
+  var layout = new FakeElement(fakeDoc, "div");
+  layout.classList.add = function (name) { if (name === "sidebar-collapsed") collapsed = true; };
+  var island = new FakeElement(fakeDoc, "div", { permissive: true });
+  var handle = new FakeElement(fakeDoc, "div");
+  fakeDoc.registerById("sidebar-column", column);
+  fakeDoc.registerById("layout", layout);
+  fakeDoc.registerById("user-island", island);
+  fakeDoc.registerById("sidebar-resize-handle", handle);
+
+  return setupModules(sessionListEl).then(function (m) {
+    localStorage.setItem("sidebar-collapsed", "1");
+    m.sidebar.initSidebar(Object.assign(makeFakeCtx(sessionListEl), {
+      $: function (id) { return fakeDoc.getElementById(id); },
+    }));
+    assert.equal(island.style.width, stripWidth - 16 + "px", "the bar is as wide as the icon strip leaves it");
+    assert.equal(handle.style.left, stripWidth + "px", "the handle stands at the collapsed column");
+    assert.equal(column.style.transition, "", "the movement is back on for the buttons");
+  });
+});

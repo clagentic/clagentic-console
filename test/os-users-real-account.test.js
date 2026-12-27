@@ -6,6 +6,9 @@
 // and remove accounts of their own also need
 // CLAGENTIC_CONSOLE_TEST_CREATE_ACCOUNTS=1, for a host that is thrown away.
 
+// First: a home of its own, also when this file is started by hand.
+require("./helpers/per-process-tmpdir");
+
 var test = require("node:test");
 var assert = require("node:assert/strict");
 var childProcess = require("child_process");
@@ -453,7 +456,7 @@ function prepare(c, script, said) {
 // somebody switches a session, which is written a little later.
 async function saveAndSwitch(c, n) {
   c.lib("config").saveConfig(c.config);
-  c.lib("user-presence").setPresence("row", "person", n, null);
+  c.lib("user-presence").setPresence("row", "person", { cliSessionId: "session-" + n }, null);
   await new Promise(function (resolve) { setTimeout(resolve, 400); });
 }
 

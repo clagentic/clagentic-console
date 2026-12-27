@@ -2,6 +2,9 @@
 // The Codex file change approval reaches canUseTool as the Edit tool, so an
 // Allow for Session on it grants Edit for the rest of the session.
 
+// First: a home of its own, also when this file is started by hand.
+require("./helpers/per-process-tmpdir");
+
 var test = require("node:test");
 var assert = require("node:assert/strict");
 

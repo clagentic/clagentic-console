@@ -3,6 +3,9 @@
 // saveUsers has one write path: a synchronous atomic write, nothing queued
 // behind it. Every row goes through the real lib/users.js module.
 
+// First: a home of its own, also when this file is started by hand.
+require("./helpers/per-process-tmpdir");
+
 var test = require("node:test");
 var assert = require("node:assert/strict");
 var os = require("os");

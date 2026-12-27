@@ -115,15 +115,81 @@ function loadSw(cacheNames) {
     clients: { claim: function () { return Promise.resolve(); }, matchAll: function () { return Promise.resolve([]); } },
     location: { origin: "http://localhost" },
   };
+  var kept = new Map();
+  var net = { up: true };
   var caches = {
     keys: function () { return Promise.resolve(cacheNames.slice()); },
     delete: function (n) { deleted.push(n); return Promise.resolve(true); },
-    open: function () { return Promise.resolve({ addAll: function () { return Promise.resolve(); } }); },
+    open: function () {
+      return Promise.resolve({
+        addAll: function () { return Promise.resolve(); },
+        put: function (request, response) { kept.set(request.url, response); },
+      });
+    },
+    match: function (request) { return Promise.resolve(kept.get(request.url)); },
   };
-  var ctx = vm.createContext({ self: self, importScripts: function () {}, caches: caches, URL: URL, Promise: Promise, console: console });
+  function fetch() {
+    if (!net.up) return Promise.reject(new TypeError("no network"));
+    return Promise.resolve({ ok: true, clone: function () { return "the kept copy"; } });
+  }
+  var ctx = vm.createContext({ self: self, importScripts: function () {}, caches: caches, fetch: fetch, URL: URL, Promise: Promise, console: console });
   vm.runInContext(src, ctx);
-  return { ctx: ctx, listeners: listeners, deleted: deleted };
+  // What the worker answers a GET with, or undefined when it leaves the request alone.
+  function get(address) {
+    var answer;
+    listeners.fetch({
+      request: { method: "GET", url: self.location.origin + address },
+      respondWith: function (p) { answer = p; },
+    });
+    return answer;
+  }
+  return { ctx: ctx, listeners: listeners, deleted: deleted, get: get, net: net };
 }
+
+var PUBLIC = path.join(REPO, "lib", "public");
+var BASES = ["", "/p/project"];
+
+var FETCHES = [
+  {
+    name: "the service worker keeps every file of the page, at the root and under a project",
+    run: function (sw) {
+      var files = fs.readdirSync(PUBLIC, { recursive: true }).filter(function (f) { return fs.statSync(path.join(PUBLIC, f)).isFile(); });
+      assert.ok(files.length > 0);
+      var passedOver = [];
+      BASES.forEach(function (base) {
+        files.forEach(function (f) {
+          var address = base + "/" + f.split(path.sep).join("/");
+          if (!sw.get(address)) passedOver.push(address);
+        });
+      });
+      assert.deepStrictEqual(passedOver, []);
+    },
+  },
+  {
+    name: "the service worker leaves the live connection and the api addresses alone",
+    run: function (sw) {
+      BASES.forEach(function (base) {
+        [base + "/ws", base + "/api/installed-skills"].forEach(function (address) {
+          assert.strictEqual(sw.get(address), undefined, address);
+        });
+      });
+    },
+  },
+  {
+    name: "a file fetched once is answered from the kept copy when the network fails",
+    run: async function (sw) {
+      await sw.get("/modules/ws-ref.js");
+      // The copy is put away after the answer.
+      await new Promise(function (resolve) { setImmediate(resolve); });
+      sw.net.up = false;
+      assert.strictEqual(await sw.get("/modules/ws-ref.js"), "the kept copy");
+    },
+  },
+];
+
+FETCHES.forEach(function (row) {
+  test(row.name, function () { return row.run(loadSw([])); });
+});
 
 test("service-worker cache is console-scoped and versioned", function () {
   var sw = loadSw([]);

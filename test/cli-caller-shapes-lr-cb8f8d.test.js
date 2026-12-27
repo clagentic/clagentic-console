@@ -4,6 +4,9 @@
 // rather than a retyped copy, then asserts the guard accepts it or that routing
 // still happens ahead of the guard.
 
+// First: a home of its own, also when this file is started by hand.
+require("./helpers/per-process-tmpdir");
+
 var test = require("node:test");
 var assert = require("node:assert");
 var fs = require("fs");
