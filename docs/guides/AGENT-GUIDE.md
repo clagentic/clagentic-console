@@ -169,7 +169,7 @@ A file-drop trigger cannot name a mode; it takes the server setting. The setting
 
 ### Session settings file
 
-`--settings <path>` names a settings file passed to the agent runtime as an additional settings source for that session. It is additive: it adds to the user, project and local settings, and cannot remove a rule they set. A settings file can set the permission mode, permission rules and hooks for that session. The console does not read or interpret the file, except that when a loop's `disableAllHooks` is also in force the two are merged into one settings object (the loop's keys win) so both take effect.
+`--settings <path>` names a settings file passed to the agent runtime as an additional settings source for that session. It is additive: it adds to the user, project and local settings, and cannot remove a rule they set. A settings file can set the permission mode, permission rules and hooks for that session. A mode chosen in the console, with `--permission-mode` or as a default, wins over a mode the file names. The console does not read or interpret the file, except that when a loop's `disableAllHooks` is also in force the two are merged into one settings object (the loop's keys win) so both take effect.
 
 The path must be absolute once resolved, exist, be a regular file and be readable by the console daemon; otherwise the call is `refused` with a reason naming the path and no session is created. An agent without the capability (for example Codex) is refused the same way. A session running as another OS user is not checked as that user: its runtime fails the turn if it cannot read the file.
 
