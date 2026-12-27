@@ -235,15 +235,27 @@ test("a text sent with the command line out of a session is sent for its owner a
   session.isProcessing = true;
   var makerOf = (await import(dom.moduleUrl("schedule-time.js"))).makerOf;
   var deps = { service: service(), getProject: function () { return { sm: ctx.sm }; } };
+  var named = session.agentName;
   try {
-    for (var row of [{ name: "from a session", sender: { senderProject: "alpha", senderSessionId: String(session.localId) }, onBehalfOf: "alice", maker: /^[a-z]+@alpha$/ }, { name: "from the plain command line", sender: {}, onBehalfOf: undefined, maker: /^the command line$/ }]) {
+    for (var row of [{ name: "from a session", sender: { senderProject: "alpha", senderSessionId: String(session.localId) }, onBehalfOf: "alice", maker: /^[a-z]+@alpha$/ }, { name: "from the plain command line", sender: {}, onBehalfOf: undefined, maker: /^the command line$/ }].concat([
+      { name: "a name with line breaks", agentName: " two\r\n\u202elines\t", by: "two lines@alpha" },
+      { name: "a long name", agentName: "n".repeat(200), by: "n".repeat(114) + "@alpha" },
+      { name: "a name like the clock button's", agentName: "browser:ann", by: "agent browser:ann@alpha" },
+      { name: "an ordinary name", agentName: "reviewer", by: "reviewer@alpha" },
+    ].map(function (r) {
+      return Object.assign({ sender: { senderProject: "alpha", senderSessionId: String(session.localId) }, onBehalfOf: "alice", maker: /@alpha$/ }, r);
+    }))) {
+      clear();
+      session.agentName = row.agentName;
       var out = await commands.handleScheduledInputCommand(deps, Object.assign({ cmd: "schedule_input_create", projectSlug: "alpha", sessionId: String(session.localId), prompt: row.name, at: inAnHour() }, row.sender));
       assert.equal(out.ok, true, out.reason);
       assert.equal(out.record.onBehalfOf, row.onBehalfOf, row.name);
       assert.equal(out.record.author, undefined, row.name);
       assert.match(makerOf(out.record), row.maker, row.name);
+      if (row.by) assert.equal(out.record.createdBy, row.by, row.name);
     }
   } finally {
+    session.agentName = named;
     session.isProcessing = false;
     clear();
   }

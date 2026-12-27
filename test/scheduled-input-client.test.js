@@ -86,7 +86,7 @@ test("the websocket message carries the armed shape, with the original once fiel
 test("labels are plain, and the automatic resume is named only for the auto-continue", async function () {
   var t = await timeModule();
   assert.equal(t.inputLabel({ kind: "once", createdBy: "browser" }), "Scheduled message");
-  [["browser:ada", "ada"], ["helper@proj", "helper@proj"], ["cli", "the command line"], ["browser", ""], ["rate-limit", ""], ["not-taken", ""], ["unknown", ""], [undefined, ""]].forEach(function (row) {
+  [["browser:ada", "ada"], ["helper@proj", "helper@proj"], ["cli", "the command line"], ["browser", ""], ["rate-limit", ""], ["not-taken", ""], ["unknown", ""], [undefined, ""], ["two\r\n\u202elines@proj", "two lines@proj"]].forEach(function (row) {
     assert.equal(t.makerOf({ createdBy: row[0], onBehalfOf: "owner" }), row[1], String(row[0]));
   });
   assert.equal(t.inputLabel({ kind: "recurring", createdBy: "cli" }), "Scheduled repeat");
