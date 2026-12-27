@@ -197,9 +197,10 @@ test("the users list arriving after the rows: another person's text loses Fire n
   var env = await boot();
   try {
     env.rl.applyScheduledInputList(list("A", [
-      Object.assign(once("si_1", "theirs"), { author: "other", sessionOwner: "owner" }),
-      Object.assign(once("si_2", "mine"), { author: "reader", sessionOwner: "owner" }),
+      Object.assign(once("si_1", "theirs"), { createdBy: "browser:other", onBehalfOf: "other", sessionOwner: "owner" }),
+      Object.assign(once("si_2", "mine"), { createdBy: "helper@proj", onBehalfOf: "reader", sessionOwner: "owner" }),
     ]));
+    assert.deepEqual(rows(env).map(function (r) { return r.querySelector(".scheduled-queued-author").textContent; }), ["by other", "by helper@proj"]);
     var offered = function () {
       return rows(env).map(function (r) {
         return r.querySelectorAll(".scheduled-queued-fire").length + r.querySelectorAll(".scheduled-queued-cancel").length;

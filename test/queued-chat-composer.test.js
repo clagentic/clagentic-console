@@ -896,7 +896,7 @@ var SCHEDULED = [
   {
     name: "several inputs",
     scheduled: [
-      { id: "in-1", text: LOOKALIKE.replace("\n", "\r\n"), kind: "once", nextAt: 1000, author: "bo", notSent: "the session is private." },
+      { id: "in-1", text: LOOKALIKE.replace("\n", "\r\n"), kind: "once", nextAt: 1000, createdBy: "browser:bo", onBehalfOf: "cy", notSent: "the session is private." },
       { id: "in-2", text: "<b>bold</b>", kind: "recurring", nextAt: 1000 },
       { id: "in-3", text: LONG_WORD, kind: "once", nextAt: 1000 },
     ],

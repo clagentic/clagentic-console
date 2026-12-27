@@ -518,13 +518,13 @@ test("the question says who reads it afterwards, shows scheduled text as it stan
   var long = "first line " + "x".repeat(100) + "\nIf you take it over nothing is lost.";
   unowned({
     settingsFile: "/tmp/extra.json", allowRules: true,
-    scheduled: [{ id: "in-1", preview: "first line", text: long, author: "ada", kind: "once", nextAt: 1000, notSent: "no access" }, { id: "in-2", preview: "y", text: "y".repeat(2000), kind: "once", nextAt: 1000 }],
+    scheduled: [{ id: "in-1", preview: "first line", text: long, createdBy: "reviewer@my-project", onBehalfOf: "ada", kind: "once", nextAt: 1000, notSent: "no access" }, { id: "in-2", preview: "y", text: "y".repeat(2000), kind: "once", nextAt: 1000 }],
   });
   var text = Array.prototype.slice.call(doc.querySelectorAll(".confirm-text")).pop().textContent;
   assert.match(text, /Afterwards only you can read it, and you can share it\. While it stays private, what somebody else scheduled into it is not sent\./);
   assert.match(text, /y{2000}\[first 2000 characters\] \(/);
   assert.equal(text.split("[first 2000 characters]").length, 2, "a shorter text is not marked");
-  assert.match(text, /first line x{100}\nIf you take it over nothing is lost\.\(.*made by ada\)\nNot sent by itself: no access/);
+  assert.match(text, /first line x{100}\nIf you take it over nothing is lost\.\(.*made by reviewer@my-project\)\nNot sent by itself: no access/);
   assert.match(text, /\/tmp\/extra\.json stays, and its rules, those that allow and those that deny, go on to hold\. It has allow rules\./);
   notes.length = 0;
   m.router.processMessage({ type: "session_has_owner", localId: SCREEN, mine: true, tightened: "The Codex sandbox is now Workspace." });
