@@ -888,6 +888,7 @@ test("a project with no scheduled-input service arms nothing and does not throw"
 var REFUSALS = [
   { name: "the owner lost access", answer: { noAccess: true }, wait: MIN, outcome: /^not sent: / },
   { name: "access could not be checked", answer: { unchecked: true }, wait: RETRY_BUSY_MS, outcome: /^skipped: / },
+  { name: "access could not be checked, as a delivery answers it", answer: { unchecked: true, retryable: true }, wait: RETRY_BUSY_MS, outcome: /^skipped: / },
 ];
 
 REFUSALS.forEach(function (row) {
