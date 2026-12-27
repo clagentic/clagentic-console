@@ -1,0 +1,372 @@
+// What a page keeps of text that was not sent: whose it is, where it shows, and
+// what a reload finds. The page's real modules on its real markup, in a real DOM;
+// each row works in sessions of its own.
+
+"use strict";
+
+var test = require("node:test");
+var assert = require("node:assert/strict");
+var fs = require("fs");
+var path = require("path");
+var { pathToFileURL } = require("url");
+var { JSDOM } = require("jsdom");
+var createDOMPurify = require("dompurify");
+
+var PUBLIC = path.join(__dirname, "..", "lib", "public");
+var win = new JSDOM(fs.readFileSync(path.join(PUBLIC, "index.html"), "utf8"), { url: "https://console.example.test/" }).window;
+var doc = win.document;
+var reloaded = 0;
+var refuse = false;
+var full = false;
+var storage = {
+  getItem: function (k) { if (refuse) throw new Error("refused"); return win.localStorage.getItem(k); },
+  setItem: function (k, v) { if (refuse || full) throw new Error("refused"); win.localStorage.setItem(k, v); },
+  removeItem: function (k) { if (refuse) throw new Error("refused"); win.localStorage.removeItem(k); },
+  key: function (i) { return win.localStorage.key(i); },
+  get length() { return win.localStorage.length; },
+};
+
+function installPage() {
+  var globals = {
+    window: win, document: doc,
+    navigator: { userAgent: "test", language: "en-US" },
+    localStorage: storage,
+    sessionStorage: win.sessionStorage,
+    Node: win.Node, Element: win.Element, HTMLElement: win.HTMLElement, MutationObserver: win.MutationObserver,
+    getComputedStyle: win.getComputedStyle.bind(win),
+    history: win.history,
+    location: { pathname: "/", reload: function () { reloaded++; } },
+    requestAnimationFrame: function (fn) { return setTimeout(fn, 0); },
+    cancelAnimationFrame: clearTimeout,
+    lucide: { createIcons: function () {}, icons: {} },
+    DOMPurify: createDOMPurify(win),
+    marked: require(path.join(PUBLIC, "marked.min.js")),
+    hljs: { highlightElement: function () {} },
+    mermaid: { initialize: function () {}, mermaidAPI: { defaultConfig: { secure: [] } } },
+  };
+  Object.keys(globals).forEach(function (name) {
+    Object.defineProperty(global, name, { value: globals[name], configurable: true, writable: true });
+  });
+  win.matchMedia = global.matchMedia = function () {
+    return { matches: false, addListener: function () {}, addEventListener: function () {} };
+  };
+}
+
+function load(name) { return import(pathToFileURL(path.join(PUBLIC, "modules", name)).href); }
+
+var m = {};
+var sent = [];
+var input, bar, ws;
+
+test.before(async function () {
+  installPage();
+  var storeMod = await load("store.js");
+  storeMod.createStore({ activeSessionId: null, permissions: null, cachedAllUsers: [], connected: true });
+  m.store = storeMod.store;
+  m.router = await load("app-messages.js");
+  m.input = await load("input.js");
+  // Absent, each row still says for itself what the page does.
+  m.drafts = await load("composer-drafts.js").catch(function () { return null; });
+  m.dm = await load("app-dm.js");
+  input = doc.getElementById("input");
+  bar = doc.getElementById("image-preview-bar");
+  var messages = doc.getElementById("messages");
+  (await load("tools.js")).initTools({ inputEl: input, messagesEl: messages });
+  ws = { readyState: 1, send: function (text) { sent.push(JSON.parse(text)); } };
+  (await load("ws-ref.js")).setWs(ws);
+  (await load("rewind.js")).initRewind({ $: function (id) { return doc.getElementById(id); }, ws: ws, connected: true, processing: false, messagesEl: messages, addSystemMessage: function () {} });
+  var el = function (id) { return doc.getElementById(id) || doc.createElement("div"); };
+  (await load("sidebar.js")).initSidebar({
+    $: function (id) { return doc.getElementById(id); }, ws: ws, connected: true, messagesEl: messages,
+    sessionListEl: el("session-list"), sidebar: el("sidebar"), sidebarOverlay: el("sidebar-overlay"), sidebarToggleBtn: el("sidebar-toggle-btn"),
+    sidebarExpandBtn: el("sidebar-expand-btn"), hamburgerBtn: el("hamburger-btn"), newSessionBtn: el("new-session-btn"),
+    resumeSessionBtn: el("resume-session-btn"), headerTitleEl: el("header-title"),
+  });
+  m.input.initInput({
+    ws: ws, connected: true, inputEl: input, messagesEl: messages, slashMenu: null, sendBtn: doc.getElementById("send-btn"),
+    imagePreviewBar: bar, messageUuidMap: function () { return []; }, addSystemMessage: function () {}, addUserMessage: function () {},
+  });
+  connect("p");
+});
+
+function server(msg) { m.router.processMessage(msg); }
+function connect(slug, extra) {
+  server(Object.assign({ type: "info", slug: slug, cwd: "/w", project: slug, projects: [], userId: "ann", draftMark: "run-1" }, extra || {}));
+}
+function show(id, cli, extra) {
+  server(Object.assign({ type: "session_switched", id: id, cliSessionId: cli || null, capabilities: {} }, extra || {}));
+}
+// The person types: the page writes a moment later, or when it is left.
+function type(text) { input.value = text; win.dispatchEvent(new win.Event("pagehide")); }
+function paste(text) {
+  var ev = new win.Event("paste", { bubbles: true, cancelable: true });
+  ev.clipboardData = { files: [], items: [], types: [], getData: function (t) { return t === "text/plain" ? text : ""; } };
+  doc.dispatchEvent(ev);
+}
+// A page loaded anew: nothing in the composer, nothing remembered but storage.
+function reload(id, cli) {
+  if (m.drafts) m.drafts.releaseDraft();
+  input.value = "";
+  m.input.clearPendingImages();
+  m.store.set({ activeSessionId: null });
+  show(9999, "nowhere");
+  show(id, cli);
+}
+function stored() {
+  return Object.keys(win.localStorage).filter(function (k) { return k.indexOf("clagentic-console-draft:") === 0; })
+    .map(function (k) { return k + win.localStorage.getItem(k); }).join("\n");
+}
+function page() { return doc.getElementById("messages").textContent; }
+
+var LONG = new Array(601).join("p");
+
+function enterAndType(id) {
+  show(id, "c" + id);
+  type("for session " + id);
+  m.dm.enterDmMode("dm-key", { displayName: "Bo" }, []);
+  type("only for Bo");
+}
+// The draft is in the field again, and what is typed now is kept.
+function checkBack(id) {
+  assert.equal(input.value, "for session " + id);
+  type("typed after " + id);
+  assert.match(stored(), new RegExp("typed after " + id));
+  assert.ok(!/only for Bo/.test(stored()));
+}
+
+var ROWS = [
+  ["the same number in another project is another draft", function () {
+    show(3, "c1");
+    type("alpha text");
+    connect("q");
+    show(3, "c2");
+    assert.equal(input.value, "");
+    assert.ok(!sent.some(function (f) { return f.type === "input_sync" && f.text === "alpha text"; }));
+    connect("p");
+    show(3, "c1");
+    assert.equal(input.value, "alpha text");
+  }],
+  ["a conversation keeps its text when a restart gives out the numbers anew", function () {
+    show(10, "c10");
+    type("for ten");
+    connect("p", { draftMark: "run-2" });
+    reload(10, "c11");
+    assert.equal(input.value, "");
+    reload(99, "c10");
+    assert.equal(input.value, "for ten");
+    connect("p");
+  }],
+  ["a session without a lasting id keeps its text, which then follows the id", function () {
+    show(20);
+    type("first words");
+    reload(20);
+    assert.equal(input.value, "first words");
+    server({ type: "session_id", cliSessionId: "c20" });
+    type("later words");
+    assert.match(stored(), /"c20"\][^\n]*later words/);
+    assert.ok(!/\["run-1",20\]/.test(stored()), "nothing is left under the number");
+    reload(77, "c20");
+    assert.equal(input.value, "later words");
+  }],
+  ["a session named while another was shown", function () {
+    show(21);
+    type("unnamed");
+    show(22, "c22");
+    show(21, "c21");
+    assert.equal(input.value, "unnamed");
+  }],
+  ["typing alone is written a moment later", async function () {
+    show(25, "c25");
+    input.value = "typed only";
+    input.dispatchEvent(new win.Event("input"));
+    await new Promise(function (resolve) { setTimeout(resolve, 150); });
+    assert.match(stored(), /typed only/);
+  }],
+  ["what was sent or deleted is gone after a reload", function () {
+    show(30, "c30");
+    paste(LONG);
+    type("to be sent");
+    m.input.sendMessage();
+    reload(30, "c30");
+    assert.equal(input.value, "");
+    assert.equal(bar.children.length, 0);
+    assert.ok(!/to be sent|ppppp/.test(stored()));
+    type("to be deleted");
+    type("");
+    assert.ok(!/to be deleted/.test(stored()));
+  }],
+  ["pastes come back and the page says that a picture does not, under the history", async function () {
+    show(50, "c50");
+    doc.getElementById("messages").textContent = "";
+    var picture = new win.Event("paste", { bubbles: true, cancelable: true });
+    picture.clipboardData = { files: [new win.File(["x"], "shot.png", { type: "image/png" })], getData: function () { return ""; } };
+    global.FileReader = win.FileReader;
+    doc.dispatchEvent(picture);
+    for (var i = 0; i < 50 && !bar.querySelector(".image-preview-thumb"); i++) await new Promise(function (resolve) { setTimeout(resolve, 10); });
+    paste(LONG);
+    type("with attachments");
+    reload(50, "c50");
+    assert.equal(input.value, "with attachments");
+    assert.equal(bar.querySelectorAll(".pasted-chip").length, 1);
+    assert.equal(bar.querySelectorAll(".image-preview-thumb").length, 0);
+    server({ type: "history_done" });
+    assert.match(page(), /The pictures or files attached to this text were not kept\. Attach them again\./);
+    type("");
+    m.input.clearPendingImages();
+  }],
+  ["a reconnect does not double pastes, and the newer text wins", function () {
+    show(55, "c55");
+    paste(LONG);
+    type("mine");
+    show(55, "c55");
+    assert.equal(input.value, "mine");
+    assert.equal(bar.querySelectorAll(".pasted-chip").length, 1);
+    type("");
+    m.input.clearPendingImages();
+  }],
+  ["a page left behind does not bring back an older text", function () {
+    show(60, "c60");
+    type("old");
+    var key = Object.keys(win.localStorage).filter(function (k) { return k.indexOf('"c60"') !== -1; })[0];
+    win.localStorage.setItem(key, JSON.stringify({ text: "newer, from another tab", pastes: [], at: Date.now() }));
+    show(61, "c61");
+    reload(60, "c60");
+    assert.equal(input.value, "newer, from another tab");
+    server({ type: "input_sync", text: "" });
+    reload(60, "c60");
+    assert.equal(input.value, "");
+  }],
+  ["a direct message is never a session's draft", function () {
+    show(70, "c70");
+    type("for the session");
+    m.dm.enterDmMode("dm-key", { displayName: "Bo" }, []);
+    assert.equal(input.value, "");
+    type("for Bo only");
+    show(70, "c70");
+    assert.ok(!/for Bo only/.test(stored()));
+    m.store.set({ dmMode: false });
+    show(70, "c70");
+    assert.equal(input.value, "for the session");
+  }],
+  ["a browser that refuses storage works as before", function () {
+    refuse = true;
+    try {
+      show(80, "c80");
+      type("in memory");
+      show(81, "c81");
+      assert.equal(input.value, "");
+      show(80, "c80");
+      assert.equal(input.value, "in memory");
+    } finally {
+      refuse = false;
+    }
+  }],
+  ["pastes made before the first session is named stay", function () {
+    m.store.set({ activeSessionId: null });
+    paste(LONG);
+    input.value = "before the name";
+    show(95, "c95");
+    assert.equal(input.value, "before the name");
+    assert.equal(bar.querySelectorAll(".pasted-chip").length, 1);
+    type("");
+    m.input.clearPendingImages();
+  }],
+  ["a restart under an open page takes an unbegun draft to the next unbegun session", function () {
+    show(100);
+    type("not begun");
+    connect("p", { draftMark: "run-3" });
+    show(101);
+    assert.equal(input.value, "not begun");
+    assert.ok(!/\["run-1",100\]/.test(stored()));
+    type("");
+    connect("p");
+  }],
+  ["and not to a session that has a lasting id", function () {
+    show(102);
+    type("stays behind");
+    connect("p", { draftMark: "run-4" });
+    show(103, "c103");
+    assert.equal(input.value, "");
+    assert.match(stored(), /\["run-1",102\][^\n]*stays behind/);
+    connect("p");
+  }],
+  ["a write that storage refuses leaves no older text for a reload", function () {
+    show(105, "c105");
+    type("older");
+    full = true;
+    try { type("newer"); } finally { full = false; }
+    assert.ok(!/older/.test(stored()));
+    type("");
+  }],
+  ["a message queued with the agent is no part of the draft", function () {
+    show(110, "c110");
+    m.store.set({ processing: true, vendorCapabilities: { steering: true, queuedMessageCancel: true } });
+    sent.length = 0;
+    type("queued behind the turn");
+    m.input.sendMessage();
+    assert.ok(sent.some(function (f) { return f.type === "message" && f.messageId; }), "queued");
+    reload(110, "c110");
+    m.store.set({ processing: false });
+    assert.equal(input.value, "");
+    assert.ok(!/queued behind the turn/.test(stored()));
+  }],
+  ["what another tab sent or emptied is not brought back", function () {
+    show(125, "c125");
+    type("typed in both");
+    win.localStorage.removeItem('clagentic-console-draft:["ann","p","c125"]');
+    show(126, "c126");
+    reload(125, "c125");
+    assert.equal(input.value, "");
+  }],
+  ["a direct message left while the console answers gives the field back to the draft", function () {
+    enterAndType(130);
+    m.dm.exitDmMode(true);
+    show(130, "c130");
+    checkBack(130);
+  }],
+  ["a direct message left with no connection does the same", function () {
+    enterAndType(131);
+    ws.readyState = 3;
+    try { m.dm.exitDmMode(true); checkBack(131); } finally { ws.readyState = 1; }
+  }],
+  ["a direct message left for another project finds each project's draft", function () {
+    enterAndType(132);
+    m.dm.exitDmMode(true);
+    connect("q");
+    show(132, "q132");
+    assert.equal(input.value, "");
+    connect("p");
+    show(132, "c132");
+    assert.equal(input.value, "for session 132");
+  }],
+  ["a console without people keeps and finds a draft the same way", async function () {
+    var field = { text: "", pastes: [], attached: false };
+    var alone = async function (name) {
+      var page = await import(pathToFileURL(path.join(PUBLIC, "modules", "composer-drafts.js")).href + "?" + name);
+      page.registerDraftComposer({ read: function () { return field; }, write: function (text) { field.text = text; } });
+      page.identifyDrafts({ userId: "", slug: "p", draftMark: "run-1" });
+      page.restoreDraft(1, "solo", "", false, true);
+      return page;
+    };
+    var first = await alone("first");
+    field.text = "nobody signed in";
+    first.keepDraft();
+    field.text = "";
+    await alone("again");
+    assert.equal(field.text, "nobody signed in");
+  }],
+  // Last: from here on the page is loading itself anew.
+  ["another person finds nothing of it, and the first one's draft stays", function () {
+    show(90, "c90");
+    type("ann's words");
+    connect("p", { userId: "bo" });
+    assert.equal(reloaded, 1);
+    assert.match(stored(), /\["ann","p","c90"\][^\n]*ann's words/);
+    type("typed while leaving");
+    assert.ok(!/typed while leaving/.test(stored()));
+  }],
+];
+
+ROWS.forEach(function (row) {
+  test(row[0], row[1]);
+});

@@ -958,16 +958,16 @@ test("Edit on a refused command keeps a draft already in the composer and return
 
 test("a draft set aside goes to its own session's composer when the page leaves that session", async function () {
   var env = await setup();
+  var drafts = await import(dom.moduleUrl("composer-drafts.js"));
+  var shown = function (id) { drafts.restoreDraft(id, null, "", false, true); };
+  shown(env.sid);
   env.ctx.inputEl.value = "unfinished";
   env.us.handleShellResult(refusal("ls"));
   cards()[0].querySelector(".shell-edit").click();
-  var first = env.sid;
-  env.store.set({ activeSessionId: nextSession++ });
-  env.us.handleSessionShown(new FakeElement("textarea"));
-  env.store.set({ activeSessionId: first });
-  var back = new FakeElement("textarea");
-  env.us.handleSessionShown(back);
-  assert.equal(back.value, "unfinished");
+  shown(nextSession++);
+  assert.equal(env.ctx.inputEl.value, "");
+  shown(env.sid);
+  assert.equal(env.ctx.inputEl.value, "unfinished\n\n!ls");
 });
 
 // ---------------------------------------------------------------- cards and replay
@@ -1091,7 +1091,7 @@ test("the settings card is on the server settings page for admins only, and the 
   var messages = fs.readFileSync(path.join(base, "modules", "app-messages.js"), "utf8");
   assert.match(messages, /shell_result: handleShellResult/);
   assert.match(messages, /user_shell_settings: handleUserShellSettings/);
-  assert.match(messages, /inputEl\.value = draft;\s*[^\n]*\n[^\n]*\n\s*handleSessionShown\(inputEl\)/);
+  assert.match(messages, /restoreDraft\([^\n]*\n(\s*\/\/[^\n]*\n)*\s*handleSessionShown\(inputEl\)/);
   assert.match(messages, /history_done: function \(msg\) \{\s*handleHistoryDone\(msg\);\s*handleHistoryReplayed\(\);/);
   assert.match(fs.readFileSync(path.join(base, "style.css"), "utf8"), /css\/user-shell\.css/);
 });
