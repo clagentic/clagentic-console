@@ -242,6 +242,7 @@ test("while the user file cannot be read nothing is rewound", async function () 
 function replayOf(page) {
   var from = page.inbox.findIndex(function (m) { return m.type === "history_meta"; });
   var to = page.inbox.findIndex(function (m) { return m.type === "history_done"; });
+  assert.ok(from === -1 || to > from, "a replay that was opened is closed");
   return from === -1 ? null : page.inbox.slice(from + 1, to);
 }
 

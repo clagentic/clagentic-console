@@ -330,7 +330,6 @@ test("a session whose runtime is reaped keeps its inputs: it is still in the man
 var SEC = 1000;
 var LOAD = { refused: { text: "no room", retryable: true } };
 
-// answers(tries): what startQuery resolves with for each try, by its number.
 function waitingWorld(answers, dir) {
   var w = makeWorld([{ localId: 1, cliSessionId: "vendor-1", isProcessing: false }]);
   var clock = fakes.makeClock();
