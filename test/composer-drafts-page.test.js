@@ -195,6 +195,20 @@ var ROWS = [
     type("");
     assert.ok(!/to be deleted/.test(stored()));
   }],
+  ["a text given back is kept before it is acknowledged, and comes once", async function () {
+    show(40, "c40");
+    type("typed before");
+    var back = { type: "queued_message_cancelled", messageId: "m-40", result: "dropped", text: "given back", cause: "closed", sessionId: 40 };
+    sent.length = 0;
+    server(back);
+    assert.equal(sent.filter(function (f) { return f.type === "queued_message_ack"; }).length, 1);
+    reload(40, "c40");
+    assert.equal(input.value, "typed before\n\ngiven back");
+    type("");
+    server(back);
+    assert.equal(input.value, "", "not a second time");
+    assert.equal(sent.filter(function (f) { return f.type === "queued_message_ack"; }).length, 2);
+  }],
   ["pastes come back and the page says that a picture does not, under the history", async function () {
     show(50, "c50");
     doc.getElementById("messages").textContent = "";
@@ -309,6 +323,16 @@ var ROWS = [
     m.store.set({ processing: false });
     assert.equal(input.value, "");
     assert.ok(!/queued behind the turn/.test(stored()));
+  }],
+  ["a given-back text that another tab of this person has is shown, not put in twice", function () {
+    show(120, "c120");
+    var key = 'clagentic-console-draft:["ann","p","c120"]';
+    win.localStorage.setItem(key, JSON.stringify({ text: "from the other tab", pastes: [], at: Date.now() }));
+    win.localStorage.setItem('clagentic-console-given-back:"ann"', JSON.stringify(["m-120"]));
+    sent.length = 0;
+    server({ type: "queued_message_cancelled", messageId: "m-120", result: "dropped", text: "from the other tab", cause: "closed", sessionId: 120 });
+    assert.equal(input.value, "from the other tab");
+    assert.equal(sent.filter(function (f) { return f.type === "queued_message_ack"; }).length, 1);
   }],
   ["what another tab sent or emptied is not brought back", function () {
     show(125, "c125");
