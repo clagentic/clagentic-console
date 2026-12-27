@@ -169,12 +169,27 @@ var SCHEDULED = [
   { slug: "noagent", name: "a start that breaks before", start: "no agent", outcome: null, state: "armed", lines: 0 },
 ];
 
+function notices(slug) {
+  return H.relay.scheduledInput.list(slug, { state: "any" }).inputs.filter(function (r) { return r.createdBy === "not-taken"; });
+}
+
+function endSender(w) { return H.relay.sessionInput.endSession({ projectSlug: w.slug, sessionId: w.sender.cliSessionId }); }
+
+// Who is told that a message of its own was not taken. The sender is mid-turn
+// with a turn of its own.
+var NOTICES = [
+  { slug: "told", name: "a sender that is a session of this console", notices: 1 },
+  { slug: "endedsender", name: "a sender ended on request", before: endSender, notices: 0 },
+  { slug: "deletedsender", name: "a sender that was deleted", before: function (w) { w.ctx.sm.deleteSession(w.sender.localId); }, notices: 0 },
+  { slug: "declared", name: "a sender only declared", declared: true, notices: 0 },
+];
+
 test.before(async function () {
   console.log = function () {};
   H = await harness.start({
     users: [{ key: "ada", username: "ada", role: "admin" }],
     multiUser: false,
-    projects: ROWS.map(function (row) { return row.slug; }).concat(SCHEDULED.map(function (row) { return row.slug; }), "restart")
+    projects: ROWS.map(function (row) { return row.slug; }).concat(SCHEDULED.concat(NOTICES).map(function (row) { return row.slug; }), "told2", "woken", "restart")
       .map(function (slug) { return { slug: slug, visibility: "public", ownerKey: "ada" }; }),
     beforeServer: standIns,
   });
@@ -228,6 +243,45 @@ SCHEDULED.forEach(function (row) {
     if (row.state === "armed" && row.outcome) assert.ok(fired > Date.now(), "a repeat goes on to its next time");
     assert.equal(told(session).length, row.lines);
   });
+});
+
+NOTICES.forEach(function (row) {
+  test("the notice of a message not taken: " + row.name, async function () {
+    var w = await world(row.slug);
+    if (row.declared) {
+      await H.relay.sessionInput.sendInput({ projectSlug: row.slug, sessionId: w.target.cliSessionId, prompt: "declared words", from: "a script" });
+      w.query.emit({ yokeType: "result", userMessageUuids: [w.id] });
+    }
+    if (row.before) await row.before(w);
+    w.query.requestStop();
+    await harness.settle(200);
+    assert.equal(notices(row.slug).length, row.notices);
+  });
+});
+
+// A notice that finds its sender busy is tried again some seconds later, so the
+// two that need that share the wait.
+test("a waiting notice comes once after the sender's turn, causes none itself, and wakes nobody ended since", async function () {
+  var w = await world("told2");
+  var query = queries[queries.length - 2];
+  var ended = await world("woken");
+  w.query.requestStop();
+  ended.query.requestStop();
+  await harness.settle(1500);
+  assert.equal(notices("told2").length, 1);
+  assert.equal(query.pushed.length, 1, "not into the turn under way");
+  await endSender(ended);
+  var before = queries.length;
+  query.emit({ yokeType: "result", subtype: "success" });
+  w.sender.isProcessing = false;
+  for (var i = 0; i < 1000 && !(notices("told2")[0].state === "done" && notices("woken")[0].state === "done"); i++) await harness.settle(20);
+  var text = query.pushed[query.pushed.length - 1].text;
+  assert.match(text, /^Clagentic: Console: of your message to .* at .*, the turn ended before the agent confirmed .* It was not sent again\. It began: "the message"$/);
+  assert.equal(queries.length, before, "no agent is started for the ended sender");
+  // The sender's own query ends before it takes the notice.
+  query.requestStop();
+  await harness.settle(200);
+  assert.equal(notices("told2").length, 1, "a notice causes no notice");
 });
 
 // Last: it closes every project.
