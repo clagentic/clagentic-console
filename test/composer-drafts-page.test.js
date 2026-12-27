@@ -18,9 +18,10 @@ var doc = win.document;
 var reloaded = 0;
 var refuse = false;
 var full = false;
+var refusedName = null;
 var storage = {
   getItem: function (k) { if (refuse) throw new Error("refused"); return win.localStorage.getItem(k); },
-  setItem: function (k, v) { if (refuse || full) throw new Error("refused"); win.localStorage.setItem(k, v); },
+  setItem: function (k, v) { if (refuse || full || refusedName && k.indexOf(refusedName) !== -1) throw new Error("refused"); win.localStorage.setItem(k, v); },
   removeItem: function (k) { if (refuse) throw new Error("refused"); win.localStorage.removeItem(k); },
   key: function (i) { return win.localStorage.key(i); },
   get length() { return win.localStorage.length; },
@@ -111,6 +112,15 @@ function reload(id, cli) {
   m.store.set({ activeSessionId: null });
   show(9999, "nowhere");
   show(id, cli);
+}
+// What a page loaded anew would find: a module of its own, with nothing in memory.
+async function anew(id, cli, who, name) {
+  var field = { text: "", pastes: [], attached: false };
+  var fresh = await import(pathToFileURL(path.join(PUBLIC, "modules", "composer-drafts.js")).href + "?" + name);
+  fresh.registerDraftComposer({ read: function () { return field; }, write: function (text) { field.text = text; } });
+  fresh.identifyDrafts({ userId: who, slug: "p", draftMark: "run-1" });
+  fresh.restoreDraft(id, cli, "", false, true);
+  return { field: field, drafts: fresh };
 }
 function stored() {
   return Object.keys(win.localStorage).filter(function (k) { return k.indexOf("clagentic-console-draft:") === 0; })
@@ -304,12 +314,62 @@ var ROWS = [
     assert.match(stored(), /\["run-1",102\][^\n]*stays behind/);
     connect("p");
   }],
-  ["a write that storage refuses leaves no older text for a reload", function () {
+  ["a write that storage refuses leaves the older text for a reload", async function () {
     show(105, "c105");
     type("older");
     full = true;
-    try { type("newer"); } finally { full = false; }
-    assert.ok(!/older/.test(stored()));
+    try { type("older and longer"); } finally { full = false; }
+    assert.equal((await anew(105, "c105", "ann", "refused-write")).field.text, "older");
+    type("");
+  }],
+  ["refused at the naming of the session, a reload still finds the text", async function () {
+    show(140);
+    type("named late");
+    refusedName = '"c140"';
+    try { server({ type: "session_id", cliSessionId: "c140" }); } finally { refusedName = null; }
+    assert.equal((await anew(140, "c140", "ann", "refused-name")).field.text, "named late");
+    type("");
+  }],
+  ["refused at the naming and then sent, it does not come back", function () {
+    show(141);
+    type("sent late");
+    refusedName = '"c141"';
+    try {
+      server({ type: "session_id", cliSessionId: "c141" });
+      type("sent late, longer");
+      show(9141, "elsewhere-141");
+      show(141, "c141");
+      assert.equal(input.value, "sent late, longer", "the later text, not the one under the old name");
+      m.input.sendMessage();
+    } finally { refusedName = null; }
+    show(9141, "elsewhere-141");
+    show(141, "c141");
+    assert.equal(input.value, "");
+    assert.ok(!/sent late/.test(stored()));
+  }],
+  ["a refused write keeps a set-aside text that is taken back", async function () {
+    show(142, "c142");
+    m.drafts.setAsideDraft("put aside");
+    full = true;
+    try {
+      input.value = m.drafts.takeAsideDraft();
+      m.drafts.keepDraft();
+    } finally { full = false; }
+    assert.equal((await anew(142, "c142", "ann", "refused-aside")).field.text, "put aside");
+    type("");
+  }],
+  ["a refused write keeps the text that goes along to another session", async function () {
+    show(143, "c143");
+    type("goes along");
+    (await load("ws-ref.js")).noteRefused();
+    full = true;
+    try { show(144, "c144"); } finally { full = false; }
+    assert.equal(input.value, "goes along");
+    // A write for a third session says nothing about where the text went.
+    show(146, "c146");
+    type("another");
+    type("");
+    assert.equal((await anew(143, "c143", "ann", "refused-carry")).field.text, "goes along");
     type("");
   }],
   ["a message queued with the agent is no part of the draft", function () {
@@ -364,20 +424,10 @@ var ROWS = [
     assert.equal(input.value, "for session 132");
   }],
   ["a console without people keeps and finds a draft the same way", async function () {
-    var field = { text: "", pastes: [], attached: false };
-    var alone = async function (name) {
-      var page = await import(pathToFileURL(path.join(PUBLIC, "modules", "composer-drafts.js")).href + "?" + name);
-      page.registerDraftComposer({ read: function () { return field; }, write: function (text) { field.text = text; } });
-      page.identifyDrafts({ userId: "", slug: "p", draftMark: "run-1" });
-      page.restoreDraft(1, "solo", "", false, true);
-      return page;
-    };
-    var first = await alone("first");
-    field.text = "nobody signed in";
-    first.keepDraft();
-    field.text = "";
-    await alone("again");
-    assert.equal(field.text, "nobody signed in");
+    var first = await anew(1, "solo", "", "first");
+    first.field.text = "nobody signed in";
+    first.drafts.keepDraft();
+    assert.equal((await anew(1, "solo", "", "again")).field.text, "nobody signed in");
   }],
   // Last: from here on the page is loading itself anew.
   ["another person finds nothing of it, and the first one's draft stays", function () {
