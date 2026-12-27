@@ -1251,7 +1251,7 @@ RELOAD_ROWS.forEach(function (row) {
       saved.setItem(key, saved.getItem(key).replace(/,"cli":"one"/g, ""));
     }
     if (row.moved) {
-      // Put under the other key, and nowhere else.
+      // So that only what lies under that name can be what the page reads.
       saved.setItem(row.moved, saved.getItem("clagentic-console-shell-queue:"));
       saved.removeItem("clagentic-console-shell-queue:");
     }

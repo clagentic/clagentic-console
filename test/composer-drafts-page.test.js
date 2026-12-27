@@ -497,6 +497,68 @@ var ROWS = [
     assert.ok(!/\["run-1",172\]/.test(stored()));
     type("");
   }],
+  ["an id that arrives behind a direct message keeps the draft findable over a restart", function () {
+    [["session_id", 180], ["session_switched", 182]].forEach(function (row) {
+      var how = row[0], id = row[1], cli = "c" + id;
+      show(id);
+      type("typed before " + cli);
+      m.dm.enterDmMode("dm-key", { displayName: "Bo" }, []);
+      if (how === "session_id") server({ type: "session_id", cliSessionId: cli });
+      else show(id, cli);
+      connect("p", { draftMark: "run-" + cli });
+      show(id + 1, cli);
+      m.dm.exitDmMode(true);
+      show(id + 1, cli);
+      assert.equal(input.value, "typed before " + cli, how);
+      type("");
+      connect("p");
+    });
+  }],
+  ["from one direct message into another the field is emptied, into the same one it is not", function () {
+    show(184, "c184");
+    m.dm.enterDmMode("dm-one", { displayName: "Bo" }, []);
+    type("for the first");
+    m.dm.enterDmMode("dm-two", { displayName: "Cy" }, []);
+    assert.equal(input.value, "");
+    type("for the second");
+    m.dm.enterDmMode("dm-two", { displayName: "Cy" }, []);
+    assert.equal(input.value, "for the second");
+    m.dm.exitDmMode(true);
+  }],
+  ["behind a direct message, Edit and Up leave the session's queue and draft alone", function () {
+    show(185, "c185");
+    type("!ls");
+    m.input.sendMessage();
+    type("!pwd");
+    m.input.sendMessage();
+    m.dm.enterDmMode("dm-key", { displayName: "Bo" }, []);
+    show(185, "c185");
+    server({ type: "history_done" });
+    var messages = doc.getElementById("messages");
+    type("only for Bo");
+    messages.querySelector(".shell-queued-edit").click();
+    server({ type: "shell_result", requestId: "none", command: "rm", refused: true, message: "Not allowed." });
+    messages.querySelector(".shell-edit").click();
+    assert.equal(input.value, "only for Bo");
+    assert.ok(!/only for Bo/.test(stored()));
+    input.value = "";
+    input.dispatchEvent(new win.KeyboardEvent("keydown", { key: "ArrowUp", cancelable: true }));
+    assert.equal(input.value, "");
+    assert.equal(messages.querySelectorAll(".shell-queued").length, 1, "still queued");
+    m.dm.exitDmMode(true);
+  }],
+  ["a restart behind a direct message takes an unbegun draft to the next unbegun session", function () {
+    show(186);
+    type("unbegun behind");
+    m.dm.enterDmMode("dm-key", { displayName: "Bo" }, []);
+    connect("p", { draftMark: "run-10" });
+    show(187);
+    m.dm.exitDmMode(true);
+    show(187);
+    assert.equal(input.value, "unbegun behind");
+    type("");
+    connect("p");
+  }],
   // Last: from here on the page is loading itself anew.
   ["another person finds nothing of it, and the first one's draft stays", function () {
     show(90, "c90");
