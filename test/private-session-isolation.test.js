@@ -361,3 +361,43 @@ test("activity: an idle-reap or memory-shed notice reaches exactly the viewers w
     assert.deepEqual(got(clients.alice, function (m) { return m.type === "diagnostic"; }), [], row.name + ": no diagnostic");
   }
 });
+
+// --- whose pages a draft follows --------------------------------------------------
+
+// Each row: the pages on one shared session; the first types, then sends.
+//   pages    one entry per page: the user it signs in as
+//   follows  which of the other pages take the draft, by index
+var DRAFT_ROWS = [
+  { name: "the typist's own second page, and not another person's", pages: ["alice", "alice", "bob"], follows: [1] },
+  { name: "a console without accounts", pages: ["alice", "alice"], follows: [1], withoutAccounts: true },
+];
+
+// The row without accounts changes what kind of console this is, so it is last.
+DRAFT_ROWS.forEach(function (row) {
+  test("a draft follows: " + row.name, async function () {
+    if (row.withoutAccounts) {
+      var usersFile = path.join(H.home, "console", "users.json");
+      var data = JSON.parse(fs.readFileSync(usersFile, "utf8"));
+      data.multiUser = false;
+      fs.writeFileSync(usersFile, JSON.stringify(data), { mode: 0o600 });
+    }
+    var session = makeSession("alice", "shared");
+    var pages = [];
+    for (var who of row.pages) {
+      var page = await connect(who);
+      await view(page, session);
+      pages.push(page);
+    }
+    await harness.settle(200);
+    // A connection of a console without accounts carries no user.
+    if (row.withoutAccounts) CTX.forEachClient(function (ws) { ws._clagenticUser = null; });
+    pages.forEach(function (p) { p.inbox.length = 0; });
+    pages[0].send({ type: "input_sync", text: "half a sentence" });
+    pages[0].send({ type: "input_sync", text: "" });
+    await harness.settle(300);
+    pages.slice(1).forEach(function (p, i) {
+      var texts = got(p, function (m) { return m.type === "input_sync"; }).map(function (m) { return m.text; });
+      assert.deepEqual(texts, row.follows.indexOf(i + 1) === -1 ? [] : ["half a sentence", ""], "page " + (i + 1));
+    });
+  });
+});

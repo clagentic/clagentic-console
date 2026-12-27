@@ -323,3 +323,220 @@ test("a session whose runtime is reaped keeps its inputs: it is still in the man
     assert.equal(w.service.armedForSession("p", s)[0].id, made.record.id);
   } finally { w.cleanup(); }
 });
+
+// --- a firing the console has no room for, and one a person stopped ---
+// The real service over the real firing; the start answers from a script.
+
+var SEC = 1000;
+var LOAD = { refused: { text: "no room", retryable: true } };
+
+function waitingWorld(answers, dir) {
+  var w = makeWorld([{ localId: 1, cliSessionId: "vendor-1", isProcessing: false }]);
+  var clock = fakes.makeClock();
+  w.tries = [];
+  w.delivered = [];
+  w.project.sdk.startQuery = function (s) {
+    s.isProcessing = false;
+    var answer = answers(w.tries.push(clock.t));
+    if (!answer) w.delivered.push(clock.t);
+    return Promise.resolve(answer);
+  };
+  w.clock = clock;
+  w.sm.sendAndRecord = function (s, entry) { s.history.push(entry); };
+  w.dir = dir || fakes.tmpDir("console-waiting-");
+  w.service = createScheduledInputService({
+    dir: w.dir,
+    getProject: function (slug) { return slug === "p" ? w.project : null; },
+    sessionInput: w.input,
+    publish: createPublisher({
+      getProject: function () { return w.project; },
+      listFor: function (slug, session) { return w.service.armedForSession(slug, session); },
+    }),
+    now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer,
+  });
+  w.service.attachProject("p");
+  w.arm = function (extra) {
+    return w.service.create("p", Object.assign({
+      target: records.targetOf(w.session(1)), session: w.session(1), kind: "once", text: "go", createdBy: "t", at: clock.now() + MIN,
+    }, extra)).record.id;
+  };
+  w.record = function () { return w.service.list("p", { state: "any" }).inputs[0]; };
+  w.lines = function () { return w.session(1).history.filter(function (e) { return e.type === "system_info"; }); };
+  w.done = function () { w.service.stop(); w.cleanup(); fakes.removeDir(w.dir); };
+  return w;
+}
+
+function until(n) {
+  return function (tries) { return tries <= n ? LOAD : undefined; };
+}
+
+test("a once input refused for load waits with growing pauses, uncounted, and is delivered once", async function () {
+  var w = waitingWorld(until(12));
+  try {
+    w.arm();
+    await w.clock.advance(MIN);
+    var first = w.tries[0];
+    assert.deepEqual(w.record().waiting, { since: first, reason: "no room" });
+    assert.equal(w.record().state, "armed");
+    assert.equal(w.record().firedCount, 0);
+    await w.clock.advance(120 * MIN);
+    var pauses = w.tries.slice(1).map(function (t, i) { return (t - w.tries[i]) / SEC; });
+    assert.deepEqual(pauses, [30, 60, 120, 240, 480, 600, 600, 600, 600, 600, 600, 600]);
+    assert.equal(w.delivered.length, 1);
+    assert.equal(w.record().state, "done");
+    assert.equal("waiting" in w.record(), false);
+    assert.deepEqual(w.lines(), [], "the sent text shows that it was delivered");
+  } finally { w.done(); }
+});
+
+test("a repeating input that waits past several times is delivered once and goes on from there", async function () {
+  var w = waitingWorld(until(7));
+  try {
+    w.arm({ kind: "recurring", at: undefined, every: 5 * MIN, count: 3 });
+    await w.clock.advance(5 * MIN);
+    var since = w.tries[0];
+    await w.clock.advance(5 * MIN);
+    assert.equal(w.record().waiting.since, since);
+    await w.clock.advance(36 * MIN - (w.clock.t - since));
+    assert.equal(w.delivered.length, 1);
+    assert.equal(w.record().firedCount, 1);
+    assert.equal(w.record().nextAt, w.delivered[0] + 5 * MIN);
+  } finally { w.done(); }
+});
+
+test("a refusal that does not pass counts as a failure and ends the input after ten", async function () {
+  var w = waitingWorld(function () { return { refused: { text: "no settings", retryable: false } }; });
+  try {
+    w.arm();
+    await w.clock.advance(60 * MIN);
+    assert.equal(w.tries.length, 10);
+    assert.equal(w.record().state, "ended");
+    assert.match(w.record().endReason, /no settings/);
+  } finally { w.done(); }
+});
+
+[
+  { name: "once: done and not sent again", extra: {}, state: "done", tries: 1 },
+  { name: "repeating: goes on with its next time", extra: { kind: "recurring", at: undefined, every: 10 * MIN, count: 3 }, state: "armed", tries: 2 },
+].forEach(function (row) {
+  test("a start a person stopped, " + row.name, async function () {
+    var w = waitingWorld(function (tries) { return tries === 1 ? { refused: { text: "stopped", retryable: false, kind: "stopped" } } : undefined; });
+    try {
+      w.arm(row.extra);
+      await w.clock.advance(row.extra.every || MIN);
+      assert.equal(w.record().lastOutcome, "stopped by a person before it started");
+      if (row.state === "done") assert.equal(w.record().endReason, "stopped by a person before it started");
+      await w.clock.advance(10 * MIN);
+      assert.equal(w.tries.length, row.tries);
+      assert.equal(w.record().state, row.state);
+    } finally { w.done(); }
+  });
+});
+
+test("an owner who loses access while the turn starts holds a once input, as before the start", async function () {
+  var w = waitingWorld(function () { return { refused: { text: "gone", retryable: false, kind: "rights", rights: { text: "gone" } } }; });
+  try {
+    w.arm();
+    await w.clock.advance(60 * MIN);
+    assert.equal(w.tries.length, 1);
+    assert.match(w.record().lastOutcome, /^not sent: /);
+  } finally { w.done(); }
+});
+
+test("a waiting repeat ends at its end time, saying what it waited for, and a count is not used up", async function () {
+  var w = waitingWorld(until(1000));
+  try {
+    var armed = w.clock.now();
+    w.arm({ kind: "recurring", at: undefined, every: 5 * MIN, until: armed + 21 * MIN });
+    await w.clock.advance(21 * MIN);
+    var tries = w.tries.length;
+    assert.equal(w.record().state, "armed");
+    await w.clock.advance(SEC);
+    assert.equal(w.record().state, "done");
+    assert.equal(w.record().endReason, "reached its end time, while waiting: no room");
+    assert.equal(w.record().firedCount, 0);
+    assert.equal(w.tries.length, tries);
+  } finally { w.done(); }
+});
+
+test("Send now on a waiting input answers the refusal and keeps the pause; deleting removes it", async function () {
+  var w = waitingWorld(until(1000));
+  try {
+    var id = w.arm();
+    await w.clock.advance(MIN + 90 * SEC);
+    var tries = w.tries.length;
+    var out = await w.service.sendNow("p", id, w.session(1));
+    assert.deepEqual([out.ok, out.result, out.reason], [false, "refused", "no room"]);
+    assert.equal(w.record().waiting.since, w.tries[0]);
+    await w.clock.advance(SEC);
+    assert.equal(w.tries.length, tries + 1);
+    assert.equal(w.service.remove("p", id).result, "deleted");
+    assert.equal(w.record(), undefined);
+  } finally { w.done(); }
+});
+
+test("a restart keeps since when an input waits, and begins the pauses again", async function () {
+  var w = waitingWorld(until(1000));
+  var again;
+  try {
+    w.arm();
+    await w.clock.advance(20 * MIN);
+    var since = w.tries[0];
+    w.service.stop();
+    again = waitingWorld(until(1000), w.dir);
+    again.clock.t = w.clock.t;
+    assert.equal(again.record().waiting.since, since);
+    await again.clock.advance(40 * SEC);
+    assert.equal(again.tries[1] - again.tries[0], 30 * SEC);
+    assert.equal(again.record().waiting.since, since);
+  } finally {
+    if (again) again.done();
+    w.done();
+  }
+});
+
+[
+  { name: "one that waited says that it was not sent, and why", busy: false,
+    lines: ["A scheduled message was not sent: its end time came while it waited. no room"] },
+  { name: "one that did not wait says nothing", busy: true, lines: [] },
+].forEach(function (row) {
+  test("a repeat at its end time: " + row.name, async function () {
+    var w = waitingWorld(until(1000));
+    try {
+      w.arm({ kind: "recurring", at: undefined, every: 5 * MIN, until: w.clock.now() + 8 * MIN });
+      // A session with a turn that runs is skipped, which is no waiting.
+      if (row.busy) Object.assign(w.session(1), { isProcessing: true, queryInstance: {} });
+      await w.clock.advance(10 * MIN);
+      assert.equal(w.record().state, "done");
+      assert.deepEqual(w.lines().map(function (e) { return e.text; }), row.lines);
+    } finally { w.done(); }
+  });
+});
+
+[
+  { name: "deleted", end: function (w, ids) { w.service.remove("p", ids[0]); }, left: 1 },
+  { name: "delivered", end: function (w) { w.room = 1; }, left: 0 },
+].forEach(function (row) {
+  test("two inputs wait in one session, one is " + row.name + ": the other still shows that it waits", async function () {
+    var w = waitingWorld(function () { return w.room-- > 0 ? undefined : LOAD; });
+    w.room = 0;
+    try {
+      var ids = [w.arm(), w.arm({ text: "also" })];
+      var waits = function () {
+        return w.service.list("p", {}).inputs.map(function (i) { return [i.id, i.waiting.reason, i.waiting.since]; });
+      };
+      await w.clock.advance(MIN);
+      var both = waits();
+      assert.equal(both.length, 2);
+      row.end(w, ids);
+      await w.clock.advance(30 * SEC);
+      var left = waits();
+      assert.equal(left.length, 1);
+      assert.deepEqual(left[0], both.filter(function (x) { return x[0] === left[0][0]; })[0]);
+      w.room = 1;
+      w.session(1).isProcessing = false;
+      await w.clock.advance(2 * MIN);
+      assert.equal(waits().length, 0);
+    } finally { w.done(); }
+  });
+});

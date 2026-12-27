@@ -103,6 +103,15 @@ test("a text held back says so, with its reason, instead of a time", async funct
   assert.deepEqual(t.fireTimeParts(held, NOW), { text: "Not sent", title: "Not sent: no access when it was due", label: "Not sent: no access when it was due" });
 });
 
+test("an input that waits says so, why and since when, wherever it is drawn", async function () {
+  var t = await timeModule();
+  var waits = { kind: "once", createdBy: "browser", nextAt: NOW - 1, waiting: { since: local(2026, 3, 1, 9, 5), reason: "no room" } };
+  var said = "Waiting since " + t.dayTimeText(waits.waiting.since, NOW) + ": no room";
+  assert.equal(t.countdownText(waits, NOW), said);
+  assert.deepEqual(t.fireTimeParts(waits, NOW), { text: "Waiting", title: said, label: said });
+  assert.equal(t.inputSummary(waits, NOW), "Scheduled message · " + said);
+});
+
 // --- the panel and the bubbles, over the fake DOM ---
 
 async function boot() {

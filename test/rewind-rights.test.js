@@ -1,7 +1,8 @@
 "use strict";
-// Who may rewind a session on a console with several users: real sign-ins and
-// sockets against the real server, the real Claude adapter over the stand-in
-// SDK and the real Codex adapter over a stand-in app-server.
+// Who may rewind a session on a console with several users, and which other
+// pages a rewind redraws: real sign-ins and sockets against the real server, the
+// real Claude adapter over the stand-in SDK and the real Codex adapter over a
+// stand-in app-server.
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
@@ -233,6 +234,78 @@ test("while the user file cannot be read nothing is rewound", async function () 
   } finally {
     fs.writeFileSync(file, users, { mode: 0o600 });
     page.ws.close();
+  }
+});
+
+// What a page was sent of a session's history: what lies between the frames
+// that open and close a replay.
+function replayOf(page) {
+  var from = page.inbox.findIndex(function (m) { return m.type === "history_meta"; });
+  var to = page.inbox.findIndex(function (m) { return m.type === "history_done"; });
+  assert.ok(from === -1 || to > from, "a replay that was opened is closed");
+  return from === -1 ? null : page.inbox.slice(from + 1, to);
+}
+
+function ofType(page, type) { return page.inbox.filter(function (m) { return m.type === type; }); }
+
+// Each row: the owner rewinds, from one of two pages, a Claude session that a
+// member has open too, while another page of the member shows another session.
+//   redrawn  which of "second" (the owner's) and "member" are sent the session anew
+//   arrange  what holds when the rewind is asked
+var REDRAWS = [
+  { name: "the conversation", mode: "chat", redrawn: ["second", "member"] },
+  { name: "conversation and files", mode: "both", redrawn: ["second", "member"] },
+  { name: "files only", mode: "files", redrawn: [] },
+  { name: "a member who can no longer read the session", mode: "chat", redrawn: ["second"],
+    arrange: function (session) { session.sessionVisibility = "private"; } },
+  { name: "a refused rewind", mode: "chat", redrawn: [], actor: "member", refused: true },
+  { name: "a turn running and a permission asked", mode: "chat", redrawn: ["second", "member"],
+    arrange: function (session) {
+      session.isProcessing = true;
+      require("../lib/prompt-registry").promptsFor(sm).open(session, "permission", { toolName: "Bash", toolInput: { command: "true" } });
+    } },
+];
+
+test("a rewind of the conversation redraws every other page on the session", async function (t) {
+  for (var row of REDRAWS) {
+    await t.test(row.name, async function () {
+      var session = makeSession("claude");
+      var pages = { first: await open("owner"), second: await open("owner"), member: await open("member"), elsewhere: await open("member") };
+      await show(pages.first, session);
+      await show(pages.second, session);
+      await show(pages.member, session);
+      await show(pages.elsewhere, makeSession("claude"));
+      if (row.arrange) row.arrange(session);
+      await harness.settle();
+      Object.keys(pages).forEach(function (key) { pages[key].inbox.length = 0; });
+
+      // The session a new page of the member would open on.
+      var presence = require("../lib/user-presence");
+      var remembered = JSON.stringify(presence.getPresence("alpha", server.people.member.id));
+
+      var actor = row.actor ? pages[row.actor] : pages.first;
+      actor.send({ type: "rewind_execute", uuid: "u2", mode: row.mode });
+      await actor.waitFor(function (m) { return m.type === (row.refused ? "rewind_error" : "rewind_complete"); });
+      await harness.settle(300);
+
+      ["second", "member", "elsewhere"].forEach(function (key) {
+        var page = pages[key];
+        var switched = ofType(page, "session_switched");
+        if (row.redrawn.indexOf(key) === -1) {
+          assert.deepEqual(switched, [], key + " is not redrawn");
+          assert.equal(replayOf(page), null, key + " is sent nothing of the history");
+          return;
+        }
+        assert.deepEqual(switched.map(function (m) { return [m.id, m.redraw, m.isProcessing]; }), [[session.localId, true, false]], key);
+        assert.deepEqual(replayOf(page), replayOf(pages.first), key + " has the history of the page that rewound");
+        assert.equal(ofType(page, "rewind_complete").length, 1, key + " has one line about the rewind");
+        var after = page.inbox.slice(page.inbox.indexOf(switched[0]));
+        assert.deepEqual(after.filter(function (m) { return m.type === "permission_request" || (m.type === "status" && m.status === "processing"); }), [], key);
+      });
+      assert.equal(JSON.stringify(presence.getPresence("alpha", server.people.member.id)), remembered, "a redraw is not the member coming to the session");
+      if (!row.refused) assert.equal(ofType(pages.first, "session_switched")[0].redraw, undefined, "the page that rewound switches as ever");
+      Object.keys(pages).forEach(function (key) { pages[key].ws.close(); });
+    });
   }
 });
 

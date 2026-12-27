@@ -301,15 +301,31 @@ var GIVEN_UP = [
   { name: "a deletion", onClose: function (out) { out.session.removed = true; } },
 ];
 
-test("a new start that is refused gives the message back", async function () {
-  var h = await harness({ history: stopped(), onClose: function (out) { out.session.settingsFile = "/nonexistent/settings.json"; } });
-  try {
-    h.send({ text: "corrected message" });
-    await settle();
-    assert.equal(h.out.starts.length, 1);
-    assert.equal(h.entries("error").length, 1);
-    assert.deepEqual(h.returned().map(function (m) { return m.text; }), ["corrected message"]);
-  } finally { h.done(); }
+// Writing this field of the session fails, at the second start alone.
+function unwritable(name) {
+  return function (out) { Object.defineProperty(out.session, name, { set: function () { throw new Error("no start"); } }); };
+}
+
+var NEVER_STARTED = [
+  { name: "is refused", onClose: function (out) { out.session.settingsFile = "/nonexistent/settings.json"; }, said: /settings/, back: ["corrected message"] },
+  { name: "rejects", onClose: unwritable("lastLinuxUser"), said: /not sent: no start/, back: ["corrected message"] },
+  { name: "throws", onClose: unwritable("_anew"), said: /not sent: no start/, back: ["corrected message"] },
+  { name: "rejects, for a message no person typed", onClose: unwritable("lastLinuxUser"), said: /not sent: no start/, back: [], run: inject("trigger") },
+];
+
+NEVER_STARTED.forEach(function (row) {
+  test("a new start that " + row.name + " ends the turn and says so", async function () {
+    var h = await harness({ history: stopped(), onClose: row.onClose });
+    try {
+      if (row.run) row.run(h); else h.send({ text: "corrected message" });
+      await settle();
+      assert.equal(h.out.starts.length, 1);
+      assert.deepEqual(h.entries("error").map(function (e) { return row.said.test(e.text); }), [true]);
+      assert.equal(h.entries("done").slice(-1)[0].code, 1);
+      assert.equal(!!h.session.isProcessing, false);
+      assert.deepEqual(h.returned().map(function (m) { return m.text; }), row.back);
+    } finally { h.done(); }
+  });
 });
 
 WAYS.forEach(function (way) {

@@ -29,6 +29,7 @@ var PLACES = [
   ["project-sessions.js", "sm.switchSession(forked.localId, ws, hydrateImageRefs);", 1, "fork_session"],
   ["project-sessions.js", "var forked = sm.resumeSession(result.sessionId, Object.assign({ history: history || [], title: forkTitle, fork: true }, copyOpts), ws);", 1, "fork_session"],
   ["project-sessions.js", "ws._clagenticActiveSession = forked.localId;", 1, "fork_session"],
+  ["project-sessions.js", "sm.switchSession(session.localId, page, hydrateImageRefs, true);", 1, "none: a rewind shows the session again to its other pages"],
   ["session-input.js", "var sess = sm.createSession(created);", 1, "moves no page: activate is false"],
   ["session-resume.js", "var session = sm.resumeSession(cliSessionId, Object.assign(resumeOpts, extra), ws);", 1, "resume_session; injected input moves no page"],
   ["sessions.js", "switchSession(localId, targetWs);", 1, "the frame of its caller: createSession"],

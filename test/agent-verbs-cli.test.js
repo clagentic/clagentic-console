@@ -312,9 +312,13 @@ var OUTBOUND_RESULT = {
 };
 var SCHEDULED_RESULT = {
   ok: true, result: "listed", count: 1,
-  inputs: [{ id: "i1", project: "p", sessionId: "4", kind: "once", state: "armed", preview: "go", createdBy: "cli", at: 5, nextAt: 5, every: null, until: null, count: null, firedCount: 0, lastFiredAt: null, lastOutcome: null, endReason: null }],
+  inputs: [{ id: "i1", project: "p", sessionId: "4", kind: "once", state: "armed", preview: "go", createdBy: "cli", at: 5, nextAt: 5, every: null, until: null, count: null, firedCount: 0, lastFiredAt: null, lastOutcome: null, endReason: null, waiting: { since: 4, reason: "no room" } }],
   storeErrors: [{ project: "p", state: "unhealthy" }],
 };
+
+test("compact: a scheduled input that waits says so", function () {
+  assert.deepEqual(compact.compactScheduled(SCHEDULED_RESULT).inputs[0].waiting, { since: 4, reason: "no room" });
+});
 
 [
   { name: "list-sessions rows", fn: compact.compactSessions, input: SESSION_RESULT, rows: function (r) { return r.sessions; }, keys: compact.SESSION_ROW },

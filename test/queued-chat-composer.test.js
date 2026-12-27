@@ -58,6 +58,8 @@ function withSystemMessageSpans(doc) {
 async function setup(caps) {
   dom.setupGlobals();
   withSystemMessageSpans(global.document);
+  var onPaste = [];
+  global.document.addEventListener = function (type, fn) { if (type === "paste") onPaste.push(fn); };
   global.document.documentElement = { style: { setProperty: function () {} } };
   global.document.getElementById = function (id) { return els[id] || null; };
   global.window.sessionStorage = sessionStorageStub();
@@ -84,6 +86,10 @@ async function setup(caps) {
     messageUuidMap: function () { return []; },
   };
   input.initInput(env.ctx);
+  env.paste = function (files, text) {
+    var clipboardData = { files: files, getData: function (type) { return type === "text/plain" ? text : ""; } };
+    onPaste.forEach(function (fn) { fn({ clipboardData: clipboardData, preventDefault: function () {} }); });
+  };
   env.wsRef = await import(dom.moduleUrl("ws-ref.js"));
   named(env, sid);
   return env;
@@ -920,15 +926,49 @@ test("the question says that background work ends, when there is any", async fun
   assert.equal(frames(env, "take_over_session")[0].background, true);
 });
 
-test("a message held back unasked goes back to the composer beside what was typed since", async function () {
-  var env = await setup(CAN_CANCEL);
-  var takeover = await import(dom.moduleUrl("session-takeover.js"));
-  takeover.handleTakeoverSessionShown({ needsOwner: false });
-  env.store.set({ processing: false });
-  type(env, "first words");
-  env.ctx.inputEl.value = "a later draft";
-  takeover.handleSessionUnowned({ localId: env.sid, processing: false, scheduled: [] });
-  assert.equal(env.ctx.inputEl.value, "first words\n\na later draft");
+// A picture and a long text, pasted as a person pastes them.
+function attach(env, name) {
+  env.paste([{ type: "image/png", data: Buffer.from(name).toString("base64") }], "");
+  env.paste([], name.repeat(200));
+}
+
+var HELD_UNASKED = [
+  { name: "a message", typed: ["first words"], back: "first words\n\na later draft" },
+  { name: "two sent quickly", typed: ["first words", "second words"], back: "first words\n\nsecond words\n\na later draft" },
+];
+
+HELD_UNASKED.forEach(function (row) {
+  test("what is held back unasked goes back to the composer beside what was typed since: " + row.name, async function () {
+    var env = await setup(CAN_CANCEL);
+    var takeover = await import(dom.moduleUrl("session-takeover.js"));
+    takeover.handleTakeoverSessionShown({ needsOwner: false });
+    env.store.set({ processing: false });
+    env.input.clearPendingImages();
+    var originalReader = global.FileReader;
+    global.FileReader = function () {
+      var reader = this;
+      reader.readAsDataURL = function (file) { reader.onload({ target: { result: "data:image/png;base64," + file.data } }); };
+    };
+    row.typed.forEach(function (text) {
+      attach(env, text);
+      type(env, text);
+    });
+    env.ctx.inputEl.value = "a later draft";
+    attach(env, "since");
+    global.FileReader = originalReader;
+    // The server answers each message it held back.
+    row.typed.forEach(function () { takeover.handleSessionUnowned({ localId: env.sid, processing: false, scheduled: [] }); });
+    assert.equal(env.ctx.inputEl.value, row.back);
+    assert.equal(env.notes.length, 1, "said once");
+    // What is attached shows in what the composer sends next.
+    env.input.sendMessage();
+    var next = chat(env)[chat(env).length - 1];
+    var names = row.typed.concat("since");
+    assert.deepEqual(next.pastes, names.map(function (name) { return name.repeat(200); }));
+    assert.deepEqual(next.images.map(function (image) { return Buffer.from(image.data, "base64").toString(); }), names);
+    takeover.handleTakeoverSessionShown({ needsOwner: false });
+    env.input.clearPendingImages();
+  });
 });
 
 // The stop goes out whatever the page's own state says, and what is asked after

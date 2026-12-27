@@ -605,3 +605,45 @@ test("v2 trigger with invalid sessionId (empty string) is rejected by validator"
     }, 600);
   });
 });
+
+// A turn the console refused: the file waits while trying again can help, and is
+// archived with the refusal when it cannot.
+[
+  { name: "send, retryable", sessionId: "cli-1", retryable: true },
+  { name: "send, not retryable", sessionId: "cli-1", retryable: false },
+  { name: "open, retryable", retryable: true },
+  { name: "open, not retryable", retryable: false },
+].forEach(function (row) {
+  test("a refused turn and its trigger file: " + row.name, async function () {
+    var tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-trigger-test-"));
+    var spawnLog = [];
+    var project = makeFakeProject(spawnLog);
+    project.sm.deleteSession = function () {};
+    project.sm.sessions.set(1, { localId: 1, cliSessionId: "cli-1", history: [], sentToolResults: {} });
+    project.sdk.startQuery = function (session) {
+      spawnLog.push({});
+      // As the real one leaves a refused start.
+      session.isProcessing = false;
+      return Promise.resolve({ refused: { text: "no room", retryable: row.retryable } });
+    };
+    var et = attachExternalTrigger({ triggersDir: tmpDir, getProject: function () { return project; } });
+    var trigger = makeTrigger(row.sessionId ? { version: 2, sessionId: row.sessionId } : {});
+    var filePath = path.join(tmpDir, trigger.id + ".json");
+    var archived = path.join(tmpDir, "processed", trigger.id + ".json");
+    fs.writeFileSync(filePath, JSON.stringify(trigger));
+    async function scan() {
+      et.startWatcher();
+      await new Promise(function (resolve) { setTimeout(resolve, 600); });
+      et.stopWatcher();
+    }
+    try {
+      await scan();
+      await scan();
+      assert.strictEqual(fs.existsSync(filePath), row.retryable);
+      assert.strictEqual(spawnLog.length, row.retryable ? 2 : 1);
+      if (!row.retryable) assert.strictEqual(JSON.parse(fs.readFileSync(archived, "utf8")).result.result, "refused");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
