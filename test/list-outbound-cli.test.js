@@ -205,3 +205,18 @@ test("daemon routing: list_outbound reaches the outbound query through the daemo
   assert.match(broken.reason, /ENOTDIR/);
   assert.equal(cli.exitCodeFor(broken, {}), 1);
 });
+
+test("a message not taken is one compact row with the later result and its reason", function () {
+  var dir = fs.mkdtempSync(path.join(os.tmpdir(), "lo-"));
+  var ledger = createOutboundLedger({ getBaseDir: function () { return dir; }, now: function () { return NOW; }, log: { error() {}, warn() {}, log() {} } });
+  var line = {
+    ts: new Date(NOW - 1000).toISOString(), verb: "send_input", result: "delivered", messageId: "m1",
+    sender: { kind: "extracted", attribution: "extracted", project: "p", sessionId: "3", cliSessionId: "cli-3" },
+    target: { project: "q", sessionId: "4" }, prompt: "sent",
+  };
+  ledger.record(line);
+  ledger.record(Object.assign({}, line, { ts: new Date(NOW).toISOString(), result: "not-taken", reason: "why" }));
+  var query = createOutboundQuery({ ledger: ledger, access: { canReadPrompt: function () { return { allowed: true }; } }, caller: { user: null, authenticated: true } });
+  var rows = require("../lib/cli/compact-output").compactOutbound(handleOutboundCommand(query, { sessionId: "cli-3" })).messages;
+  assert.deepEqual(rows.map(function (m) { return [m.result, m.reason, m.prompt]; }), [["not-taken", "why", "sent"]]);
+});

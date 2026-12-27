@@ -407,3 +407,20 @@ test("an unreadable automation area is an error, not an empty list", function ()
   fs.writeFileSync(path.join(dir, "outbound", "automation"), "not a directory");
   assert.throws(function () { ledgerIn(dir).readAutomation(); }, function (e) { return e.code === "ENOTDIR"; });
 });
+
+var PAIRS = [
+  { name: "the two lines of a message not taken read as one entry", first: true, results: ["not-taken"] },
+  { name: "a second line whose first is gone is kept by itself", first: false, results: ["not-taken"] },
+];
+
+PAIRS.forEach(function (row) {
+  test(row.name, function () {
+    var ledger = ledgerIn(tmp());
+    if (row.first) ledger.record(extracted({ messageId: "m1", ts: new Date(NOW - 1000).toISOString() }));
+    ledger.record(extracted({ messageId: "m1", result: "not-taken", reason: "why" }));
+    var read = ledger.readAttributed({});
+    assert.deepEqual(read.map(function (e) { return e.result; }), row.results);
+    assert.equal(read[0].reason, "why");
+    assert.equal(read[0].notTakenAt, row.first ? new Date(NOW).toISOString() : undefined);
+  });
+});

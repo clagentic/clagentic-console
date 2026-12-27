@@ -537,3 +537,36 @@ test("the live nudge carries no content and a burst makes one broadcast", async 
   await new Promise(function (r) { setTimeout(r, 30); });
   assert.equal(got.length, 1, "stopped before it fired");
 });
+
+// A message the agent never took has a second line in the ledger.
+var NOT_TAKEN_ROWS = [
+  {
+    name: "a sent message not taken is one message of its pair, shown as not taken",
+    write: function (t) {
+      t.ledger.record(entry({ messageId: "same" }));
+      t.ledger.record(entry({ messageId: "same", result: "not-taken", reason: "why" }));
+    },
+  },
+  {
+    name: "a Fire now not taken is one message of the console's pair, shown as not taken",
+    write: function (t) {
+      var si = sessionInputFor(t);
+      var session = t.held.work.sm.sessions.get(100);
+      session.isProcessing = true;
+      t.held.work.sdk.canCancelQueued = function () { return true; };
+      t.held.work.sm.sendAndRecord = function () {};
+      assert.equal(si.input.fireScheduled({ projectSlug: "work", sessionId: "cli-shared", prompt: "tick", initiator: "scheduled-now", force: true }).ok, true);
+      require("../lib/queued-chat").dropAll(session);
+    },
+  },
+];
+
+NOT_TAKEN_ROWS.forEach(function (row) {
+  test(row.name, function () {
+    var t = build();
+    row.write(t);
+    var snap = t.traffic.snapshot(OWNER);
+    assert.deepEqual(snap.messages.map(function (m) { return m.result; }), ["not-taken"]);
+    assert.equal(snap.pairs[0].count, 1);
+  });
+});

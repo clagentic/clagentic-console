@@ -185,3 +185,5 @@ Key log lines:
 | `Unknown projectSlug '<slug>' ... held` | No such project yet — logged once; fix the slug if it is mistyped |
 | `Invalid trigger <file>: <reason>` | Schema validation failed |
 | `Trigger <id> opened` | Spawn succeeded |
+
+`delivered` for an input pushed behind a running turn means the agent still has to take it. If that turn ends first, the target session says so and `list-outbound` shows the call as `not-taken`; the console does not send it again. A sender that is a session of the console is told by a notice; a trigger file is not. See [Delivery semantics](./AGENT-GUIDE.md#delivery-semantics).
