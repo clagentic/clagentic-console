@@ -9,6 +9,7 @@ var fs = require("fs");
 var os = require("os");
 var path = require("path");
 var harness = require("./access-harness");
+var dom = require("./fake-dom-prompt-cards");
 var { removeTempHome } = require("./helpers/remove-temp-home");
 
 var server, ctx, session, people, access;
@@ -57,14 +58,15 @@ async function scheduleAs(key, text) {
   return armed().filter(function (r) { return r.text === text; })[0];
 }
 
-test("a text keeps its author's name, and no page is sent the id", async function () {
+test("a text says who it is sent for, and no page is sent the id", async function () {
   clear();
   people.alice.inbox.length = 0;
   var made = await scheduleAs("bob", "from bob");
-  assert.equal(made.author, "bob");
+  assert.equal(made.onBehalfOf, "bob");
+  assert.equal((await import(dom.moduleUrl("schedule-time.js"))).makerOf(made), "bob");
   assert.equal(made.sessionOwner, "alice");
   var list = people.alice.inbox.filter(function (m) { return m.type === "scheduled_input_list"; }).pop();
-  assert.equal(list.inputs[0].author, "bob");
+  assert.equal(list.inputs[0].onBehalfOf, "bob");
   assert.equal(JSON.stringify(list).indexOf(server.people.bob.id), -1);
 });
 
@@ -163,7 +165,7 @@ test("a text of an author who lost access is not sent, says why and is not made 
         assert.deepEqual(sent, []);
         made.armedForSession("alpha", session).forEach(function (r) {
           assert.equal(r.notSent, row.answer.text);
-          assert.equal(r.author, "bob");
+          assert.equal(r.onBehalfOf, "bob");
           assert.equal(r.firedCount, 0);
         });
         answer = null;
@@ -227,18 +229,33 @@ test("the console's rights answer for an author", async function (t) {
   }
 });
 
-test("a text sent with the command line out of a session is its owner's", async function () {
+test("a text sent with the command line out of a session is sent for its owner and made by its agent", async function () {
   clear();
   var commands = require("../lib/scheduled-input/ipc");
   session.isProcessing = true;
+  var makerOf = (await import(dom.moduleUrl("schedule-time.js"))).makerOf;
   var deps = { service: service(), getProject: function () { return { sm: ctx.sm }; } };
+  var named = session.agentName;
   try {
-    for (var row of [{ name: "from a session", sender: { senderProject: "alpha", senderSessionId: String(session.localId) }, author: "alice" }, { name: "from the plain command line", sender: {}, author: undefined }]) {
+    for (var row of [{ name: "from a session", sender: { senderProject: "alpha", senderSessionId: String(session.localId) }, onBehalfOf: "alice", maker: /^[a-z]+@alpha$/ }, { name: "from the plain command line", sender: {}, onBehalfOf: undefined, maker: /^the command line$/ }].concat([
+      { name: "a name with line breaks", agentName: " two\r\n\u202elines\t", by: "two lines@alpha" },
+      { name: "a long name", agentName: "n".repeat(200), by: "n".repeat(114) + "@alpha" },
+      { name: "a name like the clock button's", agentName: "browser:ann", by: "agent browser:ann@alpha" },
+      { name: "an ordinary name", agentName: "reviewer", by: "reviewer@alpha" },
+    ].map(function (r) {
+      return Object.assign({ sender: { senderProject: "alpha", senderSessionId: String(session.localId) }, onBehalfOf: "alice", maker: /@alpha$/ }, r);
+    }))) {
+      clear();
+      session.agentName = row.agentName;
       var out = await commands.handleScheduledInputCommand(deps, Object.assign({ cmd: "schedule_input_create", projectSlug: "alpha", sessionId: String(session.localId), prompt: row.name, at: inAnHour() }, row.sender));
       assert.equal(out.ok, true, out.reason);
-      assert.equal(out.record.author, row.author, row.name);
+      assert.equal(out.record.onBehalfOf, row.onBehalfOf, row.name);
+      assert.equal(out.record.author, undefined, row.name);
+      assert.match(makerOf(out.record), row.maker, row.name);
+      if (row.by) assert.equal(out.record.createdBy, row.by, row.name);
     }
   } finally {
+    session.agentName = named;
     session.isProcessing = false;
     clear();
   }

@@ -86,6 +86,9 @@ test("the websocket message carries the armed shape, with the original once fiel
 test("labels are plain, and the automatic resume is named only for the auto-continue", async function () {
   var t = await timeModule();
   assert.equal(t.inputLabel({ kind: "once", createdBy: "browser" }), "Scheduled message");
+  [["browser:ada", "ada"], ["helper@proj", "helper@proj"], ["cli", "the command line"], ["browser", ""], ["rate-limit", ""], ["not-taken", ""], ["unknown", ""], [undefined, ""], ["two\r\n\u202elines@proj", "two lines@proj"]].forEach(function (row) {
+    assert.equal(t.makerOf({ createdBy: row[0], onBehalfOf: "owner" }), row[1], String(row[0]));
+  });
   assert.equal(t.inputLabel({ kind: "recurring", createdBy: "cli" }), "Scheduled repeat");
   assert.equal(t.inputLabel({ kind: "once", createdBy: "rate-limit" }), "Automatic resume after rate limit");
   var line = t.inputSummary({ kind: "recurring", createdBy: "cli", every: 1800000, nextAt: local(2026, 3, 1, 19, 30), until: local(2026, 3, 1, 21, 0), firedCount: 0, count: null }, NOW);
@@ -225,8 +228,8 @@ test("the panel offers send now and cancel only on a text the reader may change"
   var panel = createSchedulePanel({
     anchorEl: new dom.FakeElement("button"),
     getInputs: function () {
-      return [{ id: "si_1", kind: "once", createdBy: "browser:other", author: "other", sessionOwner: "owner", nextAt: NOW + 1000 },
-        { id: "si_2", kind: "once", createdBy: "browser:reader", author: "reader", sessionOwner: "owner", nextAt: NOW + 1000 }];
+      return [{ id: "si_1", kind: "once", createdBy: "browser:other", onBehalfOf: "other", sessionOwner: "owner", nextAt: NOW + 1000 },
+        { id: "si_2", kind: "once", createdBy: "browser:reader", onBehalfOf: "reader", sessionOwner: "owner", nextAt: NOW + 1000 }];
     },
     canArm: function () { return true; },
     onArm: function () {},
