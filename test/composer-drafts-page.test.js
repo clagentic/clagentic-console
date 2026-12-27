@@ -429,6 +429,47 @@ var ROWS = [
     first.drafts.keepDraft();
     assert.equal((await anew(1, "solo", "", "again")).field.text, "nobody signed in");
   }],
+  ["a direct message opened while pictures are fetched leaves a handed-back message with the console", async function () {
+    show(150, "c150");
+    global.FileReader = win.FileReader;
+    var fetching = global.fetch;
+    global.fetch = function () { return Promise.resolve({ ok: true, blob: function () { return Promise.resolve(new win.Blob(["x"])); } }); };
+    var back = { type: "queued_message_cancelled", messageId: "m-150", result: "dropped", cause: "conversation_gone", sessionId: 150, text: "handed back", images: [{ mediaType: "image/png", url: "/a.png" }] };
+    var acks = function () { return sent.filter(function (f) { return f.type === "queued_message_ack"; }).length; };
+    var settled = function () { return new Promise(function (resolve) { setTimeout(resolve, 50); }); };
+    try {
+      sent.length = 0;
+      server(back);
+      m.dm.enterDmMode("dm-key", { displayName: "Bo" }, []);
+      await settled();
+      assert.deepEqual([input.value, acks()], ["", 0]);
+      m.dm.exitDmMode(true);
+      show(150, "c150");
+      server(back);
+      await settled();
+      assert.deepEqual([input.value, acks()], ["handed back", 1]);
+    } finally {
+      global.fetch = fetching;
+    }
+    type("");
+    m.input.clearPendingImages();
+  }],
+  ["what waits for a session shown behind a direct message is there when the session has the composer", function () {
+    show(160, "c160");
+    type("!ls");
+    m.input.sendMessage();
+    type("waits behind the command");
+    m.input.sendMessage();
+    show(161, "c161");
+    m.dm.enterDmMode("dm-key", { displayName: "Bo" }, []);
+    show(160, "c160");
+    assert.equal(input.value, "");
+    m.dm.exitDmMode(true);
+    assert.ok(sent.some(function (f) { return f.type === "switch_session" && f.id === 160; }), "the session is asked for anew");
+    show(160, "c160");
+    assert.equal(input.value, "waits behind the command");
+    type("");
+  }],
   // Last: from here on the page is loading itself anew.
   ["another person finds nothing of it, and the first one's draft stays", function () {
     show(90, "c90");
@@ -437,9 +478,16 @@ var ROWS = [
     type("waiting for ann");
     m.input.sendMessage();
     type("ann's words");
+    paste(LONG);
     sent.length = 0;
     connect("p", { userId: "bo" });
     assert.equal(reloaded, 1);
+    assert.deepEqual([input.value, bar.children.length], ["", 0], "nothing in the composer for the browser to put back");
+    var waiting = JSON.stringify(Object.assign({}, win.sessionStorage));
+    server({ type: "queued_message_cancelled", messageId: "m-90", result: "dropped", text: "handed back", cause: "closed", sessionId: 90 });
+    show(91, "c91");
+    assert.deepEqual([input.value, sent.filter(function (f) { return f.type === "queued_message_ack"; })], ["", []]);
+    assert.equal(JSON.stringify(Object.assign({}, win.sessionStorage)), waiting);
     server({ type: "history_done" });
     m.store.set({ processing: true });
     m.store.set({ processing: false });
