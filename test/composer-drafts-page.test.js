@@ -470,6 +470,33 @@ var ROWS = [
     assert.equal(input.value, "waits behind the command");
     type("");
   }],
+  ["a draft away behind a direct message does not take another session's name", function () {
+    show(171, "c171");
+    type("draft of Y");
+    show(170, "c170");
+    type("draft of X");
+    m.dm.enterDmMode("dm-key", { displayName: "Bo" }, []);
+    show(171, "c171");
+    server({ type: "session_id", cliSessionId: "c171" });
+    show(171, "c171", { redraw: true });
+    m.dm.exitDmMode(true);
+    show(171, "c171");
+    assert.equal(input.value, "draft of Y");
+    show(170, "c170");
+    assert.equal(input.value, "draft of X");
+    type("");
+  }],
+  ["a session named while a direct message is open keeps its draft under the lasting id", function () {
+    show(172);
+    type("named behind it");
+    m.dm.enterDmMode("dm-key", { displayName: "Bo" }, []);
+    server({ type: "session_id", cliSessionId: "c172" });
+    m.dm.exitDmMode(true);
+    assert.equal(input.value, "named behind it");
+    assert.match(stored(), /"c172"\][^\n]*named behind it/);
+    assert.ok(!/\["run-1",172\]/.test(stored()));
+    type("");
+  }],
   // Last: from here on the page is loading itself anew.
   ["another person finds nothing of it, and the first one's draft stays", function () {
     show(90, "c90");
