@@ -880,7 +880,7 @@ test("after a yes the held message is sent as it was, once, and the composer is 
   assert.equal(chat(env)[0].askFirst, true, "sent to be asked about");
   env.answer("session_has_owner", { mine: true });
   assert.equal(chat(env).length, 2);
-  assert.deepEqual(chat(env)[1], { type: "message", text: "carry on" }, "sent to be carried out");
+  assert.deepEqual(chat(env)[1], { type: "message", text: "carry on", sendId: chat(env)[1].sendId }, "sent to be carried out");
   assert.deepEqual(env.shown, ["carry on"]);
   assert.equal(env.ctx.inputEl.value, "");
   type(env, "and more");
@@ -959,7 +959,9 @@ HELD_UNASKED.forEach(function (row) {
     attach(env, "since");
     global.FileReader = originalReader;
     // The server answers each message it held back.
-    row.typed.forEach(function () { takeover.handleSessionUnowned({ localId: env.sid, processing: false, scheduled: [] }); });
+    // A turn that ends before the answers are in takes nothing from the page.
+    takeover.handleTakeoverTurnEnded();
+    chat(env).forEach(function (frame) { takeover.handleSessionUnowned({ localId: env.sid, sendId: frame.sendId, processing: false, scheduled: [] }); });
     assert.equal(env.ctx.inputEl.value, row.back);
     assert.equal(env.notes.length, 1, "said once");
     // What is attached shows in what the composer sends next.
