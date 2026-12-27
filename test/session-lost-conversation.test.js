@@ -715,3 +715,34 @@ function ten(n) { return Array.from({ length: n }, function () { return 3; }); }
     } finally { pictureLimits.encodedBytes = whole; h.done(); }
   });
 });
+
+// A message of another sender that arrives while the resumed session is being
+// started is written before the one that starts it, and is joined into its text.
+var JOINED = [
+  { name: "the agent takes the joined message: nothing is told", told: 0 },
+  { name: "the second start fails: told once", second: SECOND[3].second, told: 1 },
+  { name: "the second start is refused: told once", onClose: NEVER_STARTED[0].onClose, told: 1 },
+];
+
+JOINED.forEach(function (row) {
+  test("a message joined into the one that starts the session: " + row.name, async function () {
+    var h = await harness({ history: stopped(), second: row.second, onClose: row.onClose });
+    try {
+      var entries = [];
+      var input = require("../lib/session-input").createSessionInput({
+        getProject: function () {
+          return { sm: h.sm, sdk: h.bridge, cwd: h.imagesDir, onProcessingChanged: function () {}, getLinuxUserForSession: function () { return null; } };
+        },
+        outboundLedger: { record: function (e) { entries.push(e); } },
+      });
+      var starts = input.sendInput({ projectSlug: "p", sessionId: OLD_ID, prompt: "starting message" });
+      input.sendInput({ projectSlug: "p", sessionId: OLD_ID, prompt: "waiting message" });
+      await starts;
+      await settle();
+      assert.deepEqual(h.entries("user_message").slice(1).map(function (e) { return e.text; }), ["waiting message", "starting message"]);
+      if (h.out.starts[1]) assert.equal(pushedTexts(h).filter(function (t) { return t.indexOf("waiting message") !== -1; }).length, 1, "goes along once");
+      assert.equal(lines(h, /before the agent confirmed/).length, row.told);
+      assert.equal(entries.filter(function (e) { return e.result === "not-taken"; }).length, row.told);
+    } finally { h.done(); }
+  });
+});
