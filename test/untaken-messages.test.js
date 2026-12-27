@@ -6,6 +6,7 @@
 
 var test = require("node:test");
 var assert = require("node:assert/strict");
+var crypto = require("crypto");
 var fs = require("fs");
 var path = require("path");
 var harness = require("./access-harness");
@@ -110,8 +111,29 @@ async function stopByPerson(w) {
   page.send({ type: "stop" });
 }
 
+// The console's own end of a turn takes back what waits, drawn by a page or not.
+async function endedOverBypass(w) {
+  var page = await H.connect(w.slug, "ada");
+  page.send({ type: "switch_session", id: w.target.localId });
+  await harness.settle(100);
+  var mine = [crypto.randomUUID(), crypto.randomUUID()];
+  page.send({ type: "message", text: "waiting words", messageId: mine[0] });
+  page.send({ type: "message", text: "words sent now", messageId: mine[1], sendNow: true });
+  await harness.settle(100);
+  var calls = [];
+  w.query.setPermissionMode = function (mode) { calls.push("switch " + mode); return Promise.resolve(); };
+  w.query.cancelQueuedMessage = function (id) { calls.push("withdraw " + id); return Promise.resolve(true); };
+  w.query.emit({ yokeType: "init", permissionMode: "bypassPermissions" });
+  await harness.settle(200);
+  assert.deepEqual(calls, ["switch default"].concat([w.id].concat(mine).map(function (id) { return "withdraw " + id; })));
+  var back = page.inbox.filter(function (m) { return m.type === "queued_message_cancelled" && m.result === "dropped"; });
+  assert.deepEqual(back.map(function (m) { return m.messageId; }).sort(), mine.slice().sort(), "each of the person's texts back once");
+  assert.equal(notices(w.slug).length, 1, "one notice to the sender");
+}
+
 var ROWS = [
   { slug: "stop", name: "a person presses Stop", end: stopByPerson, told: 1 },
+  { slug: "bypass", name: "the console ends the turn over Bypass permissions, a person's two waiting too", end: endedOverBypass, told: 1 },
   { slug: "killed", name: "the process is killed", end: function (w) { w.query.fail(new Error("killed")); }, told: 1 },
   { slug: "ended", name: "the session is ended with end-session", end: function (w) { return H.relay.sessionInput.endSession({ projectSlug: w.slug, sessionId: w.target.cliSessionId }); }, told: 1 },
   {

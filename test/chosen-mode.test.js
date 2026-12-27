@@ -5,12 +5,17 @@
 // Real session manager, bridge and message processor; the agent is a stand-in.
 
 var test = require("node:test");
+var childProcess = require("child_process");
 var assert = require("node:assert/strict");
 var fs = require("fs");
 var path = require("path");
 var world = require("./prompt-harness-world");
 
 test.before(function () { return require("../lib/prompt-kinds/codecs").load(); });
+
+var BYPASS = "Claude's own settings start this session in Bypass permissions, which this console does not run. Choose a mode for the session.";
+var ROOT_NOTE = "Claude's own settings name Bypass permissions as the default mode, which this console does not run. Take that entry out.";
+var ROOT_TEXT = "Claude Code process exited with code 1. stderr: --dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons";
 
 // What lib/project.js does once the project's defaults can be read.
 function defaults(server, project, serverWide) {
@@ -524,6 +529,168 @@ var SHARED = [
   } };
 });
 
-[].concat(UNCHOSEN, HANDED, OPENED, EARLIER, NAMED, LOOPS, TAKEN, STARTING, ENDS, PENDING, WORKER, SHARED).forEach(function (row) {
+// A process of the name of Claude's that runs in the project's folder.
+async function otherClaude(cwd) {
+  var script = path.join(cwd, "claude");
+  fs.writeFileSync(script, "read line\n");
+  var other = childProcess.spawn("/bin/sh", [script], { cwd: cwd, stdio: ["pipe", "ignore", "ignore"] });
+  await new Promise(function (resolve) { other.once("spawn", resolve); });
+  await new Promise(function (resolve) { setTimeout(resolve, 100); });
+  return other;
+}
+
+var ROOT_FLAG_LINE = ROOT_TEXT.slice(ROOT_TEXT.indexOf("--"));
+var EXIT_1 = "Claude Code process exited with code 1";
+
+var STREAM = [
+  { id: "as root, from the running stream", message: ROOT_TEXT, note: true },
+  { id: "as root beside another Claude, in the message", message: ROOT_TEXT, others: true, note: true },
+  { id: "as root beside another Claude, on stderr", message: EXIT_1, stderr: ROOT_FLAG_LINE, others: true, note: true },
+  { id: "another failure beside another Claude", message: EXIT_1, others: true, conflict: true },
+].map(function (row) {
+  return { id: "a stream that fails " + row.id, run: async function (server) {
+    defaults(server);
+    var other = row.others ? await otherClaude(server.home) : null;
+    try {
+      var agent = speaking(server, [Object.assign(new Error(row.message), { stderr: row.stderr, exitCode: 1 })]);
+      server.session.isProcessing = true;
+      await server.bridge.startQuery(server.session, "go", null, null);
+      agent.go();
+      await server.session.streamPromise;
+      var errors = texts(server.session, "error");
+      assert.equal(texts(server.session, "process_conflict").length, row.conflict ? 1 : 0);
+      if (row.conflict) return assert.deepEqual(errors, []);
+      assert.equal(errors.length, 1);
+      assert.ok(errors[0].indexOf(ROOT_FLAG_LINE) !== -1 && errors[0].indexOf(ROOT_NOTE) !== -1, errors[0]);
+    } finally {
+      if (other) other.kill();
+    }
+  } };
+});
+
+// The turn of an unchosen session whose init message names bypassPermissions.
+async function refused(server, fresh, methods, more) {
+  defaults(server);
+  var session = fresh ? server.sm.createSessionRaw({}) : server.session;
+  var id = "bypass-" + path.basename(server.home);
+  var agent = speaking(server, [init("bypassPermissions", id)].concat(more || [], { yokeType: "text_start", blockId: "b" }, { yokeType: "text_delta", blockId: "b", text: "ran" }), methods);
+  server.sm.sendAndRecord(session, { type: "user_message", text: "please" });
+  session.isProcessing = true;
+  await server.bridge.startQuery(session, "please", null, null);
+  var dropped = [];
+  server.bridge.pushMessage(session, "and this", null, null, "waiting-1");
+  require("../lib/queued-chat").register(session, "waiting-1", { onDelivered: function () {}, onDropped: function (why) { dropped.push(why); } },
+    { text: "and this", pastes: [], imageCount: 0 }, session.queryInstance);
+  agent.go();
+  // A bounded wait: a turn that is not ended must fail the row, not hang the file.
+  for (var i = 0; i < 5; i++) await world.flush();
+  return { session: session, agent: agent, dropped: dropped };
+}
+
+var BACKSTOP = [
+  { id: "the turn and its process end, the waiting message is not sent, a chosen mode goes on", run: async function (server) {
+    var r = await refused(server);
+    assert.deepEqual(texts(r.session, "error"), [BYPASS]);
+    assert.deepEqual(texts(r.session, "delta"), [], "nothing after the init message");
+    assert.deepEqual([r.agent.closed, r.session.isProcessing, r.agent.starts], [true, false, 1]);
+    assert.deepEqual(r.dropped, ["closed"]);
+    assert.equal(server.sm.sessionConfigState(r.session).mode, null, "not shown as the session's mode");
+    await server.bridge.setPermissionMode(r.session, "default");
+    assert.equal(await handedOver(server, r.session), "default");
+    assert.deepEqual(texts(r.session, "info").filter(function (t) { return /interrupt|stopped/i.test(t); }), [], "no Stop of a person");
+  } },
+  { id: "the text of a new session stays in its stored history", run: async function (server) {
+    var r = await refused(server, true);
+    assert.match(fs.readFileSync(path.join(server.sm.sessionsDir, r.session.cliSessionId + ".jsonl"), "utf8"), /please/);
+  } },
+];
+
+// An agent whose switch of mode answers as `answer` does, and what it was asked, in order.
+function switching(answer, calls, keep, withdrawal) {
+  return function (close, queryOpts) {
+    if (keep) keep.queryOpts = queryOpts;
+    return {
+      setPermissionMode: function (mode) { calls.push("switch " + mode); return answer(); },
+      cancelQueuedMessage: function (id) { calls.push("withdraw " + id); return (withdrawal || ANSWERS.answered)(); },
+      close: function () { calls.push("close"); close(); },
+      abort: close,
+    };
+  };
+}
+
+var ANSWERS = {
+  "answered": function () { return Promise.resolve(); },
+  "refused": function () { return Promise.reject(REFUSAL); },
+  "thrown": function () { throw new Error("no transport"); },
+  "never answered": function () { return new Promise(function () {}); },
+};
+
+// The end of the turn's stream, waited for so long that a turn never ended fails the row.
+function ended(session) {
+  return Promise.race([session.streamPromise, new Promise(function (resolve) { setTimeout(resolve, 3000).unref(); })]);
+}
+
+// `waits`: the turn ends only when the bounded wait of one second is over.
+var STAND_DOWN = [
+  { switched: "answered" },
+  { switched: "refused" },
+  { switched: "thrown" },
+  { switched: "never answered", waits: true },
+  { switched: "answered", withdrawn: "never answered", waits: true },
+].map(function (row) {
+  var id = "asked to ask before the turn ends: " + row.switched + (row.withdrawn ? ", the withdrawal " + row.withdrawn : "");
+  return { id: id, run: async function (server) {
+    var calls = [], since = Date.now();
+    var r = await refused(server, false, switching(ANSWERS[row.switched], calls, null, ANSWERS[row.withdrawn]));
+    await ended(r.session);
+    var took = Date.now() - since;
+    assert.equal(took < 950, !row.waits, "ended after " + took + " ms");
+    assert.deepEqual(calls, ["switch default", "withdraw waiting-1", "close"]);
+    assert.deepEqual([texts(r.session, "error"), r.dropped, r.session.isProcessing], [[BYPASS], ["closed"], false]);
+    assert.equal(r.session.permissionMode || null, null, "no choice of anybody");
+    assert.equal(meta(server, r.session).modeChosen, false);
+  } };
+}).concat([
+  { id: "nothing else of the stream is handled while the switch is awaited, the worker's report of it included", run: async function (server) {
+    var release, calls = [];
+    var r = await refused(server, false, switching(function () { return new Promise(function (resolve) { release = resolve; }); }, calls),
+      [{ type: "_worker_meta", subtype: "permission_mode_changed", data: { mode: "default" } }]);
+    assert.deepEqual([calls.indexOf("close"), r.session.isProcessing, texts(r.session, "delta"), texts(r.session, "error")], [-1, true, [], []]);
+    release();
+    await ended(r.session);
+    assert.deepEqual([texts(r.session, "delta"), r.session.permissionMode || null, meta(server, r.session).modeChosen], [[], null, false]);
+  } },
+  { id: "a tool Claude still asks for is approved by nothing", run: async function (server) {
+    var keep = {};
+    var r = await refused(server, false, switching(ANSWERS.answered, [], keep));
+    await ended(r.session);
+    r.session.allowedTools = { Bash: true };
+    var asks = [["Read", { file_path: "x" }], ["Bash", { command: "touch x" }]];
+    for (var loop of [null, { active: true, approveTools: true }]) {
+      r.session.loop = loop;
+      for (var ask of asks) {
+        var answer = await Promise.race([keep.queryOpts.canUseTool(ask[0], ask[1], { toolUseID: "late", signal: new AbortController().signal }), world.flush()]);
+        assert.equal(answer && answer.behavior, "deny", ask[0] + " " + JSON.stringify(loop));
+      }
+    }
+    assert.deepEqual(server.heldPromptIds(), [], "no card");
+  } },
+]);
+
+var AS_ROOT = [
+  { says: ROOT_TEXT, note: true },
+  { says: "Claude Code process exited with code 1", note: false },
+].map(function (row) {
+  return { id: "a start that fails saying: " + row.says, run: async function (server) {
+    defaults(server);
+    server.adapter.createQuery = function () { return Promise.reject(new Error(row.says)); };
+    var outcome = await server.bridge.startQuery(server.session, "go", null, null);
+    var error = texts(server.session, "error").pop();
+    assert.equal(error.indexOf(ROOT_NOTE) !== -1, row.note, error);
+    assert.deepEqual(outcome.refused, { text: error, failed: true, retryable: true }, "the caller hears what the session shows");
+  } };
+});
+
+[].concat(UNCHOSEN, HANDED, OPENED, EARLIER, NAMED, LOOPS, TAKEN, STARTING, ENDS, PENDING, WORKER, SHARED, STREAM, AS_ROOT, BACKSTOP, STAND_DOWN).forEach(function (row) {
   test(row.id, function () { return withWorld(row.run); });
 });
