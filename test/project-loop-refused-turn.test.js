@@ -13,6 +13,7 @@ var { attachLoop } = require("../lib/project-loop");
 var everyRight = require("./helpers/every-right");
 
 var LOAD = { text: "no room", retryable: true };
+var UNCHECKED = { text: "access not checked", retryable: false, rights: { unknown: true } };
 
 // answers(n, role): the refusal of the nth start, or nothing when it starts. A
 // start that runs ends only when the row says so.
@@ -113,25 +114,32 @@ function verdicts(w) {
 var ROUND = { name: "a round", role: "coder", judge: false, first: 1 };
 var JUDGE = { name: "a judge", role: "judge", judge: true, first: 2 };
 
+var WAITED_OUT = [
+  { name: "refused for load", refusal: LOAD },
+  { name: "whose rights could not be checked", refusal: UNCHECKED },
+];
+
 [ROUND, JUDGE].forEach(function (kind) {
-  var refusedSix = function (n) { return n >= kind.first && n < kind.first + 6 ? LOAD : undefined; };
-  row("a loop starts " + kind.name + " refused for load again in the same session, with growing pauses", refusedSix, kind, async function (w, t) {
-    w.start();
-    if (kind.judge) turnEnds(w.starts[0].session);
-    // The first answer is read before the clock moves.
-    await w.read();
-    var session = w.starts[kind.first - 1].session;
-    // Past the watchdog's ten minutes, which is off while the start waits.
-    await w.run(t, 30 + 60 + 120 + 240 + 480 + 600 + 5);
-    var tries = w.starts.slice(kind.first - 1);
-    assert.equal(tries.length, 7);
-    assert.ok(tries.every(function (s) { return s.session === session && s.text === tries[0].text && s.leads === tries[0].leads; }));
-    assert.deepEqual(tries.slice(1).map(function (s, i) { return s.at - tries[i].at; }), [30, 60, 120, 240, 480, 600]);
-    assert.equal(w.engine.loopState.iteration, 1, "no round used up");
-    assert.equal(w.engine.loopState.results.length, 0, "no verdict");
-    if (kind.judge) session.history.push({ type: "delta", text: "PASS: done" });
-    turnEnds(session);
-    assert.equal(w.engine.loopState.results.length, kind.judge ? 1 : 0);
+  WAITED_OUT.forEach(function (waited) {
+    var refusedSix = function (n) { return n >= kind.first && n < kind.first + 6 ? waited.refusal : undefined; };
+    row("a loop starts " + kind.name + " " + waited.name + " again in the same session, with growing pauses", refusedSix, kind, async function (w, t) {
+      w.start();
+      if (kind.judge) turnEnds(w.starts[0].session);
+      // The first answer is read before the clock moves.
+      await w.read();
+      var session = w.starts[kind.first - 1].session;
+      // Past the watchdog's ten minutes, which is off while the start waits.
+      await w.run(t, 30 + 60 + 120 + 240 + 480 + 600 + 5);
+      var tries = w.starts.slice(kind.first - 1);
+      assert.equal(tries.length, 7);
+      assert.ok(tries.every(function (s) { return s.session === session && s.text === tries[0].text && s.leads === tries[0].leads; }));
+      assert.deepEqual(tries.slice(1).map(function (s, i) { return s.at - tries[i].at; }), [30, 60, 120, 240, 480, 600]);
+      assert.equal(w.engine.loopState.iteration, 1, "no round used up");
+      assert.equal(w.engine.loopState.results.length, 0, "no verdict");
+      if (kind.judge) session.history.push({ type: "delta", text: "PASS: done" });
+      turnEnds(session);
+      assert.equal(w.engine.loopState.results.length, kind.judge ? 1 : 0);
+    });
   });
 
   row("a start that fails once is an error of " + kind.name + " at once, and the loop goes on",
@@ -222,15 +230,20 @@ row("a queued message goes with the second try too and is recorded once", functi
   assert.equal(second.session.history.filter(function (e) { return e.type === "user_message" && e.text === "also this"; }).length, 1);
 });
 
-row("a loop whose start is refused for good ends at once with the reason",
-  function () { return { text: "no settings", retryable: false }; }, {}, async function (w, t) {
-    w.start();
-    await w.read();
-    assert.equal(w.finished() && w.finished().reason, "error");
-    assert.ok(w.sent.some(function (m) { return m.type === "loop_error" && m.text === "no settings"; }));
-    await w.run(t, 700);
-    assert.equal(w.starts.length, 1);
-  });
+[
+  { name: "refused for good", refusal: { text: "no settings", retryable: false } },
+  { name: "refused by a check of the rights that says no", refusal: { text: "no access", retryable: false, rights: { unknown: false } } },
+].forEach(function (good) {
+  row("a loop whose start is " + good.name + " ends at once with the reason",
+    function () { return good.refusal; }, {}, async function (w, t) {
+      w.start();
+      await w.read();
+      assert.equal(w.finished() && w.finished().reason, "error");
+      assert.ok(w.sent.some(function (m) { return m.type === "loop_error" && m.text === good.refusal.text; }));
+      await w.run(t, 700);
+      assert.equal(w.starts.length, 1);
+    });
+});
 
 [
   { name: "a waiting loop that is stopped is finished within seconds and starts nothing more", end: function (engine) { engine.stopLoop(); }, reason: "stopped" },
