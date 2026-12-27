@@ -10,10 +10,12 @@ var fs = require("fs");
 var path = require("path");
 var harness = require("./access-harness");
 var { contextOf, until } = require("./helpers/session-browser");
+var records = require("../lib/scheduled-input/records");
 
 var H = null;
 var realLog = console.log;
 var queries = [];
+var nextStart = null;    // how the next agent to be made fails
 var seq = 0;
 var NOT_TAKEN = /turn ended before the agent confirmed the message from /;
 
@@ -58,7 +60,14 @@ function standIns() {
     var adapter = create(opts);
     adapter.init = function () { return Promise.resolve({ models: [], skills: [], slashCommands: [], capabilities: claudeCapabilities() }); };
     adapter.supportedModels = function () { return Promise.resolve([]); };
-    adapter.createQuery = function () { return Promise.resolve(standInQuery()); };
+    adapter.createQuery = function () {
+      var how = nextStart;
+      nextStart = null;
+      if (how === "no agent") return Promise.reject(new Error("no agent"));
+      var query = standInQuery();
+      if (how === "after the message") query.endInput = function () { throw new Error("broke after the message"); };
+      return Promise.resolve(query);
+    };
     return adapter;
   };
 }
@@ -129,7 +138,7 @@ var ROWS = [
     results: ["delivered", "not-taken", "delivered"],
   },
   {
-    slug: "waits", name: "it waits for a query that takes no more to end, and goes to the next one", told: 0,
+    slug: "waits", name: "one waits for a query that takes no more to end, and goes to the next one", told: 1,
     end: async function (w) {
       w.query.acceptsMessages = function () { return false; };
       w.query.stopPending = function () { return false; };
@@ -138,7 +147,7 @@ var ROWS = [
       w.query.finish();
       await until(function () { return queries.length > before && queries[before].pushed.length === 1; });
     },
-    results: ["delivered", "not-taken"],
+    results: ["not-taken", "delivered"],
   },
   {
     slug: "full", name: "the full buffer drops the oldest", told: 1,
@@ -151,13 +160,22 @@ var ROWS = [
   },
 ];
 
+var HOURLY = { kind: "recurring", every: 3600000, count: 5, at: undefined };
+
+var SCHEDULED = [
+  { slug: "fired", name: "Fire now into a turn that is stopped", running: true, outcome: /^not taken: .*confirmed/, state: "done", lines: 1 },
+  { slug: "repeat", name: "Fire now of a repeat into a turn that is stopped", running: true, extra: HOURLY, outcome: /^not taken: /, state: "armed", lines: 1 },
+  { slug: "unconfirmed", name: "a start that breaks after the agent has the message", start: "after the message", outcome: /^could not be confirmed: /, state: "done", lines: 0 },
+  { slug: "noagent", name: "a start that breaks before", start: "no agent", outcome: null, state: "armed", lines: 0 },
+];
+
 test.before(async function () {
   console.log = function () {};
   H = await harness.start({
     users: [{ key: "ada", username: "ada", role: "admin" }],
     multiUser: false,
-    projects: ROWS.map(function (row) { return { slug: row.slug, visibility: "public", ownerKey: "ada" }; })
-      .concat({ slug: "restart", visibility: "public", ownerKey: "ada" }),
+    projects: ROWS.map(function (row) { return row.slug; }).concat(SCHEDULED.map(function (row) { return row.slug; }), "restart")
+      .map(function (slug) { return { slug: slug, visibility: "public", ownerKey: "ada" }; }),
     beforeServer: standIns,
   });
 });
@@ -178,6 +196,37 @@ ROWS.forEach(function (row) {
     var expected = row.results || [row.told ? "not-taken" : "delivered"];
     assert.deepEqual(outbound(w).map(function (m) { return m.result; }), expected, "one row for one message");
     if (row.told) assert.match(outbound(w).filter(function (m) { return m.result === "not-taken"; })[0].reason, /confirmed/);
+  });
+});
+
+// An input of the schedule, sent with Fire now.
+async function fireNow(slug, session, extra) {
+  var service = H.relay.scheduledInput;
+  var made = service.create(slug, Object.assign({ target: records.targetOf(session), session: session, kind: "once", text: "scheduled words", createdBy: "test", at: Date.now() + 3600000 }, extra));
+  await service.sendNow(slug, made.record.id, session);
+  return function () { return service.list(slug, { state: "any" }).inputs.filter(function (r) { return r.id === made.record.id; })[0]; };
+}
+
+SCHEDULED.forEach(function (row) {
+  test("a scheduled input: " + row.name, async function () {
+    var turn = row.running ? await turnOn(row.slug) : null;
+    var session = turn ? turn.session : contextOf(H, row.slug).sm.createSession({ activate: false, ownerId: H.people.ada.id });
+    if (!turn) {
+      session.cliSessionId = "conversation-" + (++seq);
+      // The one step after the hand-over that a stand-in can break.
+      session.singleTurn = true;
+      nextStart = row.start;
+    }
+    var record = await fireNow(row.slug, session, row.extra);
+    var fired = record().nextAt;
+    if (turn) {
+      turn.query.requestStop();
+      await harness.settle(200);
+    }
+    if (row.outcome) assert.match(record().lastOutcome, row.outcome);
+    assert.equal(record().state, row.state, "a text the agent may have is not armed again");
+    if (row.state === "armed" && row.outcome) assert.ok(fired > Date.now(), "a repeat goes on to its next time");
+    assert.equal(told(session).length, row.lines);
   });
 });
 
