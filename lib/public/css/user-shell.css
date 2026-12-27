@@ -229,6 +229,14 @@
 
 @media (max-width: 768px) {
   .shell-queued.scheduled-queued .shell-queued-tag { display: none; }
+  /* The name gives way first. The card wraps before it shrinks an item, so only a greatest width
+     holds one row: a share of the line on a phone, more where the line has room to spare. */
+  .shell-queued.scheduled-queued .scheduled-queued-author {
+    max-width: max(16.5%, calc(100% - 304px));
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .shell-queued.scheduled-queued.is-expanded .scheduled-queued-author { flex-basis: 100%; max-width: none; white-space: normal; }
 }
 
 .shell-queued.scheduled-queued.is-expanded { align-items: flex-start; padding-top: var(--space-2); }
