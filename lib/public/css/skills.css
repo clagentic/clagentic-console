@@ -426,7 +426,7 @@
 .skills-detail-sidebar {
   width: 240px;
   flex-shrink: 0;
-  overflow: hidden;
+  overflow-y: auto;
   padding: var(--space-10) var(--space-8);
   display: flex;
   flex-direction: column;
