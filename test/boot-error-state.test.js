@@ -12,7 +12,8 @@
 //      parse, a missing module, an unhandled rejection, a graph that ends
 //      without the boot-complete signal, and a normal boot; plus the shapes
 //      that must NOT count (cross-origin and extension errors) and the
-//      recovery when the signal arrives after an earlier error.
+//      recovery when the signal arrives after an earlier error, and what a
+//      failed start does while it waits for the console.
 //   2. The real app.js graph is loaded under Node's ESM loader with the shared
 //      browser stub (test/browser-stub.js) to prove it sets the boot-complete
 //      signal, that a socket drop after boot still shows the reconnect text,
@@ -41,7 +42,26 @@ var OWN_SCRIPT = PAGE_URL + "modules/theme-colors.js";
 // watchdog classic script runs next, and only then does the module script
 // element appear. Resource events on that element do not bubble, so they reach
 // only capture-phase window listeners; the window load event reaches all of them.
-function makeWatchdogPage() {
+// The tab's storage; refuses names the calls that throw, as a browser may.
+function makeTabStorage(refuses) {
+  var kept = new Map();
+  function call(name, fn) {
+    return function (k, v) {
+      if ((refuses || []).indexOf(name) !== -1) throw new Error("SecurityError");
+      return fn(k, v);
+    };
+  }
+  return {
+    getItem: call("getItem", function (k) { return kept.has(k) ? kept.get(k) : null; }),
+    setItem: call("setItem", function (k, v) { kept.set(k, String(v)); }),
+    removeItem: call("removeItem", function (k) { kept.delete(k); }),
+  };
+}
+
+// opts.storage: the tab's storage, shared by the loads of one tab.
+// opts.answer(signal): what a question to the console gets.
+function makeWatchdogPage(opts) {
+  opts = opts || {};
   var els = {};
   ["connect-overlay", "connect-overlay-msg", "connect-overlay-reload-btn",
    "connect-overlay-signin-btn"].forEach(function (id) { els[id] = makeElement(id); });
@@ -49,6 +69,27 @@ function makeWatchdogPage() {
   els["connect-overlay-reload-btn"].classes.add("hidden");
   els["connect-overlay-signin-btn"].classes.add("hidden");
   var reloads = 0;
+  // A virtual clock: nothing the page schedules runs until advance() says so.
+  var now = 0;
+  var timers = [];
+  var asked = [];
+  var scrolls = 0;
+  function later(fn, ms) { timers.push({ at: now + ms, fn: fn }); }
+  function settle() { return new Promise(function (resolve) { setImmediate(resolve); }); }
+  async function advance(ms) {
+    var end = now + ms;
+    for (;;) {
+      // Also before the first timer: an answer may just have been given.
+      await settle();
+      timers.sort(function (a, b) { return a.at - b.at; });
+      if (!timers.length || timers[0].at > end) break;
+      var next = timers.shift();
+      now = next.at;
+      next.fn();
+    }
+    now = end;
+  }
+  els["connect-overlay-msg"].scrollIntoView = function () { scrolls++; };
   var win = { listeners: {}, captureListeners: {} };
   win.addEventListener = function (type, fn, capture) {
     (win.listeners[type] = win.listeners[type] || []).push(fn);
@@ -59,6 +100,19 @@ function makeWatchdogPage() {
   var context = {
     document: { getElementById: function (id) { return els[id] || null; } },
     location: { href: PAGE_URL, reload: function () { reloads++; } },
+    sessionStorage: opts.storage || makeTabStorage(),
+    setTimeout: later,
+    AbortSignal: {
+      timeout: function (ms) {
+        var limit = new AbortController();
+        later(function () { limit.abort(); }, ms);
+        return limit.signal;
+      },
+    },
+    fetch: function (url, init) {
+      asked.push({ url: url, at: now });
+      return opts.answer ? opts.answer(init && init.signal) : new Promise(function () {});
+    },
   };
   context.window = Object.assign(win, context);
   vm.createContext(context);
@@ -76,6 +130,14 @@ function makeWatchdogPage() {
     els: els,
     win: win,
     reloads: function () { return reloads; },
+    advance: advance,
+    asked: asked,
+    scrolls: function () { return scrolls; },
+    // A load whose start fails.
+    fail: function () {
+      fire(win, "error", ownError("x", new Error("boom")));
+      fire(win, "load", { type: "load", target: win });
+    },
     // A failed fetch or link of the entry or any import: error on the script element.
     moduleError: function () { resourceError(script); },
     // Same event shape for any other element (a CDN script, an image).
@@ -144,6 +206,158 @@ WATCHDOG_ROWS.forEach(function (row) {
     fire(reload, "click");
     assert.equal(p.reloads(), 1, "the reload action reloads the page");
   });
+});
+
+// --- A failed start waits for the console --------------------------------
+
+var WAITING = "Waiting for the console";
+var TEN_MINUTES = 600000;
+
+// Each answer is used once, the last one from then on. null: no connection.
+function answers() {
+  var list = Array.prototype.slice.call(arguments);
+  return function () {
+    var status = list.length > 1 ? list.shift() : list[0];
+    return status === null ? Promise.reject(new TypeError("offline")) : Promise.resolve({ status: status });
+  };
+}
+
+function said(p) { return p.els["connect-overlay-msg"].textContent; }
+
+// The message of the failure and a button that works, with nothing about waiting.
+function standsAsBefore(p) {
+  assert.ok(said(p).indexOf("Clagentic: Console failed to start. boom") === 0, said(p));
+  assert.equal(said(p).indexOf(WAITING), -1, said(p));
+  var reload = p.els["connect-overlay-reload-btn"];
+  assert.equal(reload.classList.contains("hidden"), false, "the button is there");
+  var before = p.reloads();
+  fire(reload, "click");
+  assert.equal(p.reloads(), before + 1, "the button works");
+}
+
+// A browser that cannot keep the note of its one reload gets none, and is told of no wait.
+function refused(calls) {
+  return async function () {
+    var p = makeWatchdogPage({ storage: makeTabStorage(calls), answer: answers(null, 200) });
+    p.fail();
+    await p.advance(TEN_MINUTES);
+    assert.equal(p.reloads(), 0, "no reload by itself");
+    assert.equal(p.asked.length, 0, "no asking without end");
+    standsAsBefore(p);
+  };
+}
+
+// The app starts while a question is under way, and then the answer comes.
+function startsUnderWay(settle) {
+  return async function () {
+    var answer;
+    var p = makeWatchdogPage({ answer: function () { return new Promise(function (ok, no) { answer = { ok: ok, no: no }; }); } });
+    p.fail();
+    await p.advance(2000);
+    assert.equal(p.asked.length, 1, "a question is under way");
+    p.win.__clagenticConsoleBooted = true;
+    settle(answer);
+    await p.advance(TEN_MINUTES);
+    assert.equal(p.reloads(), 0, "an app that started is never reloaded");
+    assert.equal(said(p), "Reconnecting to server…");
+    assert.equal(p.asked.length, 1, "nothing more is asked");
+  };
+}
+
+var WAITING_ROWS = [
+  {
+    name: "the console away and then back: it says that it waits, then reloads once",
+    run: async function () {
+      var p = makeWatchdogPage({ answer: answers(null, null, 200) });
+      p.fail();
+      await p.advance(2000);
+      assert.ok(said(p).indexOf(WAITING) !== -1, said(p));
+      assert.equal(p.els["connect-overlay-reload-btn"].classList.contains("hidden"), false);
+      await p.advance(TEN_MINUTES);
+      assert.equal(p.reloads(), 1);
+      assert.equal(p.asked[0].url, "/api/health");
+      assert.equal(p.scrolls(), 1, "the message is brought into view once");
+    },
+  },
+  {
+    name: "an answer from 500 on is still away",
+    run: async function () {
+      var p = makeWatchdogPage({ answer: answers(503, 502, 500) });
+      p.fail();
+      await p.advance(TEN_MINUTES);
+      assert.equal(p.reloads(), 0);
+      assert.ok(p.asked.length > 3 && said(p).indexOf(WAITING) !== -1, said(p));
+    },
+  },
+  {
+    name: "the pauses grow, up to about 30 s",
+    run: async function () {
+      var p = makeWatchdogPage({ answer: answers(null) });
+      p.fail();
+      await p.advance(TEN_MINUTES);
+      var gaps = p.asked.slice(1).map(function (a, i) { return a.at - p.asked[i].at; });
+      assert.ok(p.asked[0].at >= 1000 && p.asked[0].at <= 1200, "first after about a second: " + p.asked[0].at);
+      assert.ok(gaps[0] >= 2000 && gaps[1] >= 4000, "growing: " + gaps.slice(0, 3));
+      assert.ok(gaps.every(function (g) { return g <= 30000; }) && gaps[gaps.length - 1] >= 25000, "capped: " + gaps.slice(-3));
+    },
+  },
+  {
+    name: "an error at every start, the console up: one reload, then the message and the button",
+    run: async function () {
+      var tab = makeTabStorage();
+      var first = makeWatchdogPage({ storage: tab, answer: answers(200) });
+      first.fail();
+      await first.advance(1300);
+      assert.equal(first.reloads(), 1, "after about a second");
+      var second = makeWatchdogPage({ storage: tab, answer: answers(200) });
+      second.fail();
+      await second.advance(TEN_MINUTES);
+      assert.equal(second.reloads(), 0, "no further reload");
+      assert.equal(second.asked.length, 1, "no further question");
+      standsAsBefore(second);
+      var visit = makeWatchdogPage({ storage: tab, answer: answers(200) });
+      visit.fail();
+      await visit.advance(1300);
+      assert.equal(visit.reloads(), 1, "a new visit has its own one reload");
+    },
+  },
+  {
+    name: "the console away again after the one reload: that is a new failure",
+    run: async function () {
+      var tab = makeTabStorage();
+      var first = makeWatchdogPage({ storage: tab, answer: answers(200) });
+      first.fail();
+      await first.advance(1300);
+      var second = makeWatchdogPage({ storage: tab, answer: answers(null, 200) });
+      second.fail();
+      await second.advance(TEN_MINUTES);
+      assert.equal(second.reloads(), 1);
+    },
+  },
+  { name: "the app starts before an answer comes", run: startsUnderWay(function (a) { a.ok({ status: 200 }); }) },
+  { name: "the app starts before a question fails", run: startsUnderWay(function (a) { a.no(new TypeError("offline")); }) },
+  { name: "storage that cannot be read", run: refused(["getItem", "setItem", "removeItem"]) },
+  { name: "storage that can be read and not written", run: refused(["setItem"]) },
+  {
+    name: "a question that gets no answer counts as away once its time is up",
+    run: async function () {
+      var p = makeWatchdogPage({
+        answer: function (signal) {
+          return new Promise(function (ok, no) {
+            if (signal) signal.addEventListener("abort", function () { no(new Error("aborted")); });
+          });
+        },
+      });
+      p.fail();
+      await p.advance(60000);
+      assert.ok(p.asked.length > 1, "the next question is asked");
+      assert.ok(said(p).indexOf(WAITING) !== -1, said(p));
+    },
+  },
+];
+
+WAITING_ROWS.forEach(function (row) {
+  test("a failed start: " + row.name, row.run);
 });
 
 // Errors that are not the app's: a CDN script (cross-origin errors arrive with
