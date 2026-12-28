@@ -90,13 +90,14 @@ function parsed(html) {
 
 var markdown;
 var skillMd = "";
+var audits;
 
 test.before(async function () {
   installPage();
   markdown = await load("markdown.js");
   var skills = await load("skills.js");
   global.fetch = function (url) {
-    var body = url.indexOf("detail") !== -1 ? { name: "demo", skillMd: skillMd }
+    var body = url.indexOf("detail") !== -1 ? { name: "demo", skillMd: skillMd, audits: audits }
       : url.indexOf("installed") !== -1 ? { installed: {} }
         : { skills: [{ name: "demo", source: "a/b", skillId: "demo", installs: 1 }] };
     return Promise.resolve({ json: function () { return Promise.resolve(body); } });
@@ -350,6 +351,41 @@ test("a tooltip shows HTML only when the console's code set it", async function 
   await hover(add);
   assert.equal(tip.textContent, "Add context sources");
   assert.equal(tip.querySelector(".ctx-tip-row"), null);
+});
+
+// --- Audits ------------------------------------------------------------------
+
+var AUDIT_NOTE = "skills.sh does not say which version an audit checked, so a pass is not shown here. The version you install may be a different one.";
+
+// Each expected badge is [audit name, badge text, badge look].
+var AUDITS = [
+  { name: "a pass is not shown as one", audits: [{ name: "A", status: "pass" }], badges: [["A", "Version unknown", "unknown"]], note: true },
+  { name: "a warning and a failure stay", audits: [{ name: "B", status: "warn" }, { name: "C", status: "fail" }], badges: [["B", "WARN", "warn"], ["C", "FAIL", "fail"]], note: false },
+  { name: "a pass beside a warning", audits: [{ name: "B", status: "warn" }, { name: "A", status: "pass" }], badges: [["B", "WARN", "warn"], ["A", "Version unknown", "unknown"]], note: true },
+  { name: "another word is shown as written", audits: [{ name: "D", status: "<i>x" }], badges: [["D", "<I>X", "unknown"]], note: false },
+  { name: "no audits", badges: [], note: false }
+];
+
+test("a marketplace audit is never shown as passed", async function (t) {
+  for (var row of AUDITS) {
+    await t.test(row.name, async function () {
+      audits = row.audits;
+      try {
+        await skillPage("");
+      } finally {
+        audits = undefined;
+      }
+      var page = doc.getElementById("skills-content");
+      var badges = Array.from(page.querySelectorAll(".skills-audit-item"), function (item) {
+        var badge = item.lastElementChild;
+        return [item.firstElementChild.textContent, badge.textContent, badge.className.replace("skills-audit-badge ", "")];
+      });
+      assert.deepEqual(badges, row.badges);
+      var note = page.querySelector(".skills-audit-list + .skills-audit-note");
+      assert.equal(note && note.textContent, row.note ? AUDIT_NOTE : null);
+      assert.equal(page.querySelectorAll(".skills-audit-list").length, row.badges.length ? 1 : 0);
+    });
+  }
 });
 
 // --- One place ---------------------------------------------------------------
