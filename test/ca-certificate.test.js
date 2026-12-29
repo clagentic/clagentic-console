@@ -28,6 +28,7 @@ test.before(function () {
     other: other,
     leaf: trial.make("cert", "/CN=localhost", ca),
     otherLeaf: trial.make("cert", "/CN=localhost", other),
+    fingerprint: trial.fingerprint(ca.cert),
   };
 });
 
@@ -100,7 +101,7 @@ test("the CA is offered only if it issued the certificate in use", { skip: proce
       }
       if (row.offered) {
         assert.equal(offered.pem.trim(), made.ca.pem.trim());
-        assert.equal(offered.fingerprint, trial.fingerprint(made.ca.cert));
+        assert.equal(offered.fingerprint, made.fingerprint);
       } else {
         assert.equal(offered, null);
       }
@@ -143,7 +144,7 @@ async function withDaemon(caPath, body) {
   try {
     await ready.waitForDaemonListening(proc, log.getLog, 20000);
     var status = await require("../lib/ipc").sendIPCCommand(path.join(consoleDir, "daemon.sock"), { cmd: "get_status" }, 5000);
-    await ready.waitForServer(port + 1, 5000).catch(function () {});
+    await ready.waitForServer(port + 1, 5000);
     await body({ port: port, status: status, log: log.getLog });
   } finally {
     await ready.killAndWait(proc);
