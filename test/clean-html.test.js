@@ -328,7 +328,9 @@ var AS_READ = [
 test("the SKILL.md of the commit is shown whole, as the text it is", async function () {
   try {
     for (var row of AS_READ) {
-      look = { commit: "a".repeat(40), folder: "s", files: [], leftOut: [], skillMd: row.in };
+      var hidden = "a\u202eb";
+      look = { commit: "a".repeat(40), folder: "s", skillMd: row.in,
+        files: [{ path: hidden, size: 1 }], leftOut: [{ path: hidden, why: "a link" }] };
       await skillPage("");
       var raw = doc.querySelector("#skills-content .skills-raw");
       assert.ok(raw, row.name);
@@ -340,6 +342,8 @@ test("the SKILL.md of the commit is shown whole, as the text it is", async funct
       assert.equal(raw.querySelectorAll("mark").length, row.named ? 1 : 0, row.name);
       var said = doc.querySelector("#skills-content .skills-source").textContent.indexOf("This skill names allowed-tools") !== -1;
       assert.equal(said, row.named, row.name);
+      var listed = doc.querySelector("#skills-content .skills-source").textContent.split("aU+202Eb");
+      assert.equal(listed.length, 3, row.name + ": the file and the left-out name are drawn alike");
     }
   } finally {
     look = null;
