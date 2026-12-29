@@ -250,3 +250,21 @@ test("AC3 two installs of one skill into one place at once lose nothing", async 
     assertPlaced(p.cwd, skillFiles());
   }
 });
+
+test("AC7 AC8 a skill only in .agents/skills is listed; the console takes it away only when it made it", async function () {
+  var r = H.repo("o/listed", skillFiles());
+  var p = H.project("listed");
+  var made = await p.install({ source: "o/listed", skill: "demo", commit: r.head, scope: "project" });
+  assert.equal(made.success, true, made.error);
+  fs.rmSync(path.join(p.cwd, CLAUDE));
+  var other = path.join(p.cwd, ".agents", "skills", "by-hand");
+  fs.mkdirSync(other);
+  fs.writeFileSync(path.join(other, "SKILL.md"), H.skillMd("by-hand"));
+  async function listed() {
+    var found = JSON.parse((await p.call("GET", "/api/installed-skills")).body).installed;
+    return ["demo", "by-hand"].map(function (name) { return found[name] && [found[name].scope, found[name].kept || []]; });
+  }
+  assert.deepEqual(await listed(), [["project", []], ["project", ["project"]]]);
+  for (var name of ["demo", "by-hand"]) await p.call("POST", "/api/uninstall-skill", { skill: name, scope: "project" });
+  assert.deepEqual(await listed(), [undefined, ["project", ["project"]]]);
+});

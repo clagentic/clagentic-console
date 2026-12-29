@@ -813,7 +813,7 @@ An install puts the files of one commit in place, or nothing. The page shows tha
 - **Limits.** 60 seconds for each git call, 500 files and 20 MB for one skill, 200 kB for its `SKILL.md`. Beyond them the skill is not installed.
 - **Placing** (`lib/skill-files.js`). The files are written beside `.agents/skills/<name>` and renamed into it, and `.claude/skills/<name>` links to it; a skill of that name is replaced. A failure puts back what was there. No lock file of the `skills` tool is written and no link is made for agents other than Claude and Codex.
 - **With a Linux account per person**, looking and installing run as that account, so it is what asks the network and writes the files. Proxy settings of the console's environment are not passed on to it.
-- **Record** (`lib/skill-records.js`). `skill-installs.json` in the console's data folder names who installed what, from which commit, and each file with its mode, git object id and SHA-256. Uninstall removes the folder in `.agents/skills` only when the record says an install made it.
+- **Record** (`lib/skill-records.js`). `skill-installs.json` in the console's data folder names who installed what, from which commit, and each file with its mode, git object id and SHA-256. Uninstall removes the folder in `.agents/skills` only when the record says an install made it. The installed list includes what lies only in `.agents/skills`; where the console did not make it, the page offers no uninstall and says so.
 
 ## HTML the console did not write
 
