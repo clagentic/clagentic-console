@@ -68,39 +68,51 @@ async function page(server, browser, options) {
   return env;
 }
 
-// [label, this browser, the server, applied, sent, lines, kept here, first visit over]
+// [label, this browser, the server, applied, sent, lines, kept here, first visit over,
+//  lines once the server has said "off" (null: it says nothing), the save fails]
 var LOAD_ROWS = [
   ["first visit: a choice here and none on the server is sent",
-    { value: "off" }, null, false, [false], 0, "off", false],
+    { value: "off" }, null, false, [false], 0, "off", false, 0],
   ["first visit: 'on' here and none on the server is sent",
-    { value: "on" }, null, true, [true], 0, "on", false],
-  ["first visit: 'off' here, 'on' on the server: 'off' is sent, with one line",
-    { value: "off" }, true, false, [false], 1, "off", false],
+    { value: "on" }, null, true, [true], 0, "on", false, 0],
+  ["first visit: 'off' here, 'on' on the server: 'off' is sent, the line comes with the server's word",
+    { value: "off" }, true, false, [false], 0, "off", false, 1],
+  ["first visit: 'off' here, 'on' on the server, and the save fails: no line",
+    { value: "off" }, true, false, [false], 0, "off", false, null, true],
   ["first visit: 'on' here, 'off' on the server: off, with one line",
-    { value: "on" }, false, false, [], 1, "off", true],
+    { value: "on" }, false, false, [], 1, "off", true, 1],
   ["first visit: equal choices say nothing",
-    { value: "off" }, false, false, [], 0, "off", true],
+    { value: "off" }, false, false, [], 0, "off", true, 0],
   ["first visit: no choice here takes the server's and says nothing",
-    {}, false, false, [], 0, "off", true],
+    {}, false, false, [], 0, "off", true, 0],
   ["never chose: on, nothing sent, nothing kept",
-    {}, null, true, [], 0, null, false],
+    {}, null, true, [], 0, null, false, 0],
   ["later: the server's 'on' applies over this browser's 'off'",
-    { value: "off", visited: true }, true, true, [], 0, "on", true],
+    { value: "off", visited: true }, true, true, [], 0, "on", true, 0],
   ["later: the server's 'off' applies over this browser's 'on'",
-    { value: "on", visited: true }, false, false, [], 0, "off", true],
+    { value: "on", visited: true }, false, false, [], 0, "off", true, 0],
   ["later: a person who never chose gets the default, not what another left here",
-    { value: "off", visited: true }, null, true, [], 0, null, true],
+    { value: "off", visited: true }, null, true, [], 0, null, true, 0],
 ];
 
 LOAD_ROWS.forEach(function (row) {
   test("page load: " + row[0], async function () {
     var env = await page({ value: row[2] }, row[1]);
-    await env.load();
+    env.fails = !!row[9];
+    var realError = console.error;
+    if (env.fails) console.error = function () {};
+    try {
+      await env.load();
+    } finally {
+      console.error = realError;
+    }
     assert.equal(env.setting.value(), row[3], "applied");
     assert.deepEqual(env.sent, row[4], "sent");
     assert.equal(env.lines, row[5], "lines shown");
     assert.equal(env.storage.getItem(KEY), row[6], "kept in the browser, in the old words");
     assert.equal(env.storage.getItem(VISITED) !== null, row[7], "first visit over");
+    if (row[8] !== null) await env.told(false);
+    assert.equal(env.lines, row[8] === null ? row[5] : row[8], "lines shown once off is applied");
   });
 });
 
@@ -159,7 +171,8 @@ test("page: a first visit whose save failed tries again at the next load", async
   } finally {
     console.error = realError;
   }
-  var second = await page({ value: null }, { value: first.storage.getItem(KEY) });
+  var second = await page({ value: null },
+    { value: first.storage.getItem(KEY), visited: first.storage.getItem(VISITED) !== null });
   await second.load();
   assert.deepEqual(second.sent, [false]);
 });
@@ -264,12 +277,13 @@ REFUSED_ROWS.forEach(function (row) {
 });
 
 var SELECTION = [{ startTurn: 0, startCh: 0, endTurn: 0, endCh: 4 }];
-// [label, the person's setting, message, passed on]
+// [label, the person's setting, message, passed on, the ranges that go out]
 var RELAY_ROWS = [
   ["off: a cursor", false, { type: "cursor_move", turn: 0, rx: 0.5, ry: 0.5 }, false],
   ["off: marked text", false, { type: "text_select", ranges: SELECTION }, false],
   ["off: a leave still clears", false, { type: "cursor_leave" }, true],
   ["off: an empty selection still clears", false, { type: "text_select", ranges: [] }, true],
+  ["off: ranges that are no list clear", false, { type: "text_select", ranges: { startTurn: 0 } }, true, []],
   ["on: a cursor", true, { type: "cursor_move", turn: 0, rx: 0.5, ry: 0.5 }, true],
   ["on: marked text", true, { type: "text_select", ranges: SELECTION }, true],
   ["never chosen: a cursor", undefined, { type: "cursor_move", turn: 0, rx: 0.5, ry: 0.5 }, true],
@@ -278,10 +292,11 @@ var RELAY_ROWS = [
 
 RELAY_ROWS.forEach(function (row) {
   test("relay: " + row[0] + (row[3] ? " is passed on" : " is not passed on"), function () {
-    var passed = [];
-    var relay = attachPresenceRelay({ sendToSessionOthers: function (ws, session, msg) { passed.push(msg.type); } });
+    var passed = [], ranges = [];
+    var relay = attachPresenceRelay({ sendToSessionOthers: function (ws, session, msg) { passed.push(msg.type); ranges.push(msg.ranges); } });
     var ws = { _clagenticUser: { id: "a", username: "a", cursorSharing: row[1] }, _clagenticActiveSession: 1 };
     assert.equal(relay.handlePresenceMessage(ws, row[2]), true);
     assert.deepEqual(passed, row[3] ? [row[2].type] : []);
+    if (row[4]) assert.deepEqual(ranges, [row[4]]);
   });
 });
