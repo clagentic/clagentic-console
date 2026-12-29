@@ -93,6 +93,7 @@ var skillMd = "";
 var audits;
 var look = null;
 var skills;
+var installed = {};
 
 test.before(async function () {
   installPage();
@@ -101,7 +102,7 @@ test.before(async function () {
   global.fetch = function (url) {
     var body = url.indexOf("skills/source") !== -1 && look ? look
       : url.indexOf("detail") !== -1 ? { name: "demo", skillMd: skillMd, audits: audits }
-      : url.indexOf("installed") !== -1 ? { installed: {} }
+      : url.indexOf("installed") !== -1 ? { installed: installed }
         : { skills: [{ name: "demo", source: "a/b", skillId: "demo", installs: 1 }] };
     return Promise.resolve({ json: function () { return Promise.resolve(body); } });
   };
@@ -333,6 +334,21 @@ test("the SKILL.md of the commit is shown whole, as the text it is", async funct
     }
   } finally {
     look = null;
+  }
+});
+
+test("the note about an uninstall the console cannot make goes with the last such place", async function () {
+  installed = { demo: { scope: "project", kept: ["project"] } };
+  try {
+    doc.getElementById("skills-btn").click();
+    await wait();
+    await skillPage("");
+    var box = doc.querySelector("#skills-content .skills-install-box");
+    assert.match(box.textContent, /cannot be uninstalled here/);
+    skills.handleSkillInstalled({ skill: "demo", scope: "project", success: true });
+    assert.doesNotMatch(box.textContent, /cannot be uninstalled here/);
+  } finally {
+    installed = {};
   }
 });
 
