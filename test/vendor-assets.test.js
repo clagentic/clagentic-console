@@ -11,6 +11,7 @@ var assert = require("node:assert/strict");
 var fs = require("fs");
 var os = require("os");
 var path = require("path");
+var vm = require("vm");
 var http = require("http");
 var { removeTempHome } = require("./helpers/remove-temp-home");
 
@@ -36,6 +37,39 @@ var ASSETS = [
   { name: "material-file-icons.js", ct: /^application\/javascript/, pkg: "material-file-icons", file: "dist/index.es.js", whenNeeded: true },
 ];
 
+function source(file) {
+  var full = path.join(REPO, "lib", "public", file);
+  return fs.existsSync(full) ? fs.readFileSync(full, "utf8") : "";
+}
+
+// The font files the stylesheet names, each with the package that holds it.
+var FONT_PACKAGES = [
+  { start: "dm-sans-", pkg: "@fontsource-variable/dm-sans", dir: "files/" },
+  { start: "dm-mono-", pkg: "@fontsource/dm-mono", dir: "files/" },
+  { start: "roboto-mono-", pkg: "@fontsource-variable/roboto-mono", dir: "files/" },
+  { start: "nunito-", pkg: "@fontsource-variable/nunito", dir: "files/" },
+  { start: "twemoji.", pkg: "twemoji-colr-font", dir: "" },
+];
+var FONT_NAMES = Array.from(new Set((source("css/fonts.css").match(/url\([^)]*\)/g) || []).map(function (u) {
+  return u.slice(4, -1).replace(/["']/g, "").replace(/^\/vendor\/fonts\//, "");
+})));
+FONT_NAMES.forEach(function (file) {
+  var from = FONT_PACKAGES.filter(function (p) { return file.indexOf(p.start) === 0; })[0] || { pkg: "", dir: "" };
+  ASSETS.push({ name: "fonts/" + file, ct: /^font\/woff2$/, pkg: from.pkg, file: from.dir + file, whenNeeded: true });
+});
+
+// Every folder icon the file browser can ask for: each name, closed and open.
+var FOLDER_BLOCK = /var FOLDER_MAP = \{([\s\S]*?)\};/.exec(source("modules/fileicons.js"))[1];
+var FOLDER_NAMES = Array.from(new Set(["folder"].concat((FOLDER_BLOCK.match(/"folder-[a-z-]+"/g) || []).map(function (q) { return q.slice(1, -1); }))));
+FOLDER_NAMES.forEach(function (folder) {
+  [folder, folder + "-open"].forEach(function (name) {
+    var file = name + (folder === "folder-redux-store" ? ".clone.svg" : ".svg");
+    ASSETS.push({ name: "folder-icons/" + name + ".svg", ct: /^image\/svg\+xml$/, pkg: "material-icon-theme", file: "icons/" + file, whenNeeded: true });
+  });
+});
+
+var PICTURES = "@twemoji/svg";
+
 // Paths that must be a 404: unknown names, a directory, traversal in plain and
 // encoded form, at the root and under a project.
 var REFUSED = [
@@ -50,6 +84,21 @@ var REFUSED = [
   "/p/vend/vendor/unknown.js",
   "/p/vend/vendor/%2e%2e/package.json",
   "/p/vend/vendor/../package.json",
+  "/vendor/fonts/",
+  "/vendor/folder-icons/folder-unknown.svg",
+  "/vendor/folder-icons/../package.json",
+  "/vendor/emoji/",
+  "/vendor/emoji/15.0.0/",
+  "/vendor/emoji/15.0.0/license",
+  "/vendor/emoji/15.0.0/package.json",
+  "/vendor/emoji/15.0.0/readme.md",
+  "/vendor/emoji/14.0.2/1f600.svg",
+  "/vendor/emoji/1f600.svg",
+  "/vendor/emoji/15.0.0/1F600.svg",
+  "/vendor/emoji/15.0.0/../../package.json",
+  "/vendor/emoji/15.0.0/%2e%2e%2fpackage.json",
+  "/vendor/emoji/15.0.0/..%2f15.0.0%2f1f600.svg",
+  "/vendor/emoji/15.0.0/%31f600.svg",
 ];
 
 // If-None-Match forms against one file's ETag, and the status each must get.
@@ -167,9 +216,35 @@ test("vendor route: any other path is a 404 and reads no file outside the table"
   }), [], "a vendor file was read while serving requests");
 });
 
-test("index.html: the page-start scripts and stylesheet name this origin, in the table's order, and no CDN", function () {
-  var external = INDEX_HTML.match(/<(?:script|link)\b[^>]*\b(?:src|href)="https?:\/\/cdn\.jsdelivr\.net[^"]*"/g) || [];
-  assert.deepEqual(external, [], "a script or stylesheet tag still names the CDN");
+// What a page, a stylesheet or a module would load from somewhere else.
+var OUTSIDE = [
+  /<(?:script|link)\b[^>]*?\b(?:src|href)=\\?["'](?:https?:)?\/\/[^"'\\]*/g,
+  /url\(\s*\\?["']?(?:https?:)?\/\/[a-z][^)]*/g,
+  /@import\s+(?:url\()?\s*\\?["']?(?:https?:)?\/\/[^"')]*/g,
+  /\b(?:from|import)\s*\(?\s*["'](?:https?:)?\/\/[a-z][^"']*/g,
+  /(?:cdn\.jsdelivr\.net|fonts\.googleapis\.com|fonts\.gstatic\.com|unpkg\.com|cdnjs\.cloudflare\.com|esm\.sh\b)[^\s"']*/g,
+];
+
+function servedSources(dir) {
+  return fs.readdirSync(dir, { withFileTypes: true }).reduce(function (found, entry) {
+    var full = path.join(dir, entry.name);
+    if (entry.isDirectory()) return found.concat(servedSources(full));
+    return /\.(html|css|js)$/.test(entry.name) ? found.concat(full) : found;
+  }, []);
+}
+
+test("index.html: the page-start scripts and stylesheet name this origin, in the table's order, and nothing served names an outside one", function () {
+  var lib = path.join(REPO, "lib");
+  var files = servedSources(path.join(lib, "public")).concat(path.join(lib, "pages.js"), path.join(lib, "external-signin", "pages.js"));
+  var external = [];
+  files.forEach(function (full) {
+    var text = fs.readFileSync(full, "utf8");
+    OUTSIDE.forEach(function (pattern) {
+      (text.match(pattern) || []).forEach(function (hit) { external.push(path.relative(lib, full) + ": " + hit); });
+    });
+  });
+  assert.deepEqual(external, [], "a script, stylesheet, font or import names an outside host");
+  assert.ok(INDEX_HTML.indexOf('href="css/fonts.css"') !== -1, "the page links the font rules");
   var named = (INDEX_HTML.match(/(?:src|href)="\/vendor\/[^"]+"/g) || []).map(function (m) {
     return m.replace(/^(?:src|href)="\/vendor\//, "").replace(/"$/, "");
   });
@@ -182,7 +257,8 @@ test("index.html: the page-start scripts and stylesheet name this origin, in the
 });
 
 test("package: each served library is a runtime dependency at one exact version, locked", function () {
-  var pkgs = Array.from(new Set(ASSETS.map(function (a) { return a.pkg; })));
+  assert.ok(FONT_NAMES.length > 0, "the font rules name font files");
+  var pkgs = Array.from(new Set(ASSETS.map(function (a) { return a.pkg; }).concat(PICTURES)));
   pkgs.forEach(function (name) {
     var range = PKG.dependencies[name];
     assert.match(range, /^\d+\.\d+\.\d+$/, name + " must be an exact version, got " + range);
@@ -192,4 +268,32 @@ test("package: each served library is a runtime dependency at one exact version,
     var installed = JSON.parse(fs.readFileSync(path.join(packageDir(name), "package.json"), "utf8"));
     assert.equal(installed.version, range, name + " installed version");
   });
+});
+
+// The names are the ones the script the page loads makes, asked as the page asks.
+test("emoji pictures: each listed emoji drawn as one picture is served, at the version the page names", async function (t) {
+  var port = await start(t);
+  var page = vm.createContext({});
+  vm.runInContext(fs.readFileSync(path.join(packageDir("twemoji"), "dist", "twemoji.min.js"), "utf8"), page);
+  var opts = vm.runInContext("(" + /var twemojiOpts = (\{[^}]*\});/.exec(source("modules/markdown.js"))[1] + ")", page);
+  var bare = function (text) { return text.replace(/\ufe0f/g, ""); };
+  var one = [];
+  JSON.parse(source("emoji-data.json")).forEach(function (entry) {
+    var urls = [];
+    var matched = [];
+    page.twemoji.parse(entry.e, Object.assign({}, opts, { callback: function (icon, how) { urls.push(how.base + how.size + "/" + icon + how.ext); return false; } }));
+    page.twemoji.replace(entry.e, function (m) { matched.push(m); return m; });
+    if (urls.length === 1 && bare(matched[0]) === bare(entry.e)) one.push({ label: entry.e + " " + entry.l, url: urls[0] });
+  });
+  assert.ok(one.length > 1000, "emoji drawn as one picture: " + one.length);
+  var missing = [];
+  for (var row of one) {
+    if ((await get(port, row.url)).status !== 200) missing.push(row.label);
+  }
+  assert.deepEqual(missing, [], "emoji without a picture");
+  assert.equal(opts.folder, PKG.dependencies[PICTURES], "the version in the page is the package's");
+  var res = await get(port, one[0].url);
+  assert.equal(res.headers["content-type"], "image/svg+xml");
+  assert.equal(res.headers["cache-control"], "public, max-age=31536000, immutable");
+  assert.ok(res.body.equals(fs.readFileSync(path.join(packageDir(PICTURES), path.basename(one[0].url)))), "the picture is the package file");
 });
