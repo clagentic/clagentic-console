@@ -22,6 +22,12 @@ fs.mkdirSync(BIN);
 fs.writeFileSync(path.join(BIN, "npx"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
 process.env.PATH = BIN + path.delimiter + process.env.PATH;
 
+// The caller's git settings reach neither the fixtures nor the code under test.
+Object.keys(process.env).forEach(function (name) { if (/^GIT_/.test(name)) delete process.env[name]; });
+// A temporary folder of this run alone, so that what is left in it is this run's.
+process.env.TMPDIR = path.join(SANDBOX, "tmp");
+fs.mkdirSync(process.env.TMPDIR);
+
 var GIT_ENV = Object.assign({}, process.env, {
   GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
   GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid",

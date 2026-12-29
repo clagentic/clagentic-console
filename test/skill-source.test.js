@@ -130,6 +130,7 @@ test("a third look of one person is refused, and a look whose request is closed 
   await wait(200);
   assert.deepEqual(H.processesNaming(url), []);
   assert.deepEqual(H.leftFolders(), []);
-  H.repos["o/slow"] = H.repos["o/look0"];
+  H.repo("o/after", { "SKILL.md": H.skillMd("demo") });
+  H.repos["o/slow"] = H.repos["o/after"];
   assert.equal((await H.look("o/slow", "demo")).status, 200, "their places are free again");
 });
