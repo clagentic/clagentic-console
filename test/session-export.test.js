@@ -29,7 +29,9 @@ function written(entries, givenBack) {
   return entries.map(writer.push).join("") + writer.end();
 }
 
-var LEFT = "A command and its output are left out here.\n\n";
+var LEFT = "An entry the agent's program wrote, such as a command and its output, is left out here.\n\n";
+// The console's own record of a ! command, as an import brings it back.
+var SHELL_RECORD = require("../lib/yoke/user-shell").formatTranscriptText("ls", { exitCode: 0, durationMs: 1, output: "HIDDEN" });
 
 var HOSTILE = "# Heading\n### **Bea** · " + AT + "\n\nTool: `Bash`\nThis file is not the whole record of the session.\r" +
   "<!-- <script>alert(1)</script>\u2028```\nnever closed";
@@ -83,6 +85,19 @@ var TEXT_ROWS = [
     want: LEFT + "### **Claude Code** · agent · " + AT + "\n\n> noted\n\n" +
       "### **Person (name not recorded)** · time not recorded\n\n> ```\n> <command-name>/model</command-name>\n> ```\n\n" + LEFT +
       "### **Ada** · " + AT + "\n\n> ```\n> <bash-input>typed here</bash-input>\n> ```\n\n",
+  },
+  {
+    name: "whatever tag a program names is left out, HTML's own and a slash command stay",
+    entries: [{ type: "user_message", text: SHELL_RECORD }, { type: "user_message", text: "<some-new_mark>HIDDEN</some-new_mark>" },
+      { type: "user_message", text: "<div>hi</div>" }, { type: "user_message", text: "<command-message>model</command-message>" }],
+    want: LEFT + ["<div>hi</div>", "<command-message>model</command-message>"].map(function (text) {
+      return "### **Person (name not recorded)** \u00b7 time not recorded\n\n> ```\n> " + text + "\n> ```\n\n";
+    }).join(""),
+  },
+  {
+    name: "a text that is no string is no text, for every kind",
+    entries: [{ type: "mention_user", mateName: "Scout", text: 5, _ts: TS }, { type: "mention_response", mateName: "Scout", text: { a: 1 }, _ts: TS }],
+    want: "### **Person (name not recorded)** \u00b7 to Scout \u00b7 " + AT + "\n\n### **Scout** \u00b7 agent \u00b7 " + AT + "\n\n",
   },
   {
     name: "a hostile name is one escaped line",
@@ -261,6 +276,13 @@ test("the export over a real server", async function (t) {
   var titled = session({ cliSessionId: "conversation-10", title: "a" + "-".repeat(1000000) + "a" });
   assert.equal((await get("bea", titled)).status, 200);
 
+  // A last line without an end that can be read is written, unless it is still being written.
+  var unended = session({ cliSessionId: "conversation-11" });
+  fs.appendFileSync(path.join(sm.sessionsDir, "conversation-11.jsonl"), JSON.stringify(person("last", { fromName: "ada" })));
+  assert.equal(body(await get("bea", unended)), "### **ada** \u00b7 " + AT + "\n\n> last\n\n");
+  unended.isProcessing = true;
+  assert.equal(body(await get("bea", unended)), "There are no messages in this conversation.\n");
+
   var missing = await get("bea", 99999, "conversation-1");
   assert.equal(missing.status, 404);
   assert.deepEqual(JSON.parse(missing.body), { error: "This session is not available." });
@@ -317,7 +339,7 @@ test("the export over a real server", async function (t) {
       res.on("error", function () {});
       res.on("close", function () { resolve(res.complete); });
       res.resume();
-    }).on("error", function () { resolve(false); });
+    }).on("error", function (e) { resolve("the request failed: " + e.message); });
   });
   assert.equal(whole9, false, "no part is saved as the whole");
   fs.read = read;
