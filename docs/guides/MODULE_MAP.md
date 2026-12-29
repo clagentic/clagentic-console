@@ -88,6 +88,9 @@ Wires all modules, sets up session manager and SDK bridge, dispatches messages.
 | `project-permission-settings.js` | The admin-only `set_permission_settings` message and the admin check shared with the server default mode |
 | `project-user-shell.js` | `shell`, `set_user_shell_settings` and the `stop` that interrupts a command: the `!` command line. Applies the refusals in order, gates the command as a Bash call, holds the session busy until the `shell_result` is recorded |
 | `user-shell-settings.js` | The `!` command line's settings (on or off, timeout, output cap): defaults, ranges, which request fields are accepted |
+| `skill-source.js` | One commit of a skill's repository read without a working copy: the skill, its files, limits |
+| `skill-files.js` | The process that looks at or installs a skill, as the person's account where there is one; files go in by rename |
+| `skill-records.js` | What the console installed, in `skill-installs.json` |
 | `sdk-skill-discovery.js` | Skill directory scanning, shell segment splitting, SDK/filesystem skill merging |
 | `session-background-tasks.js` | A session's live background tasks (id, type, label, start time, status), fed by `background_tasks_changed` and the Bash launch fallback; the one state the idle reaper, the reclaim notice and the tasks panel read |
 | `session-task-panel.js` | What the tasks panel is told: the whole current list on every change and when a client starts viewing the session, only for an agent with the `backgroundTasks` capability |
@@ -158,7 +161,7 @@ server.js is a thin router. It wires all server modules, sets up HTTP/WS, and di
 |--------|--------|---------|
 | `server-auth.js` | `/auth`, `/auth/setup`, `/auth/login`, `/auth/request-otp`, `/auth/verify-otp`, `/auth/register`, `/auth/logout`, `/invite/*`, `/recover/*` | PIN auth, multi-user login, OTP, invite registration, admin recovery, rate limiting |
 | `server-admin.js` | `/api/admin/users*`, `/api/admin/invites*`, `/api/admin/smtp*`, `/api/admin/projects/*/visibility`, `/api/admin/projects/*/owner`, `/api/admin/projects/*/users`, `/api/admin/projects/*/access` | User CRUD, permissions, invites, SMTP config, project access control |
-| `server-skills.js` | `/api/skills`, `/api/skills/search`, `/api/skills/detail` | Skills proxy cache, leaderboard, search, detail page scraping |
+| `server-skills.js` | `/api/skills`, `/api/skills/search`, `/api/skills/detail`, `/api/skills/source` | Skills proxy cache, leaderboard, search, detail page scraping, what a commit holds |
 | `server-settings.js` | `/api/profile`, `/api/avatar/*`, `/api/user/pin`, `/api/user/auto-continue`, `/api/user/chat-width`, `/api/user/session-list-avatars` | User profile, avatars, user preferences |
 | `server-palette.js` | `/api/palette/search` | Cross-project session search (recent + BM25 ranked) |
 | `server-dm.js` | WS: `dm_list`, `dm_open`, `dm_typing`, `dm_send`, `dm_add_favorite`, `dm_remove_favorite` | Cross-project DM messaging, typing indicators, push notifications |

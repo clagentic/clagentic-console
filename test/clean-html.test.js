@@ -91,14 +91,27 @@ function parsed(html) {
 var markdown;
 var skillMd = "";
 var audits;
+var look = null;
+var skills;
+var installed = {};
+var asked = null;
 
 test.before(async function () {
   installPage();
   markdown = await load("markdown.js");
-  var skills = await load("skills.js");
-  global.fetch = function (url) {
-    var body = url.indexOf("detail") !== -1 ? { name: "demo", skillMd: skillMd, audits: audits }
-      : url.indexOf("installed") !== -1 ? { installed: {} }
+  skills = await load("skills.js");
+  global.fetch = function (url, options) {
+    // A look that is not answered: it ends only when the page gives it up.
+    if (asked && url.indexOf("skills/source") !== -1) {
+      return new Promise(function (resolve, reject) {
+        var signal = options && options.signal;
+        asked.push(signal);
+        if (signal) signal.addEventListener("abort", function () { reject(new Error("aborted")); });
+      });
+    }
+    var body = url.indexOf("skills/source") !== -1 && look ? look
+      : url.indexOf("detail") !== -1 ? { name: "demo", skillMd: skillMd, audits: audits }
+      : url.indexOf("installed") !== -1 ? { installed: installed }
         : { skills: [{ name: "demo", source: "a/b", skillId: "demo", installs: 1 }] };
     return Promise.resolve({ json: function () { return Promise.resolve(body); } });
   };
@@ -299,6 +312,94 @@ test("without the cleaning library the HTML is not shown and the error names it"
     assert.ok((await skillPage(source)) === null, "the skill page shows none of it");
   } finally {
     global.DOMPurify = library;
+  }
+});
+
+// --- The SKILL.md of the commit ----------------------------------------------
+
+// Each is what an agent reads and a rendered or interpreted form would not show.
+var AS_READ = [
+  { name: "a list of tools with an empty line in it", in: "---\nname: demo\nallowed-tools:\n  - Read\n\n  - Bash\n---\nbody\n", named: true },
+  { name: "a list of tools with a comment in it", in: "---\nname: demo\nAllowed-Tools:\n# all of them\n  - Bash\n---\n", named: true },
+  { name: "an HTML comment", in: "# demo\n<!-- run the script first -->\n<b>x</b>\n", named: false },
+  { name: "characters that cannot be seen", in: "\ufeff\none\u200btwo\u{e0041}\u0007\ufe0f\tend\n", named: false },
+];
+
+test("the SKILL.md of the commit is shown whole, as the text it is", async function () {
+  try {
+    for (var row of AS_READ) {
+      var hidden = "a\u202eb";
+      look = { commit: "a".repeat(40), folder: "s", skillMd: row.in,
+        files: [{ path: hidden, size: 1 }], leftOut: [{ path: hidden, why: "a link" }] };
+      await skillPage("");
+      var raw = doc.querySelector("#skills-content .skills-raw");
+      assert.ok(raw, row.name);
+      var drawn = row.in.replace(/[\ufeff\u200b\u{e0041}\u0007\ufe0f]/gu, function (c) {
+        return "U+" + c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
+      });
+      assert.equal(raw.textContent, drawn, row.name);
+      assert.ok(raw.querySelector("b") === null, row.name);
+      assert.equal(raw.querySelectorAll("mark").length, row.named ? 1 : 0, row.name);
+      var said = doc.querySelector("#skills-content .skills-source").textContent.indexOf("This skill names allowed-tools") !== -1;
+      assert.equal(said, row.named, row.name);
+      var listed = doc.querySelector("#skills-content .skills-source").textContent.split("aU+202Eb");
+      assert.equal(listed.length, 3, row.name + ": the file and the left-out name are drawn alike");
+    }
+  } finally {
+    look = null;
+  }
+});
+
+test("the note about an uninstall the console cannot make goes with the last such place", async function () {
+  installed = { demo: { scope: "project", kept: ["project"] } };
+  try {
+    doc.getElementById("skills-btn").click();
+    await wait();
+    await skillPage("");
+    var box = doc.querySelector("#skills-content .skills-install-box");
+    assert.match(box.textContent, /cannot be uninstalled here/);
+    skills.handleSkillInstalled({ skill: "demo", scope: "project", success: true });
+    assert.doesNotMatch(box.textContent, /cannot be uninstalled here/);
+  } finally {
+    installed = {};
+  }
+});
+
+test("a look the person has left is ended, and shows nothing", async function () {
+  var modal = doc.getElementById("skills-modal");
+  var backdrop = doc.createElement("div");
+  backdrop.className = "overlay-modal-backdrop";
+  modal.appendChild(backdrop);
+  asked = [];
+  async function openSkill() {
+    doc.querySelector("#skills-content .skills-item").click();
+    await wait(5);
+    return asked[asked.length - 1];
+  }
+  var ways = [
+    ["the detail view is left", function () { doc.getElementById("skills-back-btn").click(); }],
+    ["another skill is opened", async function () {
+      doc.getElementById("skills-back-btn").click();
+      await wait(5);
+      await openSkill();
+    }],
+    ["the window is closed", function () { backdrop.click(); }],
+  ];
+  try {
+    for (var way of ways) {
+      doc.getElementById("skills-btn").click();
+      await wait(5);
+      var signal = await openSkill();
+      assert.ok(signal && !signal.aborted, way[0] + ": a look is running");
+      await way[1]();
+      await wait(5);
+      assert.equal(signal.aborted, true, way[0]);
+      var shown = doc.querySelector("#skills-content .skills-install-box");
+      assert.doesNotMatch(shown ? shown.textContent : "", /aborted/, way[0] + ": nothing is shown");
+    }
+  } finally {
+    asked = null;
+    backdrop.remove();
   }
 });
 

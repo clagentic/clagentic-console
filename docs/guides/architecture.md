@@ -805,6 +805,19 @@ A reset or changed PIN ends the person's other logins, their unused connection t
 
 A program that a turn or a terminal has detached from itself (with `nohup` or `setsid`, for example) is not found and goes on running. A Codex turn is stopped by a request to Codex, and is shown as running until it has ended ([CODEX-INTEGRATION.md](./CODEX-INTEGRATION.md#7-abort-flow)).
 
+## Skills installed from the Skills page
+
+An install puts the files of one commit in place, or nothing. The page shows that commit before it can be pressed: the files and their sizes, which of them are scripts or executable, what is left out, and the `SKILL.md` of that commit.
+
+The `SKILL.md` is shown whole, as text and not rendered, with characters that cannot be seen drawn as their code. The console does not read its `allowed-tools`, the tools a skill grants itself: YAML can be written many ways, and a partial reading would show less than the agent takes. Where the text holds that name, the page says so and marks the places.
+
+- **Reading** (`lib/skill-source.js`). Sources are public repositories on github.com. The console asks for the present commit, fetches that one commit into an empty bare repository in a temporary folder and reads it with `ls-tree` and `cat-file`. Nothing is checked out, so no attribute, filter or hook of the repository has an effect, and git reads no configuration of the system or of the person. No other program is started for the repository. A skill is found by the `name` in its `SKILL.md`; a name held by two folders is not installed. Links, submodules and names that lead out of the folder are left out.
+- **Limits.** 60 seconds for each git call, 500 entries (what is left out counts) and 20 MB for one skill, 200 kB for its `SKILL.md`. No file a fetch writes may pass 200 MB; the pack is kept as one file, so this bounds what a fetch lays down. Beyond them the skill is not installed.
+- **Processes.** A look or an install is a process group of its own, so that ending it ends git and its helpers. Two looks may run for one person and six in all; a look whose request is closed is ended. Installs into one folder take turns.
+- **Placing** (`lib/skill-files.js`). The files are written beside `.agents/skills/<name>` and renamed into it, and `.claude/skills/<name>` links to it; a skill of that name is replaced. A failure puts back what was there. Only a link or a folder with a `SKILL.md` is replaced or uninstalled, besides the folder the record names; anything else in that place, also behind a linked parent folder, stops both with its path. No lock file of the `skills` tool is written and no link is made for agents other than Claude and Codex.
+- **With a Linux account per person**, looking and installing run as that account, so it is what asks the network and writes the files. Proxy settings of the console's environment are not passed on to it.
+- **Record** (`lib/skill-records.js`). `skill-installs.json` in the console's data folder names who installed what, from which commit, and each file with its mode, git object id and SHA-256. Uninstall removes the folder in `.agents/skills` only when the record says an install made it. The installed list includes what lies only in `.agents/skills`; where the console did not make it, the page offers no uninstall and says so.
+
 ## HTML the console did not write
 
 Replies, Markdown files, a loop's prompt files, plans, mentions, run output and skill pages reach the page as HTML. It is cleaned in one module, `lib/public/modules/clean-html.js`, and no other module calls the cleaning library; a test reads the page's sources to hold that.
