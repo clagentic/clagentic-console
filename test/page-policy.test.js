@@ -443,10 +443,9 @@ test("the file icons come from the console itself, and the policy names no outsi
   var icons = await import(pathToFileURL(path.join(dir, "icons.mjs")).href);
   assert.match(icons.getIcon("a.js").svg, /^<svg /);
   var page = await H.request("GET", "/p/mine/", "alice");
-  var outside = function (name) {
-    return directive(page.headers, name).filter(function (word) { return word.indexOf(".") !== -1 && word.indexOf("'sha256-") !== 0; });
-  };
-  ["script-src", "style-src", "font-src"].forEach(function (name) { assert.deepEqual(outside(name), [], name); });
-  // The two the home page's weather asks by script.
-  assert.deepEqual(outside("connect-src"), ["https://api.open-meteo.com", "https://ipapi.co"], "connect-src");
+  var exact = { "default-src": "'self'", "script-src": "'self'", "style-src": "'self' 'unsafe-inline'", "font-src": "'self' data:",
+    "connect-src": "'self' ws: wss: https://api.open-meteo.com https://ipapi.co" }; // the two the home page's weather asks
+  Object.keys(exact).forEach(function (name) {
+    assert.equal(directive(page.headers, name).filter(function (w) { return w.indexOf("'sha256-") !== 0; }).join(" "), exact[name], name);
+  });
 });
