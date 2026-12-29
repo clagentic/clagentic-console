@@ -161,6 +161,11 @@ function look(source, skill, user) {
   return round.res.done.then(function (res) { return { status: res.status, body: JSON.parse(res.body) }; });
 }
 
+// The temporary folders of looks and installs that are still there.
+function leftFolders() {
+  return fs.readdirSync(os.tmpdir()).filter(function (name) { return name.indexOf("console-skill-") === 0; });
+}
+
 // Every entry under `dir`: a link by where it leads, a file by its mode and bytes.
 function snapshot(dir) {
   var out = {};
@@ -184,5 +189,5 @@ function snapshot(dir) {
 module.exports = {
   SANDBOX: SANDBOX, HOME: HOME, asked: asked, repos: repos,
   git: git, commit: commit, repo: repo, skillMd: skillMd, addOddEntries: addOddEntries,
-  sourceModule: sourceModule, project: project, look: look, snapshot: snapshot,
+  leftFolders: leftFolders, sourceModule: sourceModule, project: project, look: look, snapshot: snapshot,
 };

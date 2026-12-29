@@ -72,6 +72,13 @@ var ROWS = [
     files: { "skills/x/SKILL.md": H.skillMd("x") } },
   { name: "a SKILL.md over the limit", status: 502, error: /SKILL\.md is larger/,
     files: { "skills/demo/SKILL.md": H.skillMd("demo") + "x".repeat(200001) } },
+  { name: "a repository larger than the console fetches", status: 502, error: /the repository is larger than the console fetches/,
+    files: { "skills/demo/SKILL.md": H.skillMd("demo"), "elsewhere.bin": { text: require("crypto").randomBytes(2000000) } },
+    set: function (t) {
+      var most = source.LIMITS.fetchFileBytes;
+      source.LIMITS.fetchFileBytes = 500000;
+      t.after(function () { source.LIMITS.fetchFileBytes = most; });
+    } },
   { name: "files over the size limit", status: 502, error: /more than 20 MB/,
     files: { "skills/demo/SKILL.md": H.skillMd("demo"), "skills/demo/big": "x".repeat(20 * 1000 * 1000) } },
 ];
@@ -86,6 +93,7 @@ ROWS.forEach(function (row, i) {
     assert.equal(out.status, row.status || 200, out.body.error);
     if (row.error) assert.match(out.body.error, row.error);
     else row.check(out.body, r);
+    assert.deepEqual(H.leftFolders(), []);
   });
 });
 
