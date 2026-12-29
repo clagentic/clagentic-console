@@ -8,10 +8,8 @@ var test = require("node:test");
 var assert = require("node:assert/strict");
 var fs = require("fs");
 var path = require("path");
-var nodeModule = require("node:module");
-var { pathToFileURL } = require("url");
 
-nodeModule.register(pathToFileURL(path.join(__dirname, "fixtures", "fake-agent-sdk", "resolve-hook.mjs")).href);
+var standInAdapters = require("./helpers/stand-in-adapters");
 require("./helpers/codex-app-server-stand-in").install();
 
 // The stand-in answers a fork with the turns it keeps, and every fork is counted.
@@ -43,18 +41,7 @@ test.before(async function () {
       { key: "deleter", username: "deleter", permissions: { sessionDelete: true } },
     ],
     projects: [{ slug: "alpha", visibility: "private", ownerKey: "admin", allowedKeys: ["owner", "member", "deleter"], files: { "kept.txt": "one\n" } }],
-    beforeServer: function () {
-      var yoke = require("../lib/yoke");
-      yoke.createAdapters = function (opts) {
-        return {
-          adapters: {
-            claude: yoke.createAdapter({ vendor: "claude", cwd: opts.cwd }),
-            codex: yoke.createAdapter({ vendor: "codex", cwd: opts.cwd, slug: opts.slug }),
-          },
-          auth: { claude: true, codex: true },
-        };
-      };
-    },
+    beforeServer: function () { standInAdapters(VENDORS); },
   });
   server.relay.forEachProject(function (ctx) { sm = ctx.sm; });
 });

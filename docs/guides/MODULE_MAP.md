@@ -74,6 +74,7 @@ Wires all modules, sets up session manager and SDK bridge, dispatches messages.
 | `project-file-scope.js` | File policy shared by the WS file handlers, `GET /api/file` and the watchers: fileBrowser permission, OS-identity requirement, one path resolver, reads and listings as the caller |
 | `project-git.js` | Read-only git for a connected client: hex-only revisions, run as the repository's owner (never the viewer), repo-config programs switched off |
 | `project-browser.js` | What each connection reported about its browser, and which browser a session or a connection has |
+| `session-export.js` | A session's conversation as one Markdown file (`GET api/session-export`): the access question, a forward read of the console's own record, the text |
 | `session-takeover.js` | How a session without an owner gets one with several people: a message into it is held back and asked about, and taken over with `take_over_session` |
 | `extension-commands.js` | Commands sent to the browser extension; each remembers the socket it went to, and only that socket may answer it |
 | `ws-origin.js` | WebSocket upgrade origin check: host and port against the request host, operator allow-list |
@@ -226,6 +227,7 @@ Bootstraps UI, initializes store, wires remaining Tier 3 modules. All business l
 | `sidebar-projects.js` | Project icon strip, project badges; hands the project access popover to the project menus |
 | `rights-questions.js` | The questions asked before a change takes something away from somebody (user list, permissions, Linux account, project owner, visibility and allowed users), and `askBeforeTaking` |
 | `file-access-notice.js` | The card that says what did not follow for a project's files, kept until it is closed, and the line about it in the question before a removal |
+| `session-export.js` | "Export conversation" of the session menu: the question, the request and the download of the Markdown file |
 | `sidebar-project-access.js` | Project access popover (visibility and allowed users) and the `canManageProjectAccess` gate; imports neither `sidebar-projects.js` nor `sidebar.js`, and `sidebar-mobile.js` imports it directly |
 | `sidebar-projects-menus.js` | Project, icon and folder context menus, emoji picker, project and folder rename; reads the project list and folder meta through one access object that `sidebar-projects.js` configures |
 | `sidebar-worktree-modal.js` | Add Worktree dialog and its `create_worktree_result` reader; receives `switchProject` through one configure call from `sidebar-projects.js` |
