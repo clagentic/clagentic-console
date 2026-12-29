@@ -125,6 +125,19 @@ function get(client, port, urlPath) {
   });
 }
 
+// The daemon's answer to get_status. It binds its socket after a check that
+// listening does not wait for, so an early question finds none.
+async function socketStatus(sock, boundMs) {
+  var send = require("../lib/ipc").sendIPCCommand;
+  var end = Date.now() + boundMs;
+  for (;;) {
+    var status = await send(sock, { cmd: "get_status" }, boundMs);
+    if (status.ok) return status;
+    assert.ok(Date.now() < end, "the socket never answered: " + status.error);
+    await new Promise(function (resolve) { setTimeout(resolve, 50); });
+  }
+}
+
 // Starts lib/daemon.js with TLS on and `caPath` in its config, runs `body`, ends it.
 async function withDaemon(caPath, body) {
   var home = scratch();
@@ -143,7 +156,7 @@ async function withDaemon(caPath, body) {
   var log = ready.captureLog(proc);
   try {
     await ready.waitForDaemonListening(proc, log.getLog, 20000);
-    var status = await require("../lib/ipc").sendIPCCommand(path.join(consoleDir, "daemon.sock"), { cmd: "get_status" }, 5000);
+    var status = await socketStatus(path.join(consoleDir, "daemon.sock"), 10000);
     await ready.waitForServer(port + 1, 5000);
     await body({ port: port, status: status, log: log.getLog });
   } finally {
