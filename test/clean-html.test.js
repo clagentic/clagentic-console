@@ -94,12 +94,21 @@ var audits;
 var look = null;
 var skills;
 var installed = {};
+var asked = null;
 
 test.before(async function () {
   installPage();
   markdown = await load("markdown.js");
   skills = await load("skills.js");
-  global.fetch = function (url) {
+  global.fetch = function (url, options) {
+    // A look that is not answered: it ends only when the page gives it up.
+    if (asked && url.indexOf("skills/source") !== -1) {
+      return new Promise(function (resolve, reject) {
+        var signal = options && options.signal;
+        asked.push(signal);
+        if (signal) signal.addEventListener("abort", function () { reject(new Error("aborted")); });
+      });
+    }
     var body = url.indexOf("skills/source") !== -1 && look ? look
       : url.indexOf("detail") !== -1 ? { name: "demo", skillMd: skillMd, audits: audits }
       : url.indexOf("installed") !== -1 ? { installed: installed }
@@ -349,6 +358,44 @@ test("the note about an uninstall the console cannot make goes with the last suc
     assert.doesNotMatch(box.textContent, /cannot be uninstalled here/);
   } finally {
     installed = {};
+  }
+});
+
+test("a look the person has left is ended, and shows nothing", async function () {
+  var modal = doc.getElementById("skills-modal");
+  var backdrop = doc.createElement("div");
+  backdrop.className = "overlay-modal-backdrop";
+  modal.appendChild(backdrop);
+  asked = [];
+  async function openSkill() {
+    doc.querySelector("#skills-content .skills-item").click();
+    await wait(5);
+    return asked[asked.length - 1];
+  }
+  var ways = [
+    ["the detail view is left", function () { doc.getElementById("skills-back-btn").click(); }],
+    ["another skill is opened", async function () {
+      doc.getElementById("skills-back-btn").click();
+      await wait(5);
+      await openSkill();
+    }],
+    ["the window is closed", function () { backdrop.click(); }],
+  ];
+  try {
+    for (var way of ways) {
+      doc.getElementById("skills-btn").click();
+      await wait(5);
+      var signal = await openSkill();
+      assert.ok(signal && !signal.aborted, way[0] + ": a look is running");
+      await way[1]();
+      await wait(5);
+      assert.equal(signal.aborted, true, way[0]);
+      var shown = doc.querySelector("#skills-content .skills-install-box");
+      assert.doesNotMatch(shown ? shown.textContent : "", /aborted/, way[0] + ": nothing is shown");
+    }
+  } finally {
+    asked = null;
+    backdrop.remove();
   }
 });
 
