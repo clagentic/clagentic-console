@@ -24,8 +24,8 @@ function pushed(extra) {
 }
 function agent(text) { return { type: "delta", text: text, _ts: TS }; }
 
-function written(entries, agentName) {
-  var writer = require("../lib/session-export").createWriter(agentName || "Claude Code");
+function written(entries, givenBack) {
+  var writer = require("../lib/session-export").createWriter("Claude Code", givenBack);
   return entries.map(writer.push).join("") + writer.end();
 }
 
@@ -91,6 +91,14 @@ var TEXT_ROWS = [
     }).join(""),
   },
   {
+    name: "a message given back says that the agent did not take it, a taken one does not",
+    entries: [person("never taken", { fromName: "Ada", messageId: "m1" }), person("taken", { fromName: "Ada", messageId: "m2" }),
+      person("no id", { fromName: "Ada" })],
+    givenBack: new Set(["m1", undefined]),
+    want: "### **Ada** · not taken by the agent, given back · " + AT + "\n\n> never taken\n\n### **Ada** · " + AT + "\n\n> taken\n\n" +
+      "### **Ada** · " + AT + "\n\n> no id\n\n",
+  },
+  {
     name: "every other kind is left out, a new one and an internal entry too",
     entries: ["thinking_start", "thinking_delta", "thinking_stop", "tool_executing", "tool_result", "prompt_request", "prompt_resolved",
       "prompt_cancel", "shell_result", "slash_command_result", "plan_content", "info", "system_info", "error", "diagnostic",
@@ -103,7 +111,7 @@ var TEXT_ROWS = [
 
 test("what recorded entries become", function () {
   TEXT_ROWS.forEach(function (row) {
-    assert.equal(written(row.entries), row.want, row.name);
+    assert.equal(written(row.entries, row.givenBack), row.want, row.name);
   });
 });
 
@@ -188,6 +196,10 @@ test("the export over a real server", async function (t) {
   var long = session({ cliSessionId: "conversation-5" },
     [{ type: "tool_result", id: "t", content: words }, agent(words), { type: "tool_result", id: "t", content: words }, person("after", { fromName: "ada" })]);
   assert.equal(body(await get("bea", long)), "### **Claude Code** \u00b7 agent \u00b7 " + AT + "\n\n> " + words + "\n\n### **ada** \u00b7 " + AT + "\n\n> after\n\n");
+
+  // The ids of what was given back are kept with the session, not on the entry.
+  var back = session({ cliSessionId: "conversation-6", givenBack: ["m1"] }, [person("never taken", { fromName: "ada", messageId: "m1" })]);
+  assert.match(body(await get("bea", back)), /^### \*\*ada\*\* · not taken by the agent, given back · /);
 
   var missing = await get("bea", 99999, "conversation-1");
   assert.equal(missing.status, 404);
