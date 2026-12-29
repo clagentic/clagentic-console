@@ -63,7 +63,7 @@ test("Export conversation in the session menu", async function (t) {
     var item = body.querySelectorAll(".session-ctx-export")[0];
     assert.ok(item, "the menu has the entry");
     click(item);
-    assert.match(body.querySelectorAll(".confirm-text")[0].textContent, /including anything secret in it\.\n\nLeft out: /, row.name);
+    assert.match(body.querySelectorAll(".confirm-text")[0].textContent, /including anything secret in it\.\n\nLeft out: .*thinking, plans put up for approval, /, row.name);
     assert.deepEqual(asked, [], row.name + ": nothing is asked before the answer");
     click(body.querySelectorAll(row.button || ".confirm-ok")[0]);
     await new Promise(function (resolve) { setImmediate(resolve); });
