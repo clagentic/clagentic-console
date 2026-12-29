@@ -541,6 +541,20 @@ test("a Task or Agent call is labelled in the transcript with its sub-agent's av
   var read = toolItem("t3");
   tools.updateToolExecuting("t3", "Bash", { command: "ls", subagent_type: "helper-x" });
   assert.equal(read.querySelector(".tool-agent"), null, "only a dispatch carries the label");
+
+  // The kind the SDK reports on a task event, before or after the input.
+  tools.noteReportedSubagent("t2", "reported-x");
+  tools.noteReportedSubagent("t2", "reported-x");
+  assert.equal(plain.querySelectorAll(".tool-agent").length, 1, "shown once");
+  assert.equal(plain.querySelector(".tool-agent-name").textContent, "reported-x");
+  assert.ok(plain.querySelector(".tool-agent-avatar"), "with the avatar");
+  tools.noteReportedSubagent("t1", "reported-x");
+  assert.equal(dispatch.querySelector(".tool-agent-name").textContent, "helper-x", "a call that named a kind is unchanged");
+  var early = toolItem("t4");
+  tools.noteReportedSubagent("t4", "reported-x");
+  assert.equal(early.querySelector(".tool-agent"), null, "not before the call is known to name none");
+  tools.updateToolExecuting("t4", "Agent", { description: "d", subagent_type: "named-x" });
+  assert.equal(early.querySelector(".tool-agent-name").textContent, "named-x");
 });
 
 // --- Shipped tree ---

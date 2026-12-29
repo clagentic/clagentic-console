@@ -625,6 +625,7 @@
   margin-bottom: var(--space-2);
   overflow-wrap: anywhere;
 }
+.prompt-label-name, .prompt-label-separator { color: var(--text-secondary); }
 
 /* An ask that must open on No: the approve choices lose their primary
    styling and the decline choice leads. */

@@ -153,6 +153,7 @@ var ORIGINAL_CASE_LABELS = [
   "session_unowned", "session_has_owner", "session_takeover_refused",
   // A setting of the person changed, told to that person's pages.
   "person_setting",
+  "session_identity",
 ];
 
 var REGISTRY_FILES = [

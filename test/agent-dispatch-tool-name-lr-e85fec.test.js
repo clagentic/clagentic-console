@@ -95,9 +95,9 @@ test("the subagent permission prompt carries the description and survives the pa
     content: [{ type: "tool_use", id: CAPTURED_PROMPT_REQUEST.toolUseId, name: CAPTURED_PROMPT_REQUEST.toolName, input: CAPTURED_PROMPT_REQUEST.toolInput }],
   });
 
-  var label = sessionReclaim.ownerLabelOfTool(session, promptsFor(sm), CAPTURED_PROMPT_REQUEST.toolUseId);
+  var label = sessionReclaim.askerOf(session, promptsFor(sm), { toolUseId: CAPTURED_PROMPT_REQUEST.toolUseId }).task;
   assert.equal(label, DESCRIPTION, "the capture showed the generic label here");
-  assert.notEqual(label, "background agent");
+  assert.notEqual(label, "");
 
   var resolved = null;
   session.pendingPermissions[CAPTURED_PROMPT_REQUEST.requestId] = {

@@ -252,6 +252,7 @@ function ofType(page, type) { return page.inbox.filter(function (m) { return m.t
 // member has open too, while another page of the member shows another session.
 //   redrawn  which of "second" (the owner's) and "member" are sent the session anew
 //   arrange  what holds when the rewind is asked
+//   acting   the session has an acting agent, which every page shown it is told again
 var REDRAWS = [
   { name: "the conversation", mode: "chat", redrawn: ["second", "member"] },
   { name: "conversation and files", mode: "both", redrawn: ["second", "member"] },
@@ -259,6 +260,8 @@ var REDRAWS = [
   { name: "a member who can no longer read the session", mode: "chat", redrawn: ["second"],
     arrange: function (session) { session.sessionVisibility = "private"; } },
   { name: "a refused rewind", mode: "chat", redrawn: [], actor: "member", refused: true },
+  { name: "a session with an acting agent", mode: "chat", redrawn: ["second", "member"], acting: true,
+    arrange: function (session) { session.identityActor = { actor: "agent:lead-agent" }; } },
   { name: "a turn running and a permission asked", mode: "chat", redrawn: ["second", "member"],
     arrange: function (session) {
       session.isProcessing = true;
@@ -302,6 +305,13 @@ test("a rewind of the conversation redraws every other page on the session", asy
         var after = page.inbox.slice(page.inbox.indexOf(switched[0]));
         assert.deepEqual(after.filter(function (m) { return m.type === "permission_request" || (m.type === "status" && m.status === "processing"); }), [], key);
       });
+      // A page forgets the actor on session_switched, so it has to follow.
+      if (row.acting) ["first"].concat(row.redrawn).forEach(function (key) {
+        var told = pages[key].inbox.filter(function (m) { return m.type === "session_switched" || m.type === "session_identity"; });
+        assert.deepEqual(told.map(function (m) { return m.type; }), ["session_switched", "session_identity"], key);
+        assert.equal(told[1].actor.actor, "agent:lead-agent", key);
+      });
+      if (row.acting) assert.deepEqual(ofType(pages.elsewhere, "session_identity"), [], "a page on another session is told none");
       assert.equal(JSON.stringify(presence.getPresence("alpha", server.people.member.id)), remembered, "a redraw is not the member coming to the session");
       if (!row.refused) assert.equal(ofType(pages.first, "session_switched")[0].redraw, undefined, "the page that rewound switches as ever");
       Object.keys(pages).forEach(function (key) { pages[key].ws.close(); });
