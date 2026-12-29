@@ -112,3 +112,24 @@ GATE.forEach(function (row) {
     assert.equal(H.asked.length, from);
   });
 });
+
+function wait(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
+
+test("a third look of one person is refused, and a look whose request is closed is ended", { timeout: 30000 }, async function (t) {
+  var url = await H.halfWay(t);
+  H.repos["o/slow"] = url;
+  var running = [H.look("o/slow", "demo"), H.look("o/slow", "demo")];
+  await wait(1000);
+  var third = await H.look("o/slow", "demo");
+  assert.equal(third.status, 429, third.body.error);
+  assert.match(third.body.error, /try again in a moment/i);
+  assert.ok(H.processesNaming(url).length > 0, "two looks are running");
+
+  running.forEach(function (look) { look.close(); });
+  await Promise.all(running);
+  await wait(200);
+  assert.deepEqual(H.processesNaming(url), []);
+  assert.deepEqual(H.leftFolders(), []);
+  H.repos["o/slow"] = H.repos["o/look0"];
+  assert.equal((await H.look("o/slow", "demo")).status, 200, "their places are free again");
+});

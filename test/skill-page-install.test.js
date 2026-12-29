@@ -7,7 +7,6 @@ var H = require("./helpers/skill-repo");
 var test = require("node:test");
 var assert = require("node:assert/strict");
 var fs = require("fs");
-var http = require("http");
 var path = require("path");
 
 var source = H.sourceModule();
@@ -77,18 +76,6 @@ function assertPlaced(base, commitFiles) {
   });
 });
 
-// A server that answers a fetch and then says nothing more.
-function halfWay(t) {
-  var server = http.createServer(function (req, res) {
-    res.writeHead(200, { "Content-Type": "application/x-git-upload-pack-advertisement" });
-    res.write("001e# service=git-upload-pack\n");
-  });
-  t.after(function () { server.closeAllConnections(); server.close(); });
-  return new Promise(function (resolve) {
-    server.listen(0, "127.0.0.1", function () { resolve("http://127.0.0.1:" + server.address().port + "/o/r.git"); });
-  });
-}
-
 var NOTHING = [
   { name: "the commit cannot be fetched any more", error: /could not fetch the commit/i,
     body: function () { return { commit: "0".repeat(40) }; } },
@@ -96,7 +83,8 @@ var NOTHING = [
     body: function (r) { fs.rmSync(path.join(r.dir, "skills"), { recursive: true }); return { commit: H.commit(r.dir, {}) }; } },
   { name: "the network fails half way", error: /could not fetch the commit.*longer than/i,
     set: async function (t) {
-      var url = await halfWay(t);
+      var url = await H.halfWay(t);
+      t.after(function () { assert.deepEqual(H.processesNaming(url), [], "git and its helper are gone"); });
       var ms = source.LIMITS.fetchMs;
       source.LIMITS.fetchMs = 1500;
       t.after(function () { source.LIMITS.fetchMs = ms; });
@@ -135,6 +123,7 @@ NOTHING.forEach(function (row, i) {
     assert.match(out.error, row.error);
     assert.deepEqual(H.snapshot(path.join(p.cwd, ".agents")), before);
     assert.deepEqual(recordOf(p.cwd), recorded);
+    assert.deepEqual(H.leftFolders(), []);
   });
 });
 

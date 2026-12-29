@@ -59,6 +59,11 @@ function newWorld(over) {
   }, over || {});
 }
 
+// A faked child has a made-up pid: ending "its" process group must not reach
+// whatever group of the host happens to have that number.
+var realKill = process.kill;
+process.kill = function () { return W ? true : realKill.apply(process, arguments); };
+
 var realGetgroups = process.getgroups;
 process.getgroups = function () {
   return W ? W.daemonGroups.slice() : realGetgroups.apply(process, arguments);
@@ -416,6 +421,7 @@ function skillSourceRound(user) {
   var res = { status: null, body: "" };
   var done = new Promise(function (resolve) {
     res.writeHead = function (s) { res.status = s; };
+    res.on = function () {};
     res.end = function (b) { res.body = String(b || ""); resolve(res); };
   });
   if (!routes.handleRequest({ method: "GET", url: url }, res, url)) return Promise.resolve({ status: 404, body: "" });
@@ -547,14 +553,14 @@ var SPAWN_SITES = [
     },
   },
   {
-    id: "skill install", want: process.execPath,
+    id: "skill install", want: process.execPath, spawnExit: true,
     drive: async function (acct) {
       var res = await httpRound(ctxFor(true), "POST", "/api/install-skill", userOf(acct), installOf("global"));
       return { refused: refusalOf(res) };
     },
   },
   {
-    id: "skill source", want: process.execPath, output: '{"done":{"files":[]}}',
+    id: "skill source", want: process.execPath, spawnExit: true,
     drive: async function (acct) {
       return { refused: refusalOf(await skillSourceRound(userOf(acct))) };
     },
@@ -1388,7 +1394,7 @@ test("AC7 os-users off: a terminal gets no uid, gid or account environment", asy
 });
 
 test("AC7 os-users off: a skill install and a project clone keep the daemon's identity and environment", async function () {
-  W = newWorld({});
+  W = newWorld({ spawnExit: true });
   try {
     var res = await httpRound(ctxFor(false), "POST", "/api/install-skill", { id: "u1", role: "admin", username: "a" }, installOf("project"));
     assert.equal(res.status, 200);

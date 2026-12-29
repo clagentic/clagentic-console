@@ -102,6 +102,7 @@ function request(method, url, user, body) {
   var res = { status: null, body: "" };
   res.done = new Promise(function (resolve) {
     res.writeHead = function (status) { res.status = status; };
+    res.on = function (event, fn) { if (event === "close") res.close = fn; };
     res.end = function (text) { res.body = text ? String(text) : ""; resolve(res); };
   });
   return { req: req, res: res };
@@ -158,7 +159,33 @@ function look(source, skill, user) {
   var url = "/api/skills/source?source=" + encodeURIComponent(source) + "&skill=" + encodeURIComponent(skill);
   var round = request("GET", url, user);
   if (!routes.handleRequest(round.req, round.res, url)) return Promise.resolve({ status: 404, body: {} });
-  return round.res.done.then(function (res) { return { status: res.status, body: JSON.parse(res.body) }; });
+  var answered = round.res.done.then(function (res) { return { status: res.status, body: JSON.parse(res.body) }; });
+  // As a browser that goes away before the answer.
+  answered.close = function () { if (round.res.close) round.res.close(); };
+  return answered;
+}
+
+// A server that answers a fetch and then says nothing more.
+function halfWay(t) {
+  var server = require("http").createServer(function (req, res) {
+    res.writeHead(200, { "Content-Type": "application/x-git-upload-pack-advertisement" });
+    res.write("001e# service=git-upload-pack\n");
+  });
+  t.after(function () { server.closeAllConnections(); server.close(); });
+  return new Promise(function (resolve) {
+    server.listen(0, "127.0.0.1", function () { resolve("http://127.0.0.1:" + server.address().port + "/o/r.git"); });
+  });
+}
+
+// The processes whose command line names `text`: git and the helpers it starts.
+function processesNaming(text) {
+  return fs.readdirSync("/proc").filter(function (pid) {
+    if (!/^\d+$/.test(pid)) return false;
+    try { return fs.readFileSync("/proc/" + pid + "/cmdline", "utf8").indexOf(text) !== -1; } catch (e) {
+      if (e.code === "ENOENT" || e.code === "ESRCH") return false;
+      throw e;
+    }
+  });
 }
 
 // The temporary folders of looks and installs that are still there.
@@ -189,5 +216,5 @@ function snapshot(dir) {
 module.exports = {
   SANDBOX: SANDBOX, HOME: HOME, asked: asked, repos: repos,
   git: git, commit: commit, repo: repo, skillMd: skillMd, addOddEntries: addOddEntries,
-  leftFolders: leftFolders, sourceModule: sourceModule, project: project, look: look, snapshot: snapshot,
+  leftFolders: leftFolders, halfWay: halfWay, processesNaming: processesNaming, sourceModule: sourceModule, project: project, look: look, snapshot: snapshot,
 };
