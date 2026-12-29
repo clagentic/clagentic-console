@@ -223,6 +223,14 @@ var FOUND = [
       t.after(function () { fs.rmSync(config); });
     },
     placed: [".gitattributes", "SKILL.md"] },
+  { name: "AC3 what is left out counts towards the limit of files",
+    files: { "skills/demo/SKILL.md": H.skillMd("demo"), "skills/demo/a": { link: "x" }, "skills/demo/b": { link: "y" } },
+    set: function (t) {
+      var files = source.LIMITS.files;
+      source.LIMITS.files = 2;
+      t.after(function () { source.LIMITS.files = files; });
+    },
+    error: /more than 2 files/ },
 ];
 
 FOUND.forEach(function (row, i) {
