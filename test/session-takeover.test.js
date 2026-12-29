@@ -125,9 +125,10 @@ Object.keys(MESSAGES).forEach(function (name) {
     ada.send({ type: "schedule_message", text: "later " + name, resetsAt: when });
     await idle();
     var before = { history: session.history.length, disk: stored("write", session), title: session.title, images: imagesOf("write") };
-    var question = await ask(ada, Object.assign({ type: "message", vendor: "claude", messageId: "11111111-1111-4111-8111-111111111111" }, MESSAGES[name]), "session_unowned");
+    var question = await ask(ada, Object.assign({ type: "message", vendor: "claude", messageId: "11111111-1111-4111-8111-111111111111", sendId: "sent-" + name }, MESSAGES[name]), "session_unowned");
     await idle();
     assert.equal(question.localId, session.localId);
+    assert.equal(question.sendId, "sent-" + name, "the answer names the message it answers");
     assert.equal(question.processing, false);
     assert.deepEqual(question.scheduled.map(function (s) { return s.text; }), ["later " + name]);
     assert.equal(session.ownerId, null);

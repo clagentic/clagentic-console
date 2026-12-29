@@ -934,9 +934,25 @@ function attach(env, name) {
   env.paste([], name.repeat(200));
 }
 
+var NOT_SENT_SAID = "This session belongs to nobody, so your message was not sent.";
+var SEND_AGAIN_SAID = NOT_SENT_SAID + " Send it again to take the session over.";
+var TWO = ["first words", "second words"];
+var BOTH_BACK = "first words\n\nsecond words\n\na later draft";
+
+// `then` is what reaches the page, in order: "done" ends the turn, a number answers
+// that message by its name, "unnamed" and "unknown" answer without a name the page
+// holds. `running`: sent into a turn, so drawn as queued. `asked`: the page learns
+// that the session is nobody's before the draft, which is then asked about.
 var HELD_UNASKED = [
-  { name: "a message", typed: ["first words"], back: "first words\n\na later draft" },
-  { name: "two sent quickly", typed: ["first words", "second words"], back: "first words\n\nsecond words\n\na later draft" },
+  { name: "a message", typed: ["first words"], then: ["done", 0], back: "first words\n\na later draft" },
+  { name: "two sent quickly, the turn ending before the answers", typed: TWO, then: ["done", 0, 1], back: BOTH_BACK },
+  { name: "two, the turn ending between the answers", typed: TWO, then: [0, "done", 1], back: BOTH_BACK },
+  { name: "two, the turn ending after the answers", typed: TWO, then: [0, 1, "done"], back: BOTH_BACK },
+  { name: "only the later of two is held back", typed: TWO, then: ["done", 1], back: "second words\n\na later draft", names: ["second words"] },
+  { name: "an answer without a name", typed: ["first words"], then: ["done", "unnamed"], back: "a later draft", names: [], said: [NOT_SENT_SAID] },
+  { name: "an answer naming a message the page does not hold", typed: ["first words"], then: ["unknown"], back: "a later draft", names: [], said: [NOT_SENT_SAID] },
+  { name: "an earlier one answered while a question is open about another", typed: ["first words"], asked: true, then: [1, 0], back: "first words\n\na later draft", said: [NOT_SENT_SAID] },
+  { name: "one drawn as queued", typed: ["first words"], running: true, then: ["done", 0], back: "first words\n\na later draft" },
 ];
 
 HELD_UNASKED.forEach(function (row) {
@@ -944,7 +960,7 @@ HELD_UNASKED.forEach(function (row) {
     var env = await setup(CAN_CANCEL);
     var takeover = await import(dom.moduleUrl("session-takeover.js"));
     takeover.handleTakeoverSessionShown({ needsOwner: false });
-    env.store.set({ processing: false });
+    env.store.set({ processing: !!row.running });
     env.input.clearPendingImages();
     var originalReader = global.FileReader;
     global.FileReader = function () {
@@ -958,16 +974,28 @@ HELD_UNASKED.forEach(function (row) {
     env.ctx.inputEl.value = "a later draft";
     attach(env, "since");
     global.FileReader = originalReader;
-    // The server answers each message it held back.
-    // A turn that ends before the answers are in takes nothing from the page.
-    takeover.handleTakeoverTurnEnded();
-    chat(env).forEach(function (frame) { takeover.handleSessionUnowned({ localId: env.sid, sendId: frame.sendId, processing: false, scheduled: [] }); });
+    if (row.asked) {
+      env.store.set({ sessionNeedsOwner: true });
+      env.input.sendMessage();
+    }
+    var frames = chat(env);
+    row.then.forEach(function (step) {
+      if (step === "done") return takeover.handleTakeoverTurnEnded();
+      var sendId = step === "unnamed" ? undefined : step === "unknown" ? "not-held" : frames[step].sendId;
+      takeover.handleSessionUnowned({ localId: env.sid, sendId: sendId, processing: false, scheduled: [] });
+    });
     assert.equal(env.ctx.inputEl.value, row.back);
-    assert.equal(env.notes.length, 1, "said once");
-    // What is attached shows in what the composer sends next.
-    env.input.sendMessage();
-    var next = chat(env)[chat(env).length - 1];
-    var names = row.typed.concat("since");
+    assert.deepEqual(env.notes, row.said || [SEND_AGAIN_SAID], "said once");
+    assert.deepEqual(queuedTexts(), [], "nothing still drawn as queued");
+    // What is attached shows in what the composer sends next, after a yes where asked.
+    if (row.asked) {
+      click(".confirm-ok");
+      takeover.handleSessionHasOwner({ localId: env.sid, mine: true });
+    } else env.input.sendMessage();
+    assert.equal(chat(env).length, frames.length + 1, "sent once");
+    var next = chat(env)[frames.length];
+    var names = row.names ? row.names.concat("since") : row.typed.concat("since");
+    assert.equal(next.text, row.back);
     assert.deepEqual(next.pastes, names.map(function (name) { return name.repeat(200); }));
     assert.deepEqual(next.images.map(function (image) { return Buffer.from(image.data, "base64").toString(); }), names);
     takeover.handleTakeoverSessionShown({ needsOwner: false });
