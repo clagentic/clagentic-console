@@ -130,6 +130,7 @@ NOTHING.forEach(function (row, i) {
 var GOOD = { source: "o/refused", skill: "demo", commit: "a".repeat(40), scope: "project" };
 var REFUSED = [
   { name: "no commit, as a page from before the update asks", body: { url: "https://github.com/o/refused", commit: undefined, source: undefined }, error: /reload the page/i },
+  { name: "a commit inside a list", body: { commit: ["a".repeat(40)] }, error: /commit/i },
   { name: "a short commit", body: { commit: "abc1234" }, error: /commit/i },
   { name: "a branch name for the commit", body: { commit: "main" }, error: /commit/i },
   { name: "a source with a third part", body: { source: "o/r/tree" }, error: /owner\/repository/ },
@@ -167,6 +168,7 @@ test("AC7 a folder and a link of the same name are replaced; AC8 a folder the co
   var made = path.join(other.cwd, AGENTS);
   fs.mkdirSync(made, { recursive: true });
   fs.mkdirSync(path.join(other.cwd, CLAUDE), { recursive: true });
+  fs.writeFileSync(path.join(other.cwd, CLAUDE, "SKILL.md"), "made by hand\n");
   var gone = await other.call("POST", "/api/uninstall-skill", { skill: "demo", scope: "project" });
   assert.equal(gone.status, 200, gone.body);
   assert.ok(fs.existsSync(made));
@@ -191,6 +193,8 @@ var MARKER = path.join(H.SANDBOX, "a-program-of-the-repository-ran");
 var FOUND = [
   { name: "AC5 a folder with another name than the skill",
     files: { "a/other/SKILL.md": H.skillMd("demo"), "a/demo/SKILL.md": H.skillMd("not-demo") }, placed: ["SKILL.md"] },
+  { name: "AC5 a comment behind the name is not part of it",
+    files: { "a/SKILL.md": "---\nname: demo # the one\n---\n" }, placed: ["SKILL.md"] },
   { name: "AC5 a skill at the root of its repository",
     files: { "SKILL.md": H.skillMd("demo"), "src/x.js": "1\n" }, placed: ["SKILL.md", "src", "src/x.js"] },
   { name: "AC5 two skills of one name",
@@ -233,10 +237,22 @@ FOUND.forEach(function (row, i) {
     else assert.equal(out.success, true, out.error);
     assert.deepEqual(Object.keys(H.snapshot(path.join(p.cwd, AGENTS))).sort(), row.placed || []);
     assert.ok(!fs.existsSync(MARKER));
+    assert.ok(!fs.existsSync(path.join(p.cwd, AGENTS, "..", "evil")), "nothing beside the skill's folder");
   });
 });
 
-test("AC3 two installs of one skill into one place at once are done one after the other", async function () {
+test("AC3 two installs of one skill into one place at once are done one after the other", async function (t) {
+  var childProcess = require("child_process");
+  var spawn = childProcess.spawn;
+  var running = 0;
+  var most = 0;
+  childProcess.spawn = function () {
+    var child = spawn.apply(this, arguments);
+    most = Math.max(most, ++running);
+    child.on("close", function () { running--; });
+    return child;
+  };
+  t.after(function () { childProcess.spawn = spawn; });
   var r = H.repo("o/twice", skillFiles());
   var p = H.project("twice");
   var want = { source: "o/twice", skill: "demo", commit: r.head, scope: "project" };
@@ -247,6 +263,25 @@ test("AC3 two installs of one skill into one place at once are done one after th
     assert.deepEqual(ends.map(function (msg) { return msg.error || msg.success; }), [true, true]);
     assertPlaced(p.cwd, skillFiles());
   }
+  assert.equal(most, 1, "one process at a time");
+});
+
+test("AC7 AC8 what is not a skill is neither replaced nor removed, also behind a linked folder", async function () {
+  var r = H.repo("o/own", skillFiles());
+  var p = H.project("own");
+  var theirs = path.join(p.cwd, "elsewhere", "demo");
+  fs.mkdirSync(theirs, { recursive: true });
+  fs.writeFileSync(path.join(theirs, "keep.txt"), "mine\n");
+  fs.mkdirSync(path.join(p.cwd, ".claude"));
+  fs.symlinkSync(path.join("..", "elsewhere"), path.join(p.cwd, ".claude", "skills"));
+  var before = H.snapshot(p.cwd);
+  var out = await p.install({ source: "o/own", skill: "demo", commit: r.head, scope: "project" });
+  assert.equal(out.success, false);
+  assert.ok(out.error.indexOf(path.join(p.cwd, CLAUDE)) !== -1, out.error);
+  var gone = await p.call("POST", "/api/uninstall-skill", { skill: "demo", scope: "project" });
+  assert.equal(gone.status, 500, gone.body);
+  assert.match(JSON.parse(gone.body).error, /not a skill/);
+  assert.deepEqual(H.snapshot(p.cwd), before);
 });
 
 test("AC7 AC8 a skill only in .agents/skills is listed; the console takes it away only when it made it", async function () {
