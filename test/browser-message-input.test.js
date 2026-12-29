@@ -160,10 +160,13 @@ test("an error while a message is handled is logged and answered, and the consol
     lines.length = 0;
     var reply = await ask(alice, { type: cases[i].type, raise: true, text: TEXT }, ofType("error"));
     assert.deepEqual(reply, { type: "error", text: FAILED }, "case #" + i);
-    assert.equal(lines.length, 1, "case #" + i);
-    assert.match(lines[0], /project=shared client=\S+ type=(\S+) error=Error: handler failed with a second line/);
-    assert.equal(lines[0].match(/ type=(\S+)/)[1], cases[i].logged, "case #" + i);
-    assert.ok(!/[\r\n]/.test(lines[0]) && !lines[0].includes(TEXT), "case #" + i);
+    // Other parts of the process may write to the error log at any time.
+    var failed = lines.filter(function (l) { return l.startsWith("[project-connection] message failed: "); });
+    assert.equal(failed.length, 1, "case #" + i);
+    assert.match(failed[0], /project=shared client=\S+ type=(\S+) error=Error: handler failed with a second line/);
+    assert.equal(failed[0].match(/ type=(\S+)/)[1], cases[i].logged, "case #" + i);
+    assert.ok(!/[\r\n]/.test(failed[0]), "case #" + i);
+    assert.ok(lines.every(function (l) { return !l.includes(TEXT); }), "case #" + i);
   }
   await caughtUp(alice);
   await caughtUp(bob);

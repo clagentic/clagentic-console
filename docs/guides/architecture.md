@@ -1453,6 +1453,20 @@ The helper is wired into every icon render site: `sidebar-projects.js`, `app-hom
 
 `app-home-hub.js` previously interpolated `proj.icon` directly into `innerHTML`. That site now uses DOM API with `renderProjectIcon`, eliminating the stored-XSS vector.
 
+## The CA certificate offered to a new device
+
+A phone or another computer shows warnings for a certificate made by mkcert until it trusts the CA that issued it. The console offers that CA certificate for download (`lib/ca-certificate.js`).
+
+**Where it comes from.** It is mkcert's `rootCA.pem`. When the command line makes or checks the console's certificate, it saves that file's path in `daemon.json` as `caPath`. Without a saved path (a config written by an earlier release, started as a service) the daemon looks where mkcert keeps its CA by default: `CAROOT` if set, else the `mkcert` folder below `LocalAppData` on Windows, `XDG_DATA_HOME`, `~/Library/Application Support` on macOS, or `~/.local/share`. The daemon never calls mkcert.
+
+**When it is offered.** The daemon decides once, at start. It offers the certificate only if the daemon ends TLS itself, `trustedProxy` is not set, and the file holds a CA certificate that issued the certificate in use (`certs/cert.pem`), by name and by signature. Otherwise it starts without it: no download, no fingerprint, no certificate step on the setup page and no "Trust Certificate" guide. It logs one line with the reason when a path was saved, or when the certificate in use names mkcert as its issuer and no CA was found.
+
+**What is served.** `/ca/download` answers, without a sign-in, on the HTTPS port and on the plain setup port (the next one up). The answer is the first certificate in the file, parsed and written out again as PEM, never the file itself, so a key or further certificates beside it do not go out.
+
+**What the check is for.** A device that does not trust the console yet gets the file over a connection it cannot verify, plain HTTP or HTTPS with warnings, so someone on the network path could replace it. Before trusting the certificate, its owner compares the SHA-256 fingerprint the device shows with one read over another way.
+
+**Where the fingerprint stands.** The command line prints it at a headless start (also when the daemon already runs) and in the Settings view of its menu. The signed-in Server Settings show it below HTTPS, to administrators. `get_status` carries it as `caFingerprint`; the `info` message to pages says only that there is a certificate (`hasCaCert`). The setup page and the guide name the check and these places and print no fingerprint: what they show arrives over the very connection in question.
+
 ## Effective external protocol vs. daemon-internal TLS (lr-20e71c)
 
 `tlsOptions` (`lib/daemon.js`) means one specific thing: the daemon itself is
