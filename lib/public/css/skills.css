@@ -517,6 +517,25 @@
 .skills-files li > :first-child { min-width: 0; }
 .skills-files li > :last-child { flex-shrink: 0; color: var(--text-muted); }
 
+.skills-raw {
+  max-height: 60vh;
+  overflow: auto;
+  margin: 0;
+  padding: var(--space-5);
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-4);
+  font-family: "Roboto Mono", monospace;
+  font-size: var(--font-size-sm);
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Marked by weight and outline as well as colour. */
+.skills-raw mark { font-weight: 700; text-decoration: underline; outline: 2px solid currentColor; }
+.skills-unseen { border: 1px dashed currentColor; border-radius: var(--radius-2); }
+
 /* Platform list */
 .skills-platform-list {
   display: flex;
@@ -788,7 +807,8 @@
   .skills-detail-main { flex: none; overflow: visible; }
   .skills-detail-sidebar { flex: none; overflow: visible; }
   .skills-detail-main > .skills-detail-md-wrap { flex: none; overflow: visible; }
-  .skills-detail-md { max-height: 40vh; overflow-y: auto; }
+  .skills-detail-md,
+  .skills-raw { max-height: 40vh; overflow-y: auto; }
   .skills-install-box { order: -1; flex-basis: 100%; }
   .skills-files summary,
   .skills-install-btn { min-height: 44px; }

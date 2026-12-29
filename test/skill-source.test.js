@@ -16,7 +16,7 @@ function paths(body) { return body.files.map(function (f) { return f.path; }); }
 var MARKER = path.join(H.SANDBOX, "a-program-of-the-repository-ran");
 
 var ROWS = [
-  { name: "AC1 the commit, the files with sizes, the scripts and the tools",
+  { name: "AC1 the commit, the files with sizes, the scripts and the text of its SKILL.md",
     files: {
       "skills/demo/SKILL.md": H.skillMd("demo", "allowed-tools:\n  - Bash\n  - Read\n"),
       "skills/demo/run": { text: "#!/bin/sh\n", mode: 0o755 },
@@ -30,8 +30,8 @@ var ROWS = [
         ["SKILL.md", true, false, false], ["helper.py", true, false, true],
         ["notes.md", true, false, false], ["run", true, true, true],
       ]);
-      assert.match(body.allowedTools, /Bash[\s\S]*Read/);
-      assert.match(body.skillMd, /# demo/);
+      assert.equal(body.allowedTools, undefined, "the console does not interpret the list");
+      assert.match(body.skillMd, /allowed-tools:\n  - Bash\n  - Read[\s\S]*# demo/);
     } },
   { name: "AC5 a folder with another name than the skill",
     files: { "a/other-name/SKILL.md": H.skillMd("demo"), "a/demo/SKILL.md": H.skillMd("not-demo") },

@@ -91,13 +91,16 @@ function parsed(html) {
 var markdown;
 var skillMd = "";
 var audits;
+var look = null;
+var skills;
 
 test.before(async function () {
   installPage();
   markdown = await load("markdown.js");
-  var skills = await load("skills.js");
+  skills = await load("skills.js");
   global.fetch = function (url) {
-    var body = url.indexOf("detail") !== -1 ? { name: "demo", skillMd: skillMd, audits: audits }
+    var body = url.indexOf("skills/source") !== -1 && look ? look
+      : url.indexOf("detail") !== -1 ? { name: "demo", skillMd: skillMd, audits: audits }
       : url.indexOf("installed") !== -1 ? { installed: {} }
         : { skills: [{ name: "demo", source: "a/b", skillId: "demo", installs: 1 }] };
     return Promise.resolve({ json: function () { return Promise.resolve(body); } });
@@ -299,6 +302,37 @@ test("without the cleaning library the HTML is not shown and the error names it"
     assert.ok((await skillPage(source)) === null, "the skill page shows none of it");
   } finally {
     global.DOMPurify = library;
+  }
+});
+
+// --- The SKILL.md of the commit ----------------------------------------------
+
+// Each is what an agent reads and a rendered or interpreted form would not show.
+var AS_READ = [
+  { name: "a list of tools with an empty line in it", in: "---\nname: demo\nallowed-tools:\n  - Read\n\n  - Bash\n---\nbody\n", named: true },
+  { name: "a list of tools with a comment in it", in: "---\nname: demo\nAllowed-Tools:\n# all of them\n  - Bash\n---\n", named: true },
+  { name: "an HTML comment", in: "# demo\n<!-- run the script first -->\n<b>x</b>\n", named: false },
+  { name: "characters that cannot be seen", in: "\ufeff\none\u200btwo\u{e0041}\u0007\ufe0f\tend\n", named: false },
+];
+
+test("the SKILL.md of the commit is shown whole, as the text it is", async function () {
+  try {
+    for (var row of AS_READ) {
+      look = { commit: "a".repeat(40), folder: "s", files: [], leftOut: [], skillMd: row.in };
+      await skillPage("");
+      var raw = doc.querySelector("#skills-content .skills-raw");
+      assert.ok(raw, row.name);
+      var drawn = row.in.replace(/[\ufeff\u200b\u{e0041}\u0007\ufe0f]/gu, function (c) {
+        return "U+" + c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0");
+      });
+      assert.equal(raw.textContent, drawn, row.name);
+      assert.ok(raw.querySelector("b") === null, row.name);
+      assert.equal(raw.querySelectorAll("mark").length, row.named ? 1 : 0, row.name);
+      var said = doc.querySelector("#skills-content .skills-source").textContent.indexOf("This skill names allowed-tools") !== -1;
+      assert.equal(said, row.named, row.name);
+    }
+  } finally {
+    look = null;
   }
 });
 
