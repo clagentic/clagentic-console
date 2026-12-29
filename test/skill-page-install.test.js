@@ -236,14 +236,15 @@ FOUND.forEach(function (row, i) {
   });
 });
 
-test("AC3 two installs of one skill into one place at once lose nothing", async function () {
+test("AC3 two installs of one skill into one place at once are done one after the other", async function () {
   var r = H.repo("o/twice", skillFiles());
   var p = H.project("twice");
   var want = { source: "o/twice", skill: "demo", commit: r.head, scope: "project" };
   for (var i = 0; i < 4; i++) {
     var round = await Promise.all([p.call("POST", "/api/install-skill", want), p.call("POST", "/api/install-skill", want)]);
     assert.deepEqual(round.map(function (res) { return res.status; }), [200, 200]);
-    await p.ended(2 * (i + 1));
+    var ends = (await p.ended(2 * (i + 1))).slice(2 * i);
+    assert.deepEqual(ends.map(function (msg) { return msg.error || msg.success; }), [true, true]);
     assertPlaced(p.cwd, skillFiles());
   }
 });

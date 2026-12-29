@@ -131,9 +131,10 @@ function project(name) {
     if (found) return Promise.resolve(found);
     return new Promise(function (resolve) { waiting.push(resolve); }).then(function () { return installed(from); });
   }
-  // Resolves when `count` installs have ended.
+  // Resolves to the ends of the installs when there are `count` of them.
   function ended(count) {
-    if (sent.filter(function (m) { return m.type === "skill_installed"; }).length >= count) return Promise.resolve();
+    var ends = sent.filter(function (m) { return m.type === "skill_installed"; });
+    if (ends.length >= count) return Promise.resolve(ends);
     return new Promise(function (resolve) { waiting.push(resolve); }).then(function () { return ended(count); });
   }
   return {
