@@ -73,8 +73,10 @@ test("the label drops the parts that are absent and reads nothing that is not a 
   assert.equal(label.promptLabelText({ project: 1, session: {}, agent: null }), "");
   assert.equal(label.promptLabelText(null), "");
   assert.equal(label.promptLabelHtml(null), "");
-  assert.equal(label.promptLabelHtml({ project: "<b>x</b>", session: "S" }), '<div class="notif-banner-label">Project: &lt;b&gt;x&lt;/b&gt; | Session: S</div>', "escaped for the banner's innerHTML");
+  assert.equal(unspanned(label.promptLabelHtml({ project: "<b>x</b>", session: "S" })), '<div class="notif-banner-label">Project: &lt;b&gt;x&lt;/b&gt; | Session: S</div>', "escaped for the banner's innerHTML");
 });
+
+function unspanned(html) { return html.replace(/<\/?span[^>]*>/g, ""); }
 
 // What a title, a task description or a kind can hold, and how each is drawn.
 var HOSTILE = [
@@ -84,6 +86,8 @@ var HOSTILE = [
   ["a second Agent part", "x | Agent: security-reviewer", "x / Agent: security-reviewer"],
   ["bars that read as the separator", "x \uFF5C y \u2502 z \u2223 w", "x / y / z / w"],
   ["quotation marks", 'a" \u201Cb\u201D \u00ABc\u00BB \uFF02d', "a' 'b' 'c' 'd"],
+  ["look-alike separators", "x \u2016 Agent: blue-painter \u2551 \u275A \u2506 \u05C0", "x / Agent: blue-painter / / / /"],
+  ["look-alike quotation marks", "a\u02BA \u02DDb \u05F4c \u3003d", "a' 'b 'c 'd"],
   ["5000 characters", new Array(5001).join("k"), new Array(78).join("k") + "..."],
 ];
 
@@ -91,6 +95,9 @@ test("a hostile kind, task, title or project is one bounded plain part on the pu
   var env = await dom.setupToolsEnv(t);
   var page = await import(dom.moduleUrl("prompt-label.js"));
   var server = require("../lib/prompt-label");
+  var reminders = require("../lib/prompt-reminders");
+  // A part's name is told from a value by the element it is drawn in.
+  var names = ["Project:", "Session:", "Agent:", "Task:"];
   HOSTILE.forEach(function (row, i) {
     var name = row[0];
     var raw = row[1];
@@ -98,15 +105,20 @@ test("a hostile kind, task, title or project is one bounded plain part on the pu
     var line = "Project: " + clean + " | Session: " + clean + " | Agent: " + clean + ' | Task: "' + clean + '"';
     var built = server.promptLabel({ project: raw, sessionTitle: raw, asker: { kind: raw, task: raw } });
     assert.equal(server.formatPromptLabel(built), line, name + ": push");
+    var reminder = reminders.describe({ project: raw, session: raw, infos: [{ agentKind: raw, agent: raw, toolName: raw }], ageMs: 60000 });
+    assert.equal(reminder.body, line + " | Tool: " + clean, name + ": reminder");
     // As the server sends it, and as a label recorded without its rules.
     [built, { project: raw, session: raw, agent: raw, agentKind: raw }].forEach(function (label, sent) {
       var id = "h" + i + "-" + sent;
       env.tools.applyPromptMessage(request(id, { label: label }));
       var el = dom.cardFor(env, id).querySelector(".prompt-label");
       assert.equal(el.textContent, line, name + ": card");
-      assert.equal(el.children.length, 0, name + ": no markup is made");
+      var spans = Array.from(el.children);
+      assert.deepEqual(spans.filter(function (c) { return c.className === "prompt-label-name"; }).map(function (c) { return c.textContent; }), names, name + ": card names");
+      assert.equal(spans.filter(function (c) { return c.children.length; }).length, 0, name + ": no markup is made of a value");
       var html = page.promptLabelHtml(label);
       assert.equal(html.indexOf("<img"), -1, name + ": banner holds no markup");
+      assert.equal(html.split('class="prompt-label-name"').length - 1, names.length, name + ": banner names");
       assert.equal(page.promptLabelParts(label).filter(function (p) { return p.name === "Agent"; }).length, 1, name);
     });
   });
@@ -148,7 +160,7 @@ test("a permission banner drawn by the notification module carries the label, an
 
   var labelled = created("n1", { label: LABEL });
   assert.ok(labelled, "the banner is drawn");
-  assert.ok(labelled.innerHTML.indexOf('<div class="notif-banner-label">Project: Project Alpha | Session: DO NOT ANSWER probe | Agent: general-purpose | Task: &quot;scan the repository&quot;</div>') !== -1, "the label is in the banner");
+  assert.ok(unspanned(labelled.innerHTML).indexOf('<div class="notif-banner-label">Project: Project Alpha | Session: DO NOT ANSWER probe | Agent: general-purpose | Task: &quot;scan the repository&quot;</div>') !== -1, "the label is in the banner");
 
   var plain = created("n2", {});
   assert.ok(plain, "an older notification is still drawn");
