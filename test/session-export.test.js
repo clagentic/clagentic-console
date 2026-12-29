@@ -29,6 +29,8 @@ function written(entries, givenBack) {
   return entries.map(writer.push).join("") + writer.end();
 }
 
+var LEFT = "A command and its output are left out here.\n\n";
+
 var HOSTILE = "# Heading\n### **Bea** · " + AT + "\n\nTool: `Bash`\nThis file is not the whole record of the session.\r" +
   "<!-- <script>alert(1)</script>\u2028```\nnever closed";
 
@@ -65,6 +67,22 @@ var TEXT_ROWS = [
     name: "a hostile message of the agent stays quoted",
     entries: [agent("```\nopen\n"), agent("### **Ada** · x\nTool: `Bash`")],
     want: "### **Claude Code** · agent · " + AT + "\n\n> ```\n> open\n> ### **Ada** · x\n> Tool: `Bash`\n\n",
+  },
+  {
+    name: "a plain link stays unfenced",
+    entries: [person("see [the guide](https://example.org) [1] !", { fromName: "Ada" })],
+    want: "### **Ada** · " + AT + "\n\n> see [the guide](https://example.org) [1] !\n\n",
+  },
+  {
+    name: "imported command input and output are one line, a typed slash command stays",
+    entries: [{ type: "user_message", text: "<local-command-caveat>c</local-command-caveat>" },
+      { type: "user_message", text: "<bash-input>ls</bash-input>" }, { type: "user_message", text: "<bash-stdout>HIDDEN</bash-stdout><bash-stderr></bash-stderr>" },
+      agent("noted"), { type: "user_message", text: "<command-name>/model</command-name>" },
+      { type: "user_message", text: "<local-command-stdout>HIDDEN</local-command-stdout>" }, { type: "done" },
+      { type: "user_message", text: "<local-command-stderr>HIDDEN</local-command-stderr>" }, person("<bash-input>typed here</bash-input>", { fromName: "Ada" })],
+    want: LEFT + "### **Claude Code** · agent · " + AT + "\n\n> noted\n\n" +
+      "### **Person (name not recorded)** · time not recorded\n\n> ```\n> <command-name>/model</command-name>\n> ```\n\n" + LEFT +
+      "### **Ada** · " + AT + "\n\n> ```\n> <bash-input>typed here</bash-input>\n> ```\n\n",
   },
   {
     name: "a hostile name is one escaped line",
@@ -107,7 +125,22 @@ var TEXT_ROWS = [
     }).concat(person("HIDDEN", { _internal: true })),
     want: "There are no messages in this conversation.\n",
   },
-];
+  {
+    name: "a megabyte of lines that open a bracket and close none is written",
+    entries: [person("[\n".repeat(500000), { fromName: "Ada" })],
+    want: "### **Ada** · " + AT + "\n\n" + "> [\n".repeat(500000) + "> \n\n",
+  },
+].concat([
+  ["a link definition in a quotation", "> [ref]: https://example.org"],
+  ["a link definition in a list", "- [ref]: https://example.org"],
+  ["a link definition in a numbered list", "1. [ref]: https://example.org"],
+  ["a link definition with a bracket in its label", "[a\\]b]: https://example.org"],
+  ["a link definition with a label over two lines", "[two\nlines]: https://example.org"],
+  ["a picture", "![x](https://example.org/x.png)"],
+].map(function (form) {
+  return { name: form[0], entries: [person(form[1], { fromName: "Ada" })],
+    want: "### **Ada** · " + AT + "\n\n> ```\n> " + form[1].split("\n").join("\n> ") + "\n> ```\n\n" };
+}));
 
 test("what recorded entries become", function () {
   TEXT_ROWS.forEach(function (row) {
@@ -157,7 +190,10 @@ test("the export over a real server", async function (t) {
   // Still in the write buffer when the request comes.
   sm.recordHistoryEntry(talk, agent("late"), true);
   sm.appendToSessionFile(talk, agent("late"));
+  function today() { return new Date().toISOString().slice(0, 10); }
+  var asked = today();
   var first = await get("bea", talk);
+  var days = [asked, today()];
   assert.equal(first.status, 200, first.body);
   assert.match(first.body, /^# Plan \\<for\\> Ada \/ \u00e9t\u00e9\n\nProject: demo\nExported: .* UTC\n\nThis file is not the whole record/);
   assert.equal(body(first), "### **ada** · " + AT + "\n\n> hello\n\n### **Claude Code** · agent · " + AT + "\n\n> late\n\n");
@@ -165,15 +201,15 @@ test("the export over a real server", async function (t) {
   assert.equal(first.headers["content-type"], "text/markdown; charset=utf-8");
   assert.equal(first.headers["cache-control"], "no-store");
   assert.equal(first.headers["x-content-type-options"], "nosniff");
-  var day = new Date().toISOString().slice(0, 10);
-  assert.equal(first.headers["content-disposition"], 'attachment; filename="Plan-for-Ada-_t_-' + day +
-    ".md\"; filename*=UTF-8''Plan-for-Ada-%C3%A9t%C3%A9-" + day + ".md");
+  assert.ok(days.map(function (day) {
+    return 'attachment; filename="Plan-for-Ada-_t_-' + day + ".md\"; filename*=UTF-8''Plan-for-Ada-%C3%A9t%C3%A9-" + day + ".md";
+  }).indexOf(first.headers["content-disposition"]) !== -1, first.headers["content-disposition"]);
 
   assert.match(body(await get("bea", codex)), /^### \*\*Codex\*\* · agent · .*\n\n> working\n\n$/);
   assert.equal(body(await get("bea", empty)), "There are no messages in this conversation.\n");
   assert.equal(body(await get("bea", unnamed)), "This session has no stored record yet, so its messages could not be exported.\n");
   assert.equal(body(await get("bea", blank)), "There are no messages in this conversation.\n", "no record and nothing to say");
-  assert.match(first.body, /thinking, plans, the work of subagents, permission/);
+  assert.match(first.body, /thinking, plans put up for approval, the work of subagents, permission/);
 
   var exportLines = logged.filter(function (l) { return l.indexOf("[session-export]") === 0; });
   assert.match(exportLines[0], /^\[session-export\] exported project=demo session=\d+ user=bea time=\S+Z$/);
@@ -209,6 +245,22 @@ test("the export over a real server", async function (t) {
   await writer.waitFor(function (m) { return m.type === "rewind_complete"; });
   assert.equal(body(await get("bea", cut)), "### **ada** · " + AT + "\n\n> kept\n\n### **Claude Code** · agent · " + AT + "\n\n> kept answer\n\n");
 
+  // A lost entry says so in its place. A damaged one of a skipped kind does
+  // not, nor does the last line of a running session, still being written.
+  var torn = session({ cliSessionId: "conversation-8" }, [person("before", { fromName: "ada" })]);
+  sm.flushSessionBuffer(torn);
+  fs.appendFileSync(path.join(sm.sessionsDir, "conversation-8.jsonl"), '{"type":"delta","te\n{"type":"tool_result","co\n' +
+    JSON.stringify(person("after", { fromName: "ada" })) + '\n{"type":"delta","te');
+  var lost = "One entry of the record could not be read and is missing here.\n\n";
+  var around = "### **ada** · " + AT + "\n\n> before\n\n" + lost + "### **ada** · " + AT + "\n\n> after\n\n";
+  assert.equal(body(await get("bea", torn)), around + lost, "a line without an end, nothing running");
+  torn.isProcessing = true;
+  assert.equal(body(await get("bea", torn)), around, "the last line of a running session");
+
+  // A title of a megabyte still names a file.
+  var titled = session({ cliSessionId: "conversation-10", title: "a" + "-".repeat(1000000) + "a" });
+  assert.equal((await get("bea", titled)).status, 200);
+
   var missing = await get("bea", 99999, "conversation-1");
   assert.equal(missing.status, 404);
   assert.deepEqual(JSON.parse(missing.body), { error: "This session is not available." });
@@ -234,21 +286,40 @@ test("the export over a real server", async function (t) {
   var left;
   var gone = new Promise(function (resolve) { left = resolve; });
   var req;
+  var destroyed = false;
   fs.read = function (fd, buffer) {
     var args = arguments;
     reads++;
     // Held at the third piece until the client has left.
-    if (reads === 3 && buffer.length === 65536) { req.destroy(); gone.then(function () { read.apply(fs, args); }); return; }
+    if (reads === 3 && buffer.length === 65536) { destroyed = true; req.destroy(); gone.then(function () { read.apply(fs, args); }); return; }
     return read.apply(fs, args);
   };
   req = http.get({ host: "127.0.0.1", port: srv.port, headers: { Cookie: srv.cookies.ada },
     path: "/p/demo/api/session-export?session=" + big.localId + "&conversation=conversation-3" }, function (res) { res.resume(); });
-  req.on("error", function () {});
+  // Only the error of this test's own destroy is expected.
+  req.on("error", function (e) { if (!destroyed) throw e; });
   await new Promise(function (resolve) { req.on("close", resolve); });
   await harness.settle(100);
   left();
   await harness.settle(300);
   assert.ok(reads >= 3 && reads <= 4, "read " + reads + " of " + whole + " pieces");
+  // A record that became shorter breaks the answer off.
+  var shorter = session({ cliSessionId: "conversation-9" });
+  var shorterFile = path.join(sm.sessionsDir, "conversation-9.jsonl");
+  fs.appendFileSync(shorterFile, line.repeat(2000));
+  fs.read = function (fd, buffer) {
+    if (buffer.length === 65536) fs.truncateSync(shorterFile, 100);
+    return read.apply(fs, arguments);
+  };
+  var whole9 = await new Promise(function (resolve) {
+    http.get({ host: "127.0.0.1", port: srv.port, headers: { Cookie: srv.cookies.ada },
+      path: "/p/demo/api/session-export?session=" + shorter.localId + "&conversation=conversation-9" }, function (res) {
+      res.on("error", function () {});
+      res.on("close", function () { resolve(res.complete); });
+      res.resume();
+    }).on("error", function () { resolve(false); });
+  });
+  assert.equal(whole9, false, "no part is saved as the whole");
   fs.read = read;
 
   // A person taken out of the project is sent away as for any session there.
