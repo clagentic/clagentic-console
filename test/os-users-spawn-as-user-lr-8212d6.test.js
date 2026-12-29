@@ -406,6 +406,22 @@ function httpRound(ctx, method, url, user, body) {
   return done.then(function () { return res; });
 }
 
+// GET /api/skills/source is a route of the server, not of a project.
+function skillSourceRound(user) {
+  var routes = require("../lib/server-skills").attachSkills({
+    users: { getEffectivePermissions: function () { return { skills: true }; } },
+    osUsers: true, getMultiUserFromReq: function () { return user; },
+  });
+  var url = "/api/skills/source?source=o/r&skill=demo";
+  var res = { status: null, body: "" };
+  var done = new Promise(function (resolve) {
+    res.writeHead = function (s) { res.status = s; };
+    res.end = function (b) { res.body = String(b || ""); resolve(res); };
+  });
+  if (!routes.handleRequest({ method: "GET", url: url }, res, url)) return Promise.resolve({ status: 404, body: "" });
+  return done;
+}
+
 function refusalOf(res) {
   if (res.status !== 403 && res.status !== 500) return null;
   try { return JSON.parse(res.body).error; } catch (e) { return res.body; }
@@ -414,6 +430,10 @@ function refusalOf(res) {
 function fakeWs(user) {
   var ws = { readyState: 1, inbox: [], _clagenticUser: user, send: function (m) { ws.inbox.push(JSON.parse(m)); } };
   return ws;
+}
+
+function installOf(scope) {
+  return { source: "o/r", skill: "demo", commit: "a".repeat(40), scope: scope };
 }
 
 function userOf(acct) {
@@ -527,10 +547,16 @@ var SPAWN_SITES = [
     },
   },
   {
-    id: "skill install", want: "npx", extraEnv: ["npm_config_cache"], spawnExit: true,
+    id: "skill install", want: process.execPath,
     drive: async function (acct) {
-      var res = await httpRound(ctxFor(true), "POST", "/api/install-skill", userOf(acct), { url: "https://example.invalid/r", skill: "demo", scope: "global" });
+      var res = await httpRound(ctxFor(true), "POST", "/api/install-skill", userOf(acct), installOf("global"));
       return { refused: refusalOf(res) };
+    },
+  },
+  {
+    id: "skill source", want: process.execPath, output: '{"done":{"files":[]}}',
+    drive: async function (acct) {
+      return { refused: refusalOf(await skillSourceRound(userOf(acct))) };
     },
   },
   {
@@ -845,7 +871,15 @@ var ACQUIRE_SITES = [
   {
     id: "skill install (POST /api/install-skill)", needsUser: true,
     run: async function (shape) {
-      var res = await httpRound(ctxFor(true), "POST", "/api/install-skill", shape.user, { url: "https://example.invalid/r", skill: "demo", scope: "global" });
+      var res = await httpRound(ctxFor(true), "POST", "/api/install-skill", shape.user, installOf("global"));
+      assertNamed(shape, refusalOf(res));
+      return 0;
+    },
+  },
+  {
+    id: "skill source (GET /api/skills/source)", needsUser: true,
+    run: async function (shape) {
+      var res = await skillSourceRound(shape.user);
       assertNamed(shape, refusalOf(res));
       return 0;
     },
@@ -1354,11 +1388,11 @@ test("AC7 os-users off: a terminal gets no uid, gid or account environment", asy
 });
 
 test("AC7 os-users off: a skill install and a project clone keep the daemon's identity and environment", async function () {
-  W = newWorld({ spawnExit: true });
+  W = newWorld({});
   try {
-    var res = await httpRound(ctxFor(false), "POST", "/api/install-skill", { id: "u1", role: "admin", username: "a" }, { url: "https://example.invalid/r", skill: "demo", scope: "project" });
+    var res = await httpRound(ctxFor(false), "POST", "/api/install-skill", { id: "u1", role: "admin", username: "a" }, installOf("project"));
     assert.equal(res.status, 200);
-    var install = W.calls.filter(function (c) { return c.command === "npx"; })[0];
+    var install = W.calls.filter(function (c) { return c.command === process.execPath; })[0];
     assert.equal(install.options.uid, undefined);
     assert.equal(install.options.gid, undefined);
     assert.equal(install.options.env, undefined, "the daemon's own environment is inherited, as before");
