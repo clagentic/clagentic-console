@@ -847,10 +847,10 @@ test("Up keeps its current behaviour with a draft, queued chat, or nothing queue
 test("Enter is unchanged: it queues a ! line during a turn and does not send now", async function () {
   var env = await setup();
   env.store.set({ processing: true, vendorCapabilities: CAN_STEER });
-  env.ctx.inputEl.value = "hello";
+  env.ctx.inputEl.value = "!ls";
   press(env, { key: "Enter" });
-  assert.equal(frames(env, "message").length, 1);
-  assert.equal(frames(env, "message")[0].sendNow, undefined, "an ordinary send, not send-now");
+  assert.deepEqual(queuedTexts(), ["!ls"]);
+  assert.deepEqual(frames(env, "shell").concat(frames(env, "message")), [], "nothing is sent while the turn runs");
 });
 
 test("one capability table defines Send now per kind: chat, ! and scheduled", async function () {
