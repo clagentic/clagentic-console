@@ -201,6 +201,14 @@ test("the export over a real server", async function (t) {
   var back = session({ cliSessionId: "conversation-6", givenBack: ["m1"] }, [person("never taken", { fromName: "ada", messageId: "m1" })]);
   assert.match(body(await get("bea", back)), /^### \*\*ada\*\* · not taken by the agent, given back · /);
 
+  // A rewind takes its messages out of the record, so out of the file.
+  var cut = session({ cliSessionId: "conversation-7" }, [person("kept", { fromName: "ada" }), { type: "message_uuid", uuid: "u1", messageType: "user" },
+    agent("kept answer"), person("rewound", { fromName: "ada" }), { type: "message_uuid", uuid: "u2", messageType: "user" }, agent("rewound answer")]);
+  writer.send({ type: "switch_session", id: cut.localId });
+  writer.send({ type: "rewind_execute", uuid: "u2", mode: "chat" });
+  await writer.waitFor(function (m) { return m.type === "rewind_complete"; });
+  assert.equal(body(await get("bea", cut)), "### **ada** · " + AT + "\n\n> kept\n\n### **Claude Code** · agent · " + AT + "\n\n> kept answer\n\n");
+
   var missing = await get("bea", 99999, "conversation-1");
   assert.equal(missing.status, 404);
   assert.deepEqual(JSON.parse(missing.body), { error: "This session is not available." });
