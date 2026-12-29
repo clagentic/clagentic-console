@@ -108,8 +108,9 @@ function openSession(server, slug, ownerKey, vendor) {
   return ctx.sm.createSession({ vendor: vendor, ownerId: ownerKey ? server.people[ownerKey].id : null, activate: false });
 }
 
-async function until(read) {
-  for (var i = 0; i < 100; i++) {
+// `limit` is how long to wait, in milliseconds.
+async function until(read, limit) {
+  for (var i = 0; i < (limit || 2000) / 20; i++) {
     var value = read();
     if (value) return value;
     await harness.settle(20);

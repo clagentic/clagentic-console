@@ -226,11 +226,8 @@ test("a test file started by hand keeps itself and what it starts off the caller
   delete env.CLAGENTIC_CONSOLE_TEST_ACCOUNT;
   delete env.CLAGENTIC_CONSOLE_DEV;
 
-  // The files run beside each other, and the slowest takes most of a minute
-  // alone. The limit on the whole run stays above the limit on one file, so that
-  // a file that hangs is reported by name.
-  var run = spawnSync(process.execPath, ["--test", "--test-timeout=180000"].concat(SAFE_BY_HAND),
-    { cwd: REPO, env: env, encoding: "utf8", timeout: 240000, maxBuffer: 64 * 1024 * 1024 });
+  var run = spawnSync(process.execPath, ["--test", "--test-timeout=60000"].concat(SAFE_BY_HAND),
+    { cwd: REPO, env: env, encoding: "utf8", timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
 
   var seen = fs.readFileSync(notes, "utf8").trim().split("\n").map(JSON.parse)
     .filter(function (n) { return n.pid !== run.pid; });

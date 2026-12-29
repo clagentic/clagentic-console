@@ -247,6 +247,8 @@ async function nested(c, dir, addPath) {
   function given(folderPath) {
     return runs().filter(function (line) { return line.split(" ")[1] === folderPath && line.indexOf("u:fa-mem:") !== -1 && line.indexOf("-m") !== -1; });
   }
+  // Past the limit the assertion below says what was run.
+  await until("the run for the nested project", function () { return given(dir).length; }).catch(function () {});
   assert.ok(given(dir).length, "no run for the nested project\n" + runs().join("\n") + "\n" + c.log());
   assert.deepEqual(given(c.dir("outer")), []);
 }

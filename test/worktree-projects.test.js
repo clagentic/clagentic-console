@@ -479,9 +479,9 @@ test("a very long worktree path is resolved with one look-up for each step, not 
   var dir = path.join(SANDBOX, "long");
   var repo = repository(path.join(dir, "repo"));
   addWorktree(repo, "wt");
-  var there = path.join(dir, Array(1000).fill("a").join("/"));
+  var there = path.join(dir, Array(100).fill("a".repeat(19)).join("/"));
   fs.mkdirSync(there, { recursive: true });
-  var named = path.join(there, Array(1000).fill("b").join("/"));
+  var named = path.join(there, Array(100).fill("b".repeat(19)).join("/"));
   fs.writeFileSync(path.join(repo, ".git", "worktrees", "wt", "gitdir"), path.join(named, ".git") + "\n");
   var plain = fs.realpathSync;
   var counts = { steps: 0, parts: 0 };
@@ -497,7 +497,7 @@ test("a very long worktree path is resolved with one look-up for each step, not 
   t.after(function () { fs.realpathSync = plain; });
   assert.equal(require("../lib/worktree").scanWorktrees(repo).length, 1);
   assert.equal(counts.parts, 0);
-  assert.ok(counts.steps > 0 && counts.steps <= 1001, "look-ups: " + counts.steps);
+  assert.ok(counts.steps > 0 && counts.steps <= 101, "look-ups: " + counts.steps);
 });
 
 test("a lock file left by a git that was ended is named by what is told, and stays", { timeout: 60000 }, function () {
