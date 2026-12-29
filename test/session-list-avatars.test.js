@@ -284,6 +284,7 @@ var PERSIST_FAILURE_ROWS = [
   // [url, request body, the users setter that fails to persist]
   ["/api/user/session-list-avatars", { sessionListAvatars: false }, "setSessionListAvatars"],
   ["/api/user/chat-width", { chatWidth: "wide" }, "setChatWidth"],
+  ["/api/user/cursor-sharing", { cursorSharing: false }, "setCursorSharing"],
   ["/api/user/auto-continue", { enabled: true }, "setAutoContinue"],
   ["/api/user/theme-mode", { themeMode: "dark" }, "setThemeMode"],
   ["/api/user/theme-id", { themeId: null }, "setThemeId"],

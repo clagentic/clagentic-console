@@ -238,7 +238,10 @@ test("a test file started by hand keeps itself and what it starts off the caller
     return n.at === (isFile ? "end" : "start") && (n.home === caller.home || n.sudo !== "");
   }).map(function (n) { return path.basename(n.script); });
   assert.deepEqual(Array.from(new Set(saw)).sort(), [], "a test run saw the caller's home");
-  assert.deepEqual(ran.sort(), SAFE_BY_HAND.slice().sort(), "every file ran to its end\n" + run.stdout.slice(-4000));
+  var unfinished = SAFE_BY_HAND.filter(function (f) { return ran.indexOf(f) === -1; }).map(function (f) { return path.basename(f); });
+  var killed = run.error ? run.error.message : run.signal;
+  assert.deepEqual(ran.sort(), SAFE_BY_HAND.slice().sort(), "did not run to its end: " + unfinished.join(", ") +
+    (killed ? " (the run itself was stopped: " + killed + ")" : "") + "\n" + run.stdout.slice(-4000));
   assert.equal(run.status, 0, run.stdout.slice(-4000) + run.stderr);
   assert.equal(run.stdout.indexOf(caller.home), -1, "no line of the run names the caller's home");
   assert.deepEqual(filesUnder(caller.home), caller.files);
