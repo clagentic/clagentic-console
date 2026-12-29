@@ -11,6 +11,7 @@ var assert = require("node:assert/strict");
 var fs = require("node:fs");
 var http = require("node:http");
 var path = require("node:path");
+var standInAdapters = require("./helpers/stand-in-adapters");
 var harness = require("./access-harness");
 
 var TS = Date.UTC(2026, 0, 2, 3, 4);
@@ -172,6 +173,8 @@ test("the export over a real server", async function (t) {
   var logged = [];
   var log = console.log;
   var srv = await harness.start({
+    // A rewind asks the session's agent, installed here or not.
+    beforeServer: function () { standInAdapters(["claude"]); },
     users: [{ key: "ada", username: "ada" }, { key: "bea", username: "bea" }, { key: "cara", username: "cara" }],
     projects: [{ slug: "demo", ownerKey: "ada" }],
     serverOpts: {
@@ -257,7 +260,8 @@ test("the export over a real server", async function (t) {
     agent("kept answer"), person("rewound", { fromName: "ada" }), { type: "message_uuid", uuid: "u2", messageType: "user" }, agent("rewound answer")]);
   writer.send({ type: "switch_session", id: cut.localId });
   writer.send({ type: "rewind_execute", uuid: "u2", mode: "chat" });
-  await writer.waitFor(function (m) { return m.type === "rewind_complete"; });
+  var rewound = await writer.waitFor(function (m) { return /^rewind_(complete|error)$/.test(m.type); });
+  assert.equal(rewound.type, "rewind_complete", rewound.text);
   assert.equal(body(await get("bea", cut)), "### **ada** · " + AT + "\n\n> kept\n\n### **Claude Code** · agent · " + AT + "\n\n> kept answer\n\n");
 
   // A lost entry says so in its place. A damaged one of a skipped kind does
