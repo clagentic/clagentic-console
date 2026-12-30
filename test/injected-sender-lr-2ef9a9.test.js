@@ -57,12 +57,12 @@ test("send-input without --from records an undeclared sender and no name", funct
 test("live injected message reaches clients with sender fields", function () {
   var w = makeProject();
   send(w, { from: "lore-a3" });
-  assert.equal(w.live.length, 1);
-  assert.equal(w.live[0].type, "user_message");
-  assert.equal(w.live[0].senderKind, "declared");
-  assert.equal(w.live[0].fromName, "lore-a3");
-  assert.equal(w.live[0].contextNote, "lore-a3 PR 1967 report");
-  assert.equal(w.live[0].initiator, "trigger");
+  var texts = w.live.filter(function (m) { return m.type === "user_message"; });
+  assert.equal(texts.length, 1);
+  assert.equal(texts[0].senderKind, "declared");
+  assert.equal(texts[0].fromName, "lore-a3");
+  assert.equal(texts[0].contextNote, "lore-a3 PR 1967 report");
+  assert.equal(texts[0].initiator, "trigger");
 });
 
 test("--from is bounded and free of control characters", function () {

@@ -95,9 +95,15 @@ test("a session without a runtime (reaped) is started on the same session and an
 });
 
 // What the pages are told, in order, around the start of a resting session's
-// turn. `list:` carries whether the session list then showed it working.
+// turn, for a scheduled text and for a message sent with send-input. `list:`
+// carries whether the session list then showed it working.
+var CALLERS = [
+  { name: "a scheduled text", send: function (w, row) { return fire(w, { force: row.running }); } },
+  { name: "a sent message", send: function (w) { return w.input.sendInput({ projectSlug: "p", sessionId: "vendor-1", prompt: "go" }); } },
+];
 var REFUSAL = { text: "no room", retryable: true };
 [
+  { name: "a turn that already runs", query: true, running: true, told: ["push", "user_message"] },
   { name: "a start", told: ["status", "list:true", "start", "user_message"] },
   { name: "a push into a query that lives between turns", query: true, told: ["status", "list:true", "push", "user_message"] },
   { name: "a start that rejects", start: function () { return Promise.reject(new Error("boom")); },
@@ -110,9 +116,9 @@ var REFUSAL = { text: "no room", retryable: true };
   { name: "a start the bridge refuses", start: function (s, list) { s.isProcessing = false; list(); return Promise.resolve({ refused: REFUSAL }); },
     told: ["status", "list:true", "start", "list:false"] },
 ].forEach(function (row) {
-  test("the pages are told around " + row.name, async function () {
+  CALLERS.forEach(function (caller) { test("the pages are told around " + row.name + ", for " + caller.name, async function () {
     var told = [];
-    var w = makeWorld([{ localId: 1, cliSessionId: "vendor-1", isProcessing: false, queryInstance: row.query ? {} : null }], { sm: {
+    var w = makeWorld([{ localId: 1, cliSessionId: "vendor-1", isProcessing: !!row.running, queryInstance: row.query ? {} : null }], { sm: {
       sendToSession: function (s, msg) { told.push(msg.type); },
       broadcastSessionList: function () { told.push("list:" + w.session(1).isProcessing); },
     } });
@@ -125,13 +131,13 @@ var REFUSAL = { text: "no room", retryable: true };
     w.project.sdk.startQuery = starts("start");
     w.project.sdk.pushMessage = starts("push");
     try {
-      var out = await fire(w);
+      var out = await caller.send(w, row);
       assert.deepEqual(told, row.told);
       var sent = row.told.indexOf("user_message") !== -1;
       assert.equal(out.ok, sent);
       assert.equal(w.session(1).history.length, sent ? 1 : 0, "the text stands only for a turn that started");
     } finally { w.cleanup(); }
-  });
+  }); });
 });
 
 test("a session the store holds but memory does not is resumed by id and delivered", async function () {
@@ -215,13 +221,12 @@ test("send-input is unchanged: it still records the external-trigger shape, and 
   } finally { w.cleanup(); }
 });
 
-test("send-input to a reaped session starts the query as the OS user given the project, with no status announcement", async function () {
+test("send-input to a reaped session starts the query as the OS user given the project", async function () {
   var w = makeWorld([{ localId: 1, cliSessionId: "vendor-1", isProcessing: false }]);
   try {
     var out = await w.input.sendInput({ projectSlug: "p", sessionId: "vendor-1", prompt: "hello" });
     assert.equal(out.result, "resumed-and-delivered");
     assert.equal(w.started[0].user, "granted-user");
-    assert.equal(w.live.some(function (m) { return m.type === "status"; }), false);
   } finally { w.cleanup(); }
 });
 
