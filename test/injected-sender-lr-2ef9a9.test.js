@@ -63,6 +63,8 @@ test("live injected message reaches clients with sender fields", function () {
   assert.equal(texts[0].fromName, "lore-a3");
   assert.equal(texts[0].contextNote, "lore-a3 PR 1967 report");
   assert.equal(texts[0].initiator, "trigger");
+  assert.equal(typeof w.recorded[0]._ts, "number", "the stored entry says when");
+  assert.equal(texts[0]._ts, w.recorded[0]._ts, "the live message and the stored entry carry one time");
 });
 
 test("--from is bounded and free of control characters", function () {
