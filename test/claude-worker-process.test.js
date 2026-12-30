@@ -72,8 +72,8 @@ REWIND_TIMING.forEach(function (row) {
 
 // What the daemon's handle sends goes to the real worker as it is.
 [
-  { name: "a Stop interrupts with what waits cancelled, ahead of the abort", stop: function (handle) { handle.requestStop(); handle.abort(); }, calls: [["interrupt", { cancelQueued: true }], ["abort", undefined]] },
-  { name: "Send now interrupts with the queue kept", stop: function (handle) { handle.interruptKeepingQueued(); }, calls: [["interrupt", null]] },
+  { name: "a Stop interrupts with what waits cancelled, ahead of the abort", stop: function (handle) { handle.requestStop(); handle.abort(); }, calls: [["interrupt", { cancelQueued: true }], ["abort", undefined]], shown: "Interrupted. Anything it had already changed stays changed." },
+  { name: "Send now interrupts with the queue kept", stop: function (handle) { handle.interruptKeepingQueued(); }, calls: [["interrupt", null]], shown: "The user doesn't want to proceed with this tool use. Rejected." },
 ].forEach(function (row) {
   test("in the worker, " + row.name, async function () {
     await withQuery(async function (worker) {
@@ -89,6 +89,11 @@ REWIND_TIMING.forEach(function (row) {
       assert.deepEqual(calls, row.calls);
       // The answer to a stop's interrupt matches no request and is left.
       relay.handler(await worker.next(function (m) { return m.type === "interrupt_response"; }, "interrupt_response"));
+      // What the worker's Claude says of a call reaches the daemon as the stop leaves it.
+      var refusal = { type: "tool_result", tool_use_id: "tu-1", is_error: true, content: [{ type: "text", text: "The user doesn't want to proceed with this tool use. Rejected." }] };
+      relay.handler({ type: "sdk_event", event: { type: "user", message: { role: "user", content: [refusal] } } });
+      var said = (await handle[Symbol.asyncIterator]().next()).value.content[0].content;
+      assert.equal(Array.isArray(said) ? said[0].text : said, row.shown);
     });
   });
 });

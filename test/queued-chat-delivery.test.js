@@ -1846,11 +1846,14 @@ function loseRight(rig) {
     try {
       row.stop(rig);
       var behavior = await askToWrite(rig);
+      var elicited = await Promise.race([rig.queries[0].opts.onElicitation({ serverName: "s", message: "m" }, { signal: new AbortController().signal }),
+        new Promise(function (resolve) { setTimeout(resolve, 100, "no answer"); })]);
       await settle();
       assert.deepEqual(endLines(rig.h.session), row.lines);
       var order = (row.first || []).concat(INTERRUPT, "abort");
       assert.deepEqual(rig.log.slice(0, order.length), order);
       assert.equal(behavior, "deny");
+      assert.deepEqual(elicited, { action: "decline" });
     } finally { rig.h.done(); }
   });
 });
@@ -1885,6 +1888,27 @@ function loseRight(rig) {
       if (row.twice) rig.bridge.stopTurn(rig.h.session, true);
       await settle();
       assert.deepEqual(endLines(rig.h.session), row.lines);
+    } finally { rig.h.done(); }
+  });
+});
+
+var REFUSED = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file).";
+var CUT_ACROSS = "Interrupted. Anything it had already changed stays changed.";
+[
+  { name: "Claude Code's refusal of a call cut across by a Stop is replaced", stop: true, said: REFUSED, shown: CUT_ACROSS },
+  { name: "the same refusal without a Stop stays as it is", said: REFUSED, shown: REFUSED },
+  { name: "another error result after a Stop stays as it is", stop: true, said: "make: *** [all] Error 2", shown: "make: *** [all] Error 2" },
+].forEach(function (row) {
+  test(row.name, async function () {
+    var rig = await stopRig(function (stream) {
+      stream.emit({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tu-1", is_error: true, content: row.said }] } });
+      return answers_(stream);
+    });
+    try {
+      if (row.stop) rig.bridge.stopTurn(rig.h.session, true);
+      else rig.queries[0].stream.emit({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tu-1", is_error: true, content: row.said }] } });
+      await settle();
+      assert.deepEqual(rig.h.session.history.filter(function (e) { return e.type === "tool_result"; }).map(function (e) { return [e.content, e.is_error]; }), [[row.shown, true]]);
     } finally { rig.h.done(); }
   });
 });

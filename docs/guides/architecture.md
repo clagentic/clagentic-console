@@ -153,7 +153,9 @@ waiting for an answer: the SDK ends Claude's input and sends SIGTERM 2 seconds
 later if Claude is still there, so an agent that does not answer ends no later
 for the interrupt. From the press on, the query is approved nothing and takes no
 message: what is sent then starts the next turn once the query has ended, and
-what was cancelled goes back to its writer. The result Claude sends for the
+what was cancelled goes back to its writer. A call that was under way keeps its
+error mark; Claude Code's refusal sentence on its card is replaced, since the
+call may have changed something all the same. The result Claude sends for the
 interrupted turn is not shown: what the page says about the end is said when the
 query has ended. Codex has its own stop, which waits for Codex's answer.
 
