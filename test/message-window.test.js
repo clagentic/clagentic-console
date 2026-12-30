@@ -178,6 +178,8 @@ test.before(async function () {
     if (id === "messages") return messagesEl;
     var el = realGetById(id);
     el.select = function () {};
+    // A form field has a value: the composer is read when a turn starts or ends.
+    el.value = "";
     return el;
   };
   await import(APP_JS_URL);
@@ -543,5 +545,71 @@ READER_ROWS.forEach(function (row) {
   test("reader after eviction: " + row.name, function () {
     (row.build || paneWithEvictedTools)();
     row.run();
+  });
+});
+
+// What stands at the end of the pane while a turn runs. `dots` raises the
+// working dots as the page does, from `processing`.
+function paneNode(cls) {
+  var el = global.document.createElement("div");
+  el.className = cls;
+  return el;
+}
+function dots() { mods.store.store.set({ processing: true }); }
+function said(text) { mods.handlers.processMessage({ type: "user_message", text: text }); }
+function paneClasses() { return messagesEl.children.map(function (el) { return el.className.split(" ")[0]; }); }
+
+var PANE_END_ROWS = [
+  { name: "a user message goes above dots already there",
+    act: function () { dots(); said("a"); },
+    pane: ["msg-user", "activity-inline"] },
+  { name: "a message that waits stays below the dots",
+    act: function () {
+      dots();
+      var waiting = paneNode("shell-queued");
+      mods.rendering.keepAtBottom(waiting);
+      mods.rendering.addToMessages(waiting);
+      said("a");
+    },
+    pane: ["msg-user", "activity-inline", "shell-queued"] },
+  { name: "a reply leaves the dots where they are",
+    act: function () { dots(); mods.rendering.addToMessages(paneNode("msg-assistant")); },
+    pane: ["activity-inline", "msg-assistant"] },
+  { name: "older history paged in leaves the dots where they are",
+    act: function () {
+      dots();
+      mods.rendering.setPrependAnchor(messagesEl.children[0]);
+      said("older");
+      mods.rendering.setPrependAnchor(null);
+    },
+    pane: ["msg-user", "activity-inline"] },
+  { name: "dots a replay left above the history go below it when it is done",
+    act: function () {
+      dots();
+      mods.store.store.set({ sessionIsProcessing: true });
+      mods.rendering.addToMessages(paneNode("msg-assistant"));
+      mods.handlers.processMessage({ type: "history_done" });
+    },
+    pane: ["msg-assistant", "activity-inline"] },
+  { name: "a replayed scheduled_message_sent leaves an idle session idle",
+    act: function () {
+      mods.store.store.set({ replayingHistory: true });
+      mods.handlers.processMessage({ type: "scheduled_message_sent" });
+    },
+    pane: [] },
+];
+
+PANE_END_ROWS.forEach(function (row) {
+  test("pane end: " + row.name, function () {
+    mods.projects.resetClientState();
+    mods.store.store.set({ dmMode: false, replayingHistory: false, processing: false, sessionIsProcessing: false, activeSessionId: null });
+    try {
+      row.act();
+      assert.deepEqual(paneClasses(), row.pane);
+      assert.equal(mods.store.store.get("processing"), row.pane.indexOf("activity-inline") !== -1);
+    } finally {
+      mods.store.store.set({ replayingHistory: false, processing: false, sessionIsProcessing: false });
+      mods.projects.resetClientState();
+    }
   });
 });
