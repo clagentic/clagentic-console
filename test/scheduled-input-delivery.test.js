@@ -88,10 +88,50 @@ test("a session without a runtime (reaped) is started on the same session and an
     assert.equal(w.started[0].text, "go");
     assert.equal(w.started[0].user, "granted-user", "a console automation also grants the project access, as the scheduled turn did");
     assert.equal(w.session(1).isProcessing, true);
-    assert.deepEqual(w.live.map(function (m) { return m.type; }), ["user_message", "status"]);
-    assert.equal(w.live[1].status, "processing");
+    assert.deepEqual(w.live.map(function (m) { return m.type; }), ["status", "user_message"]);
+    assert.equal(w.live[0].status, "processing");
     assert.equal(w.sm.sessions.size, 1);
   } finally { w.cleanup(); }
+});
+
+// What the pages are told, in order, around the start of a resting session's
+// turn. `list:` carries whether the session list then showed it working.
+var REFUSAL = { text: "no room", retryable: true };
+[
+  { name: "a start", told: ["status", "list:true", "start", "user_message"] },
+  { name: "a push into a query that lives between turns", query: true, told: ["status", "list:true", "push", "user_message"] },
+  { name: "a start that rejects", start: function () { return Promise.reject(new Error("boom")); },
+    told: ["status", "list:true", "start", "list:false"] },
+  { name: "a start that throws", start: function () { throw new Error("boom"); },
+    told: ["status", "list:true", "start", "list:false"] },
+  { name: "a push that throws", query: true, start: function () { throw new Error("boom"); },
+    told: ["status", "list:true", "push", "list:false"] },
+  // The bridge takes a refused start back itself, so nothing is added to it.
+  { name: "a start the bridge refuses", start: function (s, list) { s.isProcessing = false; list(); return Promise.resolve({ refused: REFUSAL }); },
+    told: ["status", "list:true", "start", "list:false"] },
+].forEach(function (row) {
+  test("the pages are told around " + row.name, async function () {
+    var told = [];
+    var w = makeWorld([{ localId: 1, cliSessionId: "vendor-1", isProcessing: false, queryInstance: row.query ? {} : null }], { sm: {
+      sendToSession: function (s, msg) { told.push(msg.type); },
+      broadcastSessionList: function () { told.push("list:" + w.session(1).isProcessing); },
+    } });
+    function starts(kind) {
+      return function (s) {
+        told.push(kind);
+        if (row.start) return row.start(s, w.sm.broadcastSessionList);
+      };
+    }
+    w.project.sdk.startQuery = starts("start");
+    w.project.sdk.pushMessage = starts("push");
+    try {
+      var out = await fire(w);
+      assert.deepEqual(told, row.told);
+      var sent = row.told.indexOf("user_message") !== -1;
+      assert.equal(out.ok, sent);
+      assert.equal(w.session(1).history.length, sent ? 1 : 0, "the text stands only for a turn that started");
+    } finally { w.cleanup(); }
+  });
 });
 
 test("a session the store holds but memory does not is resumed by id and delivered", async function () {
