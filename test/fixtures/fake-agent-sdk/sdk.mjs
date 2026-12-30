@@ -105,10 +105,18 @@ export function query({ prompt, options }) {
     }
   })();
 
+  if (options.abortController) {
+    options.abortController.signal.addEventListener("abort", () => emit({ type: "fake_probe", call: "abort" }));
+  }
+
   emit({ type: "system", subtype: "init" });
   emit({ type: "fake_probe", call: "env", env: effectiveEnv, optionKeys: Object.keys(options) });
 
   return {
+    async interrupt(interruptOptions) {
+      emit({ type: "fake_probe", call: "interrupt", args: interruptOptions || null });
+      return { still_queued: [] };
+    },
     async applyFlagSettings(settings) {
       emit({ type: "fake_probe", call: "applyFlagSettings", args: settings });
       if (settings.effortLevel === "max") throw new Error("organization effort limit");
