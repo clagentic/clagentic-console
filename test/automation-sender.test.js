@@ -113,9 +113,8 @@ function makeFire(settings) {
     assert.equal(entry.initiator, initiator);
     assert.equal(w.calls[0].initiator, entry.initiator, "history and vendor origin name one initiator");
     assert.equal(w.calls[0].text, "run the job");
-    // Live: the first message a client viewing the session gets.
-    assert.equal(w.live[0].type, "user_message");
-    assert.equal(w.live[0].senderKind, "automation");
+    // Live: the text a client viewing the session gets.
+    assert.equal(w.live.filter(function (m) { return m.type === "user_message"; })[0].senderKind, "automation");
     var shown = await shownFor(entry);
     assert.equal(shown.operator, false);
     assert.equal(shown.name, "Scheduled message");

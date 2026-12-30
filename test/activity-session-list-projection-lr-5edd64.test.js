@@ -313,7 +313,7 @@ test("CI invariant: app-favicon.js no longer imports or constructs the deleted s
   assert.doesNotMatch(src, /createActivityStaleBackstop/, "app-favicon.js must not import or reference the deleted backstop");
 });
 
-test("CI invariant: setStatus's 'connected' branch no longer independently zeroes 'processing' — only the disconnect branch (defensive: no server state backs a stale value while offline) and the 'processing' push branch touch it", function () {
+test("CI invariant: setStatus's 'connected' branch no longer independently zeroes 'processing' — only the disconnect branch (defensive: no server state backs a stale value while offline) touches it", function () {
   var connSrc = stripLineComments(readMod("lib/public/modules/app-connection.js"));
   var fnStart = connSrc.indexOf("export function setStatus");
   assert.ok(fnStart !== -1, "expected setStatus to be defined in app-connection.js");
