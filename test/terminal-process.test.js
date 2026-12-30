@@ -618,7 +618,9 @@ SIZES.forEach(function (size) {
 
 test("nothing is lost when the process of a terminal is stopped as its shell ends", { skip: LINUX }, async function () {
   var dir = folder("stalled");
-  var text = numbered(16 * 1024);
+  // Nobody reads while the shell prints and ends, so the kernel has to hold the
+  // whole text or the shell waits for ever; how much it holds differs by host.
+  var text = numbered(8 * 1024);
   fs.writeFileSync(path.join(dir, "text"), text);
   var m = manager(dir);
   var viewer = fastPage();

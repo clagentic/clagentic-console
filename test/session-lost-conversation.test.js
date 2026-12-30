@@ -140,6 +140,7 @@ async function harness(row) {
     init: function () { return Promise.resolve({ models: [], skills: [] }); },
     supportedModels: function () { return Promise.resolve([]); },
   };
+  out.bridge = { stopTurn: function () { return bridge.stopTurn.apply(null, arguments); } };
   var imagesDir = path.join(tmpHome, "images");
   fs.mkdirSync(imagesDir);
   fs.writeFileSync(path.join(imagesDir, "kept.png"), "one");
@@ -299,6 +300,7 @@ var SECOND = [
 var GIVEN_UP = [
   { name: "a stop", onClose: function (out) { out.session.stopCount = (out.session.stopCount || 0) + 1; } },
   { name: "a deletion", onClose: function (out) { out.session.removed = true; } },
+  { name: "the Stop button", onClose: function (out) { out.bridge.stopTurn(out.session, true); } },
 ];
 
 // Writing this field of the session fails, at the second start alone.

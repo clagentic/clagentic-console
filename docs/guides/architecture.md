@@ -142,6 +142,23 @@ survives its parent's query. A prompt on a session with no runtime is
 therefore the only orphaned shape: nothing awaits it, so the session is
 `reaped`, and the prompt still shows in `pendingPrompts`.
 
+### What a Stop does
+
+Every way of stopping a turn goes through `stopTurn` (`lib/session-end.js`): the
+Stop button, Stop all, a loop, end-session, a deleted session and a lost right.
+For Claude it does two things in one step. First the query handle sends an
+interrupt that also cancels the messages that wait (`requestStop`; a Linux
+account's worker does the same). Then the query is aborted at once, without
+waiting for an answer: the SDK ends Claude's input and sends SIGTERM 2 seconds
+later if Claude is still there, so an agent that does not answer ends no later
+for the interrupt. From the press on, the query is approved nothing and takes no
+message: what is sent then starts the next turn once the query has ended, and
+what was cancelled goes back to its writer. A call that was under way keeps its
+error mark; Claude Code's refusal sentence on its card is replaced, since the
+call may have changed something all the same. The result Claude sends for the
+interrupted turn is not shown: what the page says about the end is said when the
+query has ended. Codex has its own stop, which waits for Codex's answer.
+
 ### Agent-readable diagnostics over IPC
 
 Some server-side diagnostic probes (e.g. the activity-source divergence

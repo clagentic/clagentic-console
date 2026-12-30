@@ -1200,7 +1200,9 @@ test("Send now uses neither the undocumented priority field nor a cancel-and-re-
   ["project-user-message.js", "queued-chat.js", "sdk-bridge.js", path.join("yoke", "adapters", "claude.js"), path.join("yoke", "adapters", "claude-worker.js")].forEach(function (file) {
     var src = fs.readFileSync(path.join(root, file), "utf8");
     assert.equal(/priority\s*:\s*["']now["']/.test(src), false, file + ": no SDKUserMessage.priority");
-    assert.equal(/cancelQueued\s*:\s*true|cancel_queued\s*:\s*true/.test(src), false, file + ": the interrupt never cancels queued input");
+    // Only a Stop cancels what waits: the Claude handles' stop and the worker's answer to it.
+    var forAStop = { [path.join("yoke", "adapters", "claude.js")]: 2, [path.join("yoke", "adapters", "claude-worker.js")]: 1 };
+    assert.equal((src.match(/cancelQueued\s*:\s*true|cancel_queued\s*:\s*true/g) || []).length, forAStop[file] || 0, file + ": Send now never cancels queued input");
   });
 });
 
@@ -1736,6 +1738,212 @@ NOT_A_PAGES.forEach(function (row) {
       await settle();
       if (row.injected) assert.equal(h.session.history.filter(function (e) { return e.type === "info" && /before the agent confirmed/.test(e.text); }).length, 1, "told");
       else assert.deepEqual(queuedChat.parked(h.session, h.ws).map(function (p) { return p.text; }), ["steered"], "handed back");
+    } finally { h.done(); }
+  });
+});
+
+// ------------------------------------------------------------ a Stop of a running Claude turn
+
+var INTERRUPT = "interrupt {\"cancelQueued\":true}";
+var INTERRUPTED_RESULT = { type: "result", subtype: "error_during_execution", terminal_reason: "aborted_tools", errors: ["aborted"] };
+var INTERRUPTED_LINES = ["thinking_stop", "info Interrupted \u00b7 What should Claude do instead?", "done 0"];
+
+// The real bridge and the real Claude handle over the SDK's Query as a stop sees
+// it: the stream fails after an abort and ends at close(). `interrupt` is what
+// the agent does with the request; null for an SDK that has none.
+async function stopRig(interrupt) {
+  var rig = { log: [], queries: [] };
+  var bridge = null;
+  var h = await harness({
+    pushMessage: function () { return bridge.pushMessage.apply(null, arguments); },
+    steerMessage: function () { return bridge.steerMessage.apply(null, arguments); },
+    cancelQueuedMessage: function () { return bridge.cancelQueuedMessage.apply(null, arguments); },
+    interruptKeepingQueued: function () { return bridge.interruptKeepingQueued.apply(null, arguments); },
+  });
+  delete require.cache[require.resolve("../lib/sdk-bridge")];
+  var adapter = {
+    vendor: "claude",
+    createQuery: function (opts) {
+      var stream = fakeQuery();
+      var raw = { [Symbol.asyncIterator]: stream[Symbol.asyncIterator], close: function () { rig.log.push("close"); stream.finish(); } };
+      if (interrupt) raw.interrupt = function (o) { rig.log.push("interrupt " + JSON.stringify(o)); return interrupt(stream); };
+      opts.abortController.signal.addEventListener("abort", function () {
+        rig.log.push("abort");
+        setImmediate(function () { stream.fail(Object.assign(new Error("Claude Code process aborted by user"), { name: "AbortError" })); });
+      });
+      var query = { opts: opts, stream: stream, texts: [] };
+      var queue = { push: function (m) { query.texts.push(m.message.content[0].text); }, end: function () {} };
+      query.handle = claudeAdapter._test_createQueryHandle(raw, queue, opts.abortController);
+      rig.queries.push(query);
+      return Promise.resolve(query.handle);
+    },
+    init: function () { return Promise.resolve({ models: [], skills: [] }); },
+    supportedModels: function () { return Promise.resolve([]); },
+    forkSession: function () { return Promise.resolve({ sessionId: "forked" }); },
+  };
+  bridge = require("../lib/sdk-bridge").createSDKBridge({
+    cwd: h.tmpHome, slug: "p", sessionManager: h.sm, send: function () {},
+    adapter: adapter, adapters: { claude: adapter }, onProcessingChanged: function () {}, getConfig: null,
+  });
+  h.session.ownerId = null;
+  await bridge.startQuery(h.session, "first", null, null);
+  h.session.isProcessing = true;
+  await settle();
+  rig.h = h;
+  rig.bridge = bridge;
+  return rig;
+}
+
+function answers_(stream) { stream.emit(INTERRUPTED_RESULT); return Promise.resolve({ still_queued: [] }); }
+
+function endLines(session) {
+  return session.history.filter(function (e) { return /^(info|error|done|thinking_stop|result|permission_request)$/.test(e.type); })
+    .map(function (e) { return e.type + (e.text ? " " + e.text : e.code !== undefined ? " " + e.code : ""); });
+}
+
+function askToWrite(rig) {
+  var asked = rig.queries[0].opts.canUseTool("Write", { file_path: "x" }, { toolUseID: "tu-after", signal: new AbortController().signal });
+  return Promise.race([asked.then(function (r) { return r.behavior; }), new Promise(function (resolve) { setTimeout(resolve, 100, "no answer"); })]);
+}
+
+function stopLoopOf_(rig) {
+  var h = rig.h;
+  var loop = require("../lib/project-loop").attachLoop({ cwd: h.tmpHome, slug: "p", sm: h.sm, sdk: rig.bridge, send: function () {}, sendTo: function () {},
+    sendToSession: function () {}, pushModule: null, notificationsModule: null,
+    getHubSchedules: function () { return []; }, getAllProjectSessions: function () { return []; },
+    getStatus: function () {}, getLinuxUserForSession: function () { return null; },
+    onProcessingChanged: function () {}, hydrateImageRefs: function () {} });
+  loop.stopTimer();
+  Object.assign(loop.loopState, { active: true, loopId: "loop-a", startedAt: 1, currentSessionId: h.session.localId });
+  // A loop ends the session's queue before it stops the turn.
+  h.session.messageQueue = { end: function () { rig.log.push("queue end"); rig.queries[0].handle.endInput(); } };
+  var real = global.setTimeout;
+  global.setTimeout = function (fn, delay) { return delay === 5000 ? 0 : real.apply(null, arguments); };
+  try { loop.stopLoop(); } finally { global.setTimeout = real; }
+}
+
+function loseRight(rig) {
+  var h = rig.h;
+  h.session.ownerId = "u1";
+  require("../lib/project-rights").createProjectRights({
+    slug: "p", osUsers: false, clients: new Set(), users: require("../lib/users"), sm: h.sm,
+    tm: { closeWhere: function () { return 0; } }, loop: { loopState: {}, dropQueued: function () {} },
+    userShell: { stopWhere: function () {} }, sendTermLists: function () {}, sendSchedules: function () {},
+  }).cutRights(function () { return { may: "no" }; })();
+}
+
+// The lines of each way are those the same way writes without the interrupt.
+[
+  { name: "the Stop button", stop: function (r) { r.bridge.stopTurn(r.h.session, true); }, lines: INTERRUPTED_LINES },
+  { name: "Stop all", stop: function (r) { r.bridge.stopAllTasks(r.h.session); }, lines: INTERRUPTED_LINES },
+  { name: "the stop of its loop", stop: stopLoopOf_, lines: INTERRUPTED_LINES, first: ["queue end"] },
+  { name: "end-session", stop: function (r) { endOf(r.h); }, lines: [] },
+  { name: "a deleted session", stop: function (r) { r.h.sm.deleteSession(r.h.session.localId); }, lines: [] },
+  { name: "a lost right", stop: loseRight, lines: ["error Clagentic: Console ended what was running in this session because its owner no longer has access to this project."] },
+].forEach(function (row) {
+  test("Claude is interrupted before its query ends, and is approved nothing after: " + row.name, async function () {
+    var rig = await stopRig(answers_);
+    try {
+      row.stop(rig);
+      var behavior = await askToWrite(rig);
+      var elicited = await Promise.race([rig.queries[0].opts.onElicitation({ serverName: "s", message: "m" }, { signal: new AbortController().signal }),
+        new Promise(function (resolve) { setTimeout(resolve, 100, "no answer"); })]);
+      await settle();
+      assert.deepEqual(endLines(rig.h.session), row.lines);
+      var order = (row.first || []).concat(INTERRUPT, "abort");
+      assert.deepEqual(rig.log.slice(0, order.length), order);
+      assert.equal(behavior, "deny");
+      assert.deepEqual(elicited, { action: "decline" });
+    } finally { rig.h.done(); }
+  });
+});
+
+[
+  { name: "that does not answer", interrupt: function () { return new Promise(function () {}); } },
+  { name: "whose SDK has no interrupt", interrupt: null },
+  { name: "that refuses it", interrupt: function () { return Promise.reject(new Error("refused")); } },
+  { name: "whose interrupt throws", interrupt: function () { throw new Error("thrown"); } },
+].forEach(function (row) {
+  test("a Stop ends the query at once and writes the same lines for an agent " + row.name, async function () {
+    var rig = await stopRig(row.interrupt);
+    try {
+      rig.bridge.stopTurn(rig.h.session, true);
+      assert.ok(rig.log.indexOf("abort") !== -1, "aborted before the call returned");
+      await settle();
+      assert.deepEqual(endLines(rig.h.session), INTERRUPTED_LINES);
+    } finally { rig.h.done(); }
+  });
+});
+
+[
+  { name: "a turn that had just ended by itself keeps its result", result: { type: "result", subtype: "success", total_cost_usd: 0.1 }, lines: ["result", "done 0"] },
+  { name: "a turn that had just failed by itself keeps its error", result: { type: "result", subtype: "error_during_execution", errors: ["disk full"] }, lines: ["error Claude Code error: disk full", "done 1"] },
+  { name: "a second press adds nothing", twice: true, lines: INTERRUPTED_LINES },
+].forEach(function (row) {
+  test("Stop: " + row.name, async function () {
+    var rig = await stopRig(answers_);
+    try {
+      if (row.result) rig.queries[0].stream.emit(row.result);
+      rig.bridge.stopTurn(rig.h.session, true);
+      if (row.twice) rig.bridge.stopTurn(rig.h.session, true);
+      await settle();
+      assert.deepEqual(endLines(rig.h.session), row.lines);
+    } finally { rig.h.done(); }
+  });
+});
+
+var REFUSED = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file).";
+var CUT_ACROSS = "Interrupted. Anything it had already changed stays changed.";
+[
+  { name: "Claude Code's refusal of a call cut across by a Stop is replaced", stop: true, said: REFUSED, shown: CUT_ACROSS },
+  { name: "the same refusal without a Stop stays as it is", said: REFUSED, shown: REFUSED },
+  { name: "another error result after a Stop stays as it is", stop: true, said: "make: *** [all] Error 2", shown: "make: *** [all] Error 2" },
+].forEach(function (row) {
+  test(row.name, async function () {
+    var rig = await stopRig(function (stream) {
+      stream.emit({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tu-1", is_error: true, content: row.said }] } });
+      return answers_(stream);
+    });
+    try {
+      if (row.stop) rig.bridge.stopTurn(rig.h.session, true);
+      else rig.queries[0].stream.emit({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tu-1", is_error: true, content: row.said }] } });
+      await settle();
+      assert.deepEqual(rig.h.session.history.filter(function (e) { return e.type === "tool_result"; }).map(function (e) { return [e.content, e.is_error]; }), [[row.shown, true]]);
+    } finally { rig.h.done(); }
+  });
+});
+
+// Right after the press, before the stopped query has ended. `next` is what the
+// query that follows is given.
+[
+  { name: "a message starts the next turn, once", next: ["after"] },
+  { name: "Send now on it interrupts nothing, and it still starts the next turn", frame: "send_now_queued_message", reply: "error", next: ["after"] },
+  { name: "its cancel withdraws it", frame: "cancel_queued_message", reply: "cancelled", next: [] },
+  { name: "another agent's message starts the next turn, once", injected: true, next: ["after"] },
+  { name: "a fork is not refused for the stopped turn", fork: true, next: ["after"] },
+].forEach(function (row) {
+  test("after a Stop: " + row.name, async function () {
+    var rig = await stopRig(answers_);
+    var h = rig.h;
+    try {
+      rig.bridge.stopTurn(h.session, true);
+      if (row.injected) {
+        await require("../lib/session-input").createSessionInput({
+          getProject: function () { return { sm: h.sm, sdk: rig.bridge, cwd: h.tmpHome, onProcessingChanged: function () {}, getLinuxUserForSession: function () { return null; } }; },
+        }).sendInput({ projectSlug: "p", sessionId: h.session.cliSessionId, prompt: "after" });
+      } else {
+        h.send({ type: "message", text: "after", messageId: ID_A });
+      }
+      if (row.frame) h.send({ type: row.frame, messageId: ID_A, wantsText: true });
+      if (row.fork) {
+        assert.equal((await rig.bridge.forkSession(h.session, "u-1", null)).sessionId, "forked");
+      }
+      for (var i = 0; i < 4; i++) await settle();
+      if (row.reply) assert.equal(h.out.toSender[h.out.toSender.length - 1].result, row.reply);
+      assert.deepEqual(rig.queries[0].texts, ["first"], "nothing is pushed into the stopped query");
+      var later = rig.queries.slice(1).reduce(function (all, q) { return all.concat(q.texts); }, []);
+      assert.equal(later.length, row.next.length);
+      row.next.forEach(function (text, at) { assert.ok(later[at].indexOf(text) !== -1); });
     } finally { h.done(); }
   });
 });

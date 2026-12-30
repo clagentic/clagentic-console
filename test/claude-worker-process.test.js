@@ -70,6 +70,34 @@ REWIND_TIMING.forEach(function (row) {
   });
 });
 
+// What the daemon's handle sends goes to the real worker as it is.
+[
+  { name: "a Stop interrupts with what waits cancelled, ahead of the abort", stop: function (handle) { handle.requestStop(); handle.abort(); }, calls: [["interrupt", { cancelQueued: true }], ["abort", undefined]], shown: "Interrupted. Anything it had already changed stays changed." },
+  { name: "Send now interrupts with the queue kept", stop: function (handle) { handle.interruptKeepingQueued(); }, calls: [["interrupt", null]], shown: "The user doesn't want to proceed with this tool use. Rejected." },
+].forEach(function (row) {
+  test("in the worker, " + row.name, async function () {
+    await withQuery(async function (worker) {
+      var relay = { send: function (msg) { worker.send(msg); }, onMessage: function (fn) { relay.handler = fn; }, process: null, exitPromise: null };
+      var handle = claudeAdapter._test_createWorkerQueryHandle(relay, null, null, null);
+      row.stop(handle);
+      var calls = [];
+      while (calls.length < row.calls.length) {
+        var event = (await worker.next(function (m) { return m.type === "sdk_event" && (m.event.call === "interrupt" || m.event.call === "abort"); }, "the query's interrupt or abort")).event;
+        calls.push([event.call, event.args]);
+      }
+      clearTimeout(relay._abortTimeout);
+      assert.deepEqual(calls, row.calls);
+      // The answer to a stop's interrupt matches no request and is left.
+      relay.handler(await worker.next(function (m) { return m.type === "interrupt_response"; }, "interrupt_response"));
+      // What the worker's Claude says of a call reaches the daemon as the stop leaves it.
+      var refusal = { type: "tool_result", tool_use_id: "tu-1", is_error: true, content: [{ type: "text", text: "The user doesn't want to proceed with this tool use. Rejected." }] };
+      relay.handler({ type: "sdk_event", event: { type: "user", message: { role: "user", content: [refusal] } } });
+      var said = (await handle[Symbol.asyncIterator]().next()).value.content[0].content;
+      assert.equal(Array.isArray(said) ? said[0].text : said, row.shown);
+    });
+  });
+});
+
 test("a tool-permission ask in the worker reaches the daemon with its presentation hints, and the answer comes back", async function () {
   await withQuery(async function (worker) {
     worker.send({ type: "push_message", content: { type: "user", message: { role: "user", content: [{ type: "text", text: "ask" }] } } });
