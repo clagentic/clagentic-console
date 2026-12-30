@@ -1936,7 +1936,7 @@ var CUT_ACROSS = "Interrupted. Anything it had already changed stays changed.";
       }
       if (row.frame) h.send({ type: row.frame, messageId: ID_A, wantsText: true });
       if (row.fork) {
-        await rig.bridge.forkSession(h.session, "u-1", null).catch(function (err) { assert.doesNotMatch(err.message, /Codex/); });
+        assert.equal((await rig.bridge.forkSession(h.session, "u-1", null)).sessionId, "forked");
       }
       for (var i = 0; i < 4; i++) await settle();
       if (row.reply) assert.equal(h.out.toSender[h.out.toSender.length - 1].result, row.reply);
