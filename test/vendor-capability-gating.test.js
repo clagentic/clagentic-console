@@ -659,22 +659,48 @@ test("looking up an unrecorded session asks every listing agent in its own envir
 });
 
 // What an agent is sent: a title a person chose, once, and nothing else.
+// `atRename` is what it has been sent when the rename is done, `sends` what it
+// has been sent once two turns have ended after that.
 [
-  { ac: "AC11", row: "a rename is sent at once", fields: {}, rename: "Chosen", sends: ["Chosen"] },
-  { ac: "AC15", row: "a rename before the conversation had an id is sent after the next turn", fields: { cliSessionId: null }, rename: "Chosen", sends: ["Chosen"] },
-  { ac: "AC15", row: "a refused rename is tried once more, and not again", fields: {}, rename: "Chosen", refuse: true, sends: ["Chosen", "Chosen"] },
-  { ac: "AC6", row: "a first line and the agent's own title are never sent", fields: { title: "first line", titleProvisional: true }, sends: [] },
+  { ac: "AC11", row: "a rename is sent at once", fields: {}, rename: "Chosen", atRename: ["Chosen"], sends: ["Chosen"] },
+  { ac: "AC15", row: "a rename before the conversation had an id is sent after the next turn", fields: { cliSessionId: null }, rename: "Chosen", atRename: [], sends: ["Chosen"] },
+  { ac: "AC15", row: "a refused rename is tried once more, and not again", fields: {}, rename: "Chosen", refuse: true, atRename: ["Chosen"], sends: ["Chosen", "Chosen"] },
+  { ac: "AC6", row: "a first line and the agent's own title are never sent", fields: { title: "first line", titleProvisional: true }, atRename: [], sends: [] },
+  { ac: "AC11", row: "an agent without sessionRename is not called", fields: {}, rename: "Chosen", vendors: ["fake"], atRename: [], sends: [] },
 ].forEach(function (row) {
-  ["claude", "codex"].forEach(function (vendor) {
+  (row.vendors || ["claude", "codex"]).forEach(function (vendor) {
     test(row.ac + ": " + vendor + ", " + row.row, async function () {
-      await withSessionAgents(async function (server, calls) {
-        var session = sessionOf(server, vendor, "cli-sent-" + vendor, Object.assign({ titleSettled: [] }, row.fields));
-        if (row.rename) await server.bridge.renameSessionTitle(session, row.rename).catch(function () {});
-        session.cliSessionId = "cli-sent-" + vendor;
-        await server.bridge.refreshAiTitle(session);
-        await server.bridge.refreshAiTitle(session);
-        assert.deepEqual(callsOn(calls, vendor, "renameSession").map(function (c) { return c.args[1]; }), row.sends);
-      }, row.refuse ? { refuse: { claude: "renameSession", codex: "renameSession" } } : undefined);
+      var registry = null;
+      try {
+        await withSessionAgents(async function (server, calls) {
+          if (vendor === "fake") {
+            registry = lib("yoke").registry;
+            registry.register(fakeDescriptor({ capabilities: { sessionList: true, sessionRename: false } }));
+            lib("session-capabilities").recordCapabilities(server.sm, "fake", null);
+            server.adapters.fake = Object.assign(fakeAdapter("fake"), {
+              renameSession: function () { calls.push({ vendor: "fake", method: "renameSession", args: [] }); return Promise.resolve(); },
+            });
+          }
+          try {
+            var session = sessionOf(server, vendor, "cli-sent-" + vendor, Object.assign({ titleSettled: [] }, row.fields));
+            var sent = function () { return callsOn(calls, vendor, "renameSession").map(function (c) { return c.args[1]; }); };
+            if (row.rename) {
+              var renaming = server.bridge.renameSessionTitle(session, row.rename);
+              if (row.refuse) await assert.rejects(renaming, /refused renameSession/);
+              else await renaming;
+            }
+            assert.deepEqual(sent(), row.atRename, "when the rename is done");
+            session.cliSessionId = "cli-sent-" + vendor;
+            await server.bridge.refreshAiTitle(session);
+            await server.bridge.refreshAiTitle(session);
+            assert.deepEqual(sent(), row.sends);
+          } finally {
+            delete server.adapters.fake;
+          }
+        }, row.refuse ? { refuse: { claude: "renameSession", codex: "renameSession" } } : undefined);
+      } finally {
+        if (registry) registry.unregister("fake");
+      }
     });
   });
 });

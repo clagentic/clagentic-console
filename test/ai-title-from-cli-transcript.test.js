@@ -539,6 +539,11 @@ var NAME_ROWS = [
     steps: [append(customTitle("Something else"), aiTitle("Claude's")), shows("Old rename"), shows("Old rename"), append(customTitle("Newer")), shows("Newer")] },
   { ac: "AC16", row: "a name given at open stays, and a /rename after it is shown", session: now({ title: NAME, sessionName: NAME, titleProvisional: false, titleUnsent: true }),
     steps: [append(aiTitle("Claude's")), shows(NAME), append(customTitle("Renamed")), shows("Renamed")], sends: [NAME] },
+  { ac: "AC15", row: "a rename before the conversation had an id stays over a hook of the first turn", session: now({ cliSessionId: null }),
+    steps: [renamed("From console"), { started: true }, append(customTitle("Hook name")), sidecar("Hook name", "hook"), shows("From console"),
+      append(customTitle("Later name")), shows("Later name")], sends: ["From console"] },
+  { ac: "AC16", row: "a name given at open stays over a hook of the first turn", session: now({ title: NAME, sessionName: NAME, titleProvisional: false, titleUnsent: true }),
+    steps: [append(customTitle("Hook name")), sidecar("Hook name", "hook"), shows(NAME), append(customTitle("Later name")), shows("Later name")], sends: [NAME] },
   { ac: "AC19", row: "a sidecar that is not JSON counts as none", session: older(), steps: [append(customTitle(FIRST_LINE), aiTitle("Claude's")), { sidecar: "{not json" }, shows("Claude's")] },
   { ac: "AC19", row: "a sidecar over 64 KiB counts as none", session: older(), steps: [append(customTitle(FIRST_LINE), aiTitle("Claude's")), sidecar("x".repeat(70000), "command"), shows("Claude's")] },
   { ac: "AC19", row: "a sidecar of the wrong types counts as none", session: older(), steps: [append(customTitle(FIRST_LINE), aiTitle("Claude's")), sidecar("Wrong", 7), shows("Claude's")] },
@@ -554,6 +559,7 @@ NAME_ROWS.forEach(function (row) {
       sendTitle: function (s, title) { sent.push(title); return Promise.resolve({ ran: true }); } });
     var s = makeSession(Object.assign({ history: [{ type: "user_message", text: FIRST }] }, row.session));
     for (var step of row.steps) {
+      if (step.started) s.cliSessionId = SID;
       if (step.append) fs.appendFileSync(file, step.append);
       if (step.sidecar) writeSidecar(file, step.sidecar);
       if (step.rename) await refresh.rename(s, step.rename);
