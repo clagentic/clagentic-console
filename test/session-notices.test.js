@@ -53,7 +53,9 @@ var REFUSALS = [
 test("a change the running query refuses is told once, to the session it is about", async function (t) {
   for (var row of REFUSALS) {
     await t.test(row.name, async function () {
-      mine.queryInstance[row.method] = function () { return Promise.reject(new Error("not this one")); };
+      // A refusal as the agent gives it: a switch of mode that only breaks off is not told at once.
+      var refusal = Object.assign(new Error("not this one"), { errorClass: "control_request_failed" });
+      mine.queryInstance[row.method] = function () { return Promise.reject(refusal); };
       alice.inbox.length = 0;
       bob.inbox.length = 0;
       alice.send(row.send);
