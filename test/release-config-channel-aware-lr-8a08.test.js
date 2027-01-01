@@ -1,16 +1,12 @@
 // release-config-channel-aware-lr-8a08.test.js
 //
-// Regression coverage for lr-8a08: @semantic-release/github successComment +
-// releasedLabels must fire ONLY on the stable channel, never on the beta/prerelease
-// channel (folds in lr-cd86 — a beta is not "released", plan #670 lifecycle rule).
+// A beta is not "released": at a beta the release tool must neither comment on
+// nor label any pull request or issue, and a stable release must do both.
 //
-// @semantic-release/github has no inline per-channel toggle for successComment/
-// releasedLabels; the supported gate is `successCommentCondition`, a lodash
-// template string evaluated by the plugin against the full release context
-// (including nextRelease.channel). This test evaluates that same condition
-// directly for a beta (prerelease) context and a stable context, so a future
-// edit that breaks the gate fails CI instead of silently commenting on beta
-// releases again.
+// The gate is `successCommentCondition`, which @semantic-release/github renders
+// itself. So this runs the plugin's own success step with the options from
+// release.config.js and a stand-in for GitHub that records every write; a copy
+// of the rendering here could disagree with the plugin and still pass.
 
 var test = require("node:test");
 var assert = require("node:assert");
@@ -26,41 +22,88 @@ function findGithubPluginConfig(cfg) {
   return match[1];
 }
 
-// Mirrors lodash `template()`'s handling of a bare `<%= expr %>` interpolation
-// closely enough for this boolean-gate condition, without adding a lodash
-// dependency to the project just for a test.
-function evaluateCondition(conditionTemplate, context) {
-  var match = /^<%=\s*(.+?)\s*%>$/.exec(conditionTemplate);
-  assert.ok(match, "expected a single <%= ... %> interpolation in successCommentCondition");
-  var expr = match[1];
-  // eslint-disable-next-line no-new-func
-  var fn = new Function("nextRelease", "with (arguments[1] || {}) { return (" + expr + "); }");
-  return Boolean(fn(context.nextRelease, context));
+var SHA = "0123456789abcdef0123456789abcdef01234567";
+var PULL_REQUEST = 2;
+var ISSUE = 1;
+
+// One merged pull request that closes one issue. Anything the plugin asks for
+// that is not answered here throws, so a changed plugin cannot pass silently.
+function gitHubStandIn(version, writes) {
+  return class {
+    async request(route, params) {
+      if (route === "GET /repos/{owner}/{repo}") {
+        return {
+          data: {
+            full_name: "owner/repo",
+            clone_url: "https://github.com/owner/repo.git",
+            permissions: { push: true }
+          }
+        };
+      }
+      if (route === "POST /repos/{owner}/{repo}/issues/{issue_number}/comments") {
+        var named = params.body.includes(version) ? "with" : "without";
+        writes.push("comment #" + params.issue_number + " " + named + " the version");
+        return { data: { html_url: "" } };
+      }
+      if (route === "POST /repos/{owner}/{repo}/issues/{issue_number}/labels") {
+        writes.push("label #" + params.issue_number + " " + params.data.join(","));
+        return { data: {} };
+      }
+      writes.push(route);
+      throw new Error("unexpected request: " + route);
+    }
+
+    async paginate() {
+      return [{ sha: SHA }];
+    }
+
+    async graphql(query) {
+      if (query.includes("query getAssociatedPRs(")) {
+        var node = { __typename: "PullRequest", number: PULL_REQUEST, body: "Closes #" + ISSUE };
+        return { repository: { commit: { associatedPullRequests: { pageInfo: {}, nodes: [node] } } } };
+      }
+      if (query.includes("query getRelatedIssues(")) {
+        return { repository: { issue: { __typename: "Issue", number: ISSUE, body: "" } } };
+      }
+      if (query.includes("query getSRIssues(")) {
+        return { repository: { issues: { nodes: [] } } };
+      }
+      throw new Error("unexpected query: " + query);
+    }
+  };
 }
 
-test("release.config.js: github plugin defines successCommentCondition", function () {
-  var githubConfig = findGithubPluginConfig(config);
-  assert.strictEqual(typeof githubConfig.successCommentCondition, "string");
-});
+var released = [
+  "comment #" + ISSUE + " with the version",
+  "comment #" + PULL_REQUEST + " with the version",
+  "label #" + ISSUE + " status/released",
+  "label #" + PULL_REQUEST + " status/released"
+];
 
-test("successCommentCondition is false on the beta (prerelease) channel", function () {
-  var githubConfig = findGithubPluginConfig(config);
-  var betaContext = { nextRelease: { version: "1.6.0-beta.3", channel: "beta" } };
-  assert.strictEqual(
-    evaluateCondition(githubConfig.successCommentCondition, betaContext),
-    false,
-    "expected successCommentCondition to suppress comments/labels on the beta channel"
-  );
-});
+[
+  { name: "a beta", nextRelease: { version: "1.6.0-beta.3", channel: "beta" }, writes: [] },
+  { name: "a stable release with no channel", nextRelease: { version: "1.6.0" }, writes: released },
+  { name: "a stable release with a null channel", nextRelease: { version: "1.6.0", channel: null }, writes: released }
+].forEach(function (row) {
+  test("success step writes for " + row.name, async function () {
+    var plugin = await import("@semantic-release/github");
+    var writes = [];
+    var log = function () {};
+    var context = {
+      env: { GITHUB_TOKEN: "stand-in" },
+      options: { repositoryUrl: "https://github.com/owner/repo.git" },
+      commits: [{ hash: SHA, message: "fix: something" }],
+      nextRelease: row.nextRelease,
+      releases: [],
+      logger: { log: log, warn: log, error: log }
+    };
 
-test("successCommentCondition is true on the stable channel (no channel set)", function () {
-  var githubConfig = findGithubPluginConfig(config);
-  var stableContext = { nextRelease: { version: "1.6.0", channel: undefined } };
-  assert.strictEqual(
-    evaluateCondition(githubConfig.successCommentCondition, stableContext),
-    true,
-    "expected successCommentCondition to allow comments/labels on the stable channel"
-  );
+    await plugin.success(Object.assign({}, findGithubPluginConfig(config)), context, {
+      Octokit: gitHubStandIn(row.nextRelease.version, writes)
+    });
+
+    assert.deepStrictEqual(writes.sort(), row.writes);
+  });
 });
 
 test("releasedLabels uses the shared status/released vocabulary (not the old colon form)", function () {
