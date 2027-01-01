@@ -41,7 +41,7 @@
 // of the kind — the handler IS present (lib/daemon.js:~1640, see
 // test/verify-installed-build-lr-dc9a3b.test.js's tests 7-9), the process
 // just started before the handler existed. This condition recurred three
-// times (PR #411, #412, #414 — see lr-71f0c3): twice it misled a crew agent
+// times (PR #411, #412, #414 — see lr-71f0c3): twice it misled an agent
 // into treating it as missing code; the third time it aborted a P1 merge's
 // post_merge_steps chain outright, since the raw error was indistinguishable
 // from a genuine tooling failure and the step was on_failure: fail.
@@ -70,7 +70,7 @@
 // Every reported outcome names EXACTLY ONE of "artifact" or "process" (or
 // both) so "verified" is never ambiguous about which one it means — that
 // ambiguity is what let the artifact-only PART 1 result get relayed
-// upstream (NAOMI's post-merge report, HOLDEN's operator relay) as if it
+// upstream (a post-merge report, then the relay to the operator) as if it
 // meant the running service was fixed.
 //
 // The process leg reports exactly one of three verdicts:

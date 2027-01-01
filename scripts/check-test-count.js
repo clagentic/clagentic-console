@@ -2,11 +2,11 @@
 "use strict";
 //
 // check-test-count.js — per-file completion + count floor for `npm test`
-// (lr-795882, hardened after PEACHES/BOBBIE PR #395 review).
+// (lr-795882, hardened after PR #395 review).
 //
 // PROBLEM: `node --test` can exit 0 with a self-consistent-looking summary
 // even when a truncated run silently dropped an entire test file's worth of
-// tests (proved by MILLER during lr-a7b03e: 1406/1385/1406/1406 across four
+// tests (proved during lr-a7b03e: 1406/1385/1406/1406 across four
 // runs on unmodified main, all exit 0, 1385 missing 21 real security tests
 // from test/xss-escape.test.js). A green `npm test` did not prove the full
 // suite ran. Fixing the underlying leaked handles (lr-795882) closed the
@@ -16,9 +16,9 @@
 // silent-drop failure mode this script exists to catch.
 //
 // WHAT THIS DOES AND DOES NOT CATCH — state this plainly, not left for a
-// reader to work out (PR #395 review, andy):
+// reader to work out (PR #395 review):
 //   - CATCHES: any single test FILE that reports zero test:pass/test:fail
-//     events at all — the literal MILLER failure mode (one file's tests
+//     events at all — the literal diagnosed failure mode (one file's tests
 //     silently vanish while `node --test` still exits 0). This is a hard
 //     per-file boundary, not a probabilistic total: every file named on
 //     the command line is checked individually against the reporter's own
@@ -36,9 +36,9 @@
 //     precise one.
 //
 // MECHANISM (v2 — replaces the v1 "single combined run + parse the shared
-// TAP summary's total" design, which BOBBIE/PEACHES correctly flagged as
+// TAP summary's total" design, which review correctly flagged as
 // too loose: a floor of 1300 against a live count of ~1407 has 107 tests
-// of slack, comfortably hiding MILLER's own 21-test drop; and a v1.5
+// of slack, comfortably hiding the diagnosed 21-test drop; and a v1.5
 // per-file-isolated-process design, which was correct in principle but
 // exposed an unrelated pre-existing test-order flake
 // (project-connection-hydrate-session-model-lr-041af8.test.js's
@@ -66,22 +66,22 @@ var path = require("path");
 var { spawnSync } = require("child_process");
 
 // ---------------------------------------------------------------------------
-// CI legibility (lr-e551b9, MILLER re-diagnosis of PR #400 / lr-4e1242 seq 5;
+// CI legibility (lr-e551b9, re-diagnosis of PR #400 / lr-4e1242 seq 5;
 // re-diagnosed again post-merge, same task, when the shipped fix turned out
 // not to survive a real CI pipe — see DELIVERY below).
 //
-// GitHub Actions does not surface arbitrary stderr text anywhere a crew
+// GitHub Actions does not surface arbitrary stderr text anywhere an
 // agent can reach it: the raw job log requires following a redirect to a
-// blob store that loadout-git-host-api correctly refuses (crew-manifest
-// lr-90a3e1). A `::error::`-prefixed line, by contrast, is turned into a
+// blob store that loadout-git-host-api correctly refuses
+// (lr-90a3e1). A `::error::`-prefixed line, by contrast, is turned into a
 // check-run ANNOTATION by the Actions runner, which IS reachable via the
 // GitHub API. emitAnnotation() below exists so every FAIL path
-// in this script — not just the final exit code — lands somewhere a crew
+// in this script — not just the final exit code — lands somewhere an
 // agent can actually read it, without changing which conditions fail the
 // run (see the module header above: every condition that fails today must
 // keep failing).
 //
-// DELIVERY (lr-e551b9 reopen, MILLER third-pass diagnosis, confidence 0.93,
+// DELIVERY (lr-e551b9 reopen, third-pass diagnosis, confidence 0.93,
 // reproduced locally and in CI on PR #400's rebased head): the first version
 // of this function used `process.stdout.write`. When stdout is a PIPE
 // (always true in CI, and in any captured run), that write is ASYNCHRONOUS —
@@ -105,7 +105,7 @@ var { spawnSync } = require("child_process");
 // writeFullySync(fd, data) — fs.writeSync performs exactly ONE write(2)
 // syscall attempt and returns the number of bytes actually written; it does
 // NOT loop to guarantee the whole buffer lands, and a pipe fd can legitimately
-// short-write under backpressure once the payload is large (BOBBIE, PR #402
+// short-write under backpressure once the payload is large (security review, PR #402
 // comment 5360992190). The single unlooped call this replaced discarded that
 // return value entirely, so a short write silently truncated its output —
 // exactly the class of silent-truncation defect this whole task (lr-e551b9)
@@ -129,7 +129,7 @@ var { spawnSync } = require("child_process");
 // already-nonzero process into a hard crash (still non-zero), never a FAIL
 // verdict into exit 0. Swallowing the error here would risk exactly that.
 //
-// NON-ADVANCING WRITE GUARD (lr-e551b9 fold-in, PEACHES PR #402 BLOCKING).
+// NON-ADVANCING WRITE GUARD (lr-e551b9 fold-in, PR #402 BLOCKING review finding).
 // fs.writeSync's return value is the ONLY thing that advances `offset`; the
 // Node docs do not rule out a 0-byte return (distinct from throwing EAGAIN),
 // and this loop's sole invariant is that it always terminates. An unguarded
@@ -314,7 +314,7 @@ function classifyRun(result, files, resultsByFile, totalTests, floor) {
     // Previously this exited 1 with ZERO explanatory output — indistinguishable
     // from a genuine test failure at the exit-code level. lr-e551b9.
     //
-    // Checked BEFORE below-floor (PEACHES PR #401 finding, lr-e551b9
+    // Checked BEFORE below-floor (PR #401 review finding, lr-e551b9
     // fold-in): an OOM-killed/externally-signaled orchestrator IS a
     // truncated run, and a truncated run is exactly what produces a
     // below-floor total — the two conditions fire TOGETHER in the ordinary
@@ -353,7 +353,7 @@ function classifyRun(result, files, resultsByFile, totalTests, floor) {
 
   if (result.status !== 0) {
     // Name the failing tests in the verdict itself: the annotation is the only
-    // channel a crew agent can read from CI, and "see the TAP above" points at
+    // channel an agent can read from CI, and "see the TAP above" points at
     // a log it cannot fetch.
     var failed = extractFailures(result.stdout);
     var named = formatFailedTests(failed);
@@ -473,13 +473,13 @@ if (require.main === module) {
   // depends on it: a developer reading a captured `npm test` run should
   // still see the actual TAP text, not a truncation artifact. A single
   // unlooped fs.writeSync call here would carry the same short-write risk
-  // as the annotation write did (BOBBIE, PR #402) — writeFullySync loops
+  // as the annotation write did (security review, PR #402) — writeFullySync loops
   // until the whole multi-MB buffer is confirmed delivered.
   if (result.stdout) writeFullySync(1, result.stdout);
 
   // process.exitCode (not process.exit()) lets the event loop drain
   // naturally instead of tearing the process down immediately — the second
-  // half of MILLER's recommended (a)+(b) combination. Nothing below this
+  // half of the recommended (a)+(b) combination. Nothing below this
   // line can reset process.exitCode or call process.exit(0): this is the
   // last statement in the script, so there is no later code path that could
   // turn a red run green. The FAIL-OPEN CONSTRAINT (lr-795882, engram

@@ -504,7 +504,7 @@
   opacity: 1;
   box-shadow: 0 0 6px color-mix(in srgb, var(--success) 40%, transparent);
 }
-/* Alert state — color precedence LOCKED (andy, lr-0aa7b6), promoted into
+/* Alert state — color precedence LOCKED (operator decision, lr-0aa7b6), promoted into
    activity-state.js's indicatorClass() as the canonical derivation for
    every surface (lr-66c118): alert(red) > processing(green) > idle(grey).
    ("live" never existed as a separate CSS class from "processing" anywhere
