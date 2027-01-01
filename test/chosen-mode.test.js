@@ -325,20 +325,22 @@ var STARTING = [
 
 // An agent that answers a switch of mode only when the row does. Closing it
 // breaks off what is still unanswered, as the SDK does.
-function holding(server, events, asked) {
+// A `deaf` one breaks nothing off, so an answer can still come afterwards.
+function holding(server, events, asked, how) {
   return speaking(server, events, function (close, queryOpts) {
     function end() {
       close();
+      if (how && how.deaf) return;
       asked.forEach(function (a) { a.reject(new Error("Query closed before response received")); });
     }
     queryOpts.abortController.signal.addEventListener("abort", end);
-    return {
+    return Object.assign({
       setPermissionMode: function (mode) {
         return new Promise(function (resolve, reject) { asked.push({ mode: mode, resolve: resolve, reject: reject }); });
       },
       close: end,
       abort: end,
-    };
+    }, how && how.methods);
   });
 }
 
@@ -389,9 +391,129 @@ var ENDS = [
     await r.session.streamPromise;
     await settle();
     holds(server, r.session, "default");
+    var failures = r.pages.map(function (c) { return shown(c).filter(function (t) { return /permission mode/.test(t); }); });
+    assert.deepEqual(failures, [[], []]);
     assert.equal(await handedOver(server, r.session), "default", "the next turn");
   } };
 });
+
+// A running turn in Accept edits, two pages, and `picks` chosen on the chip
+// with no answer yet.
+async function chosenWhileRunning(server, picks, how) {
+  defaults(server);
+  var session = server.session, asked = [], pages = [world.client(), world.client()];
+  pages.forEach(function (c) { server.connect(c.ws); });
+  session.permissionMode = "acceptEdits";
+  var agent = holding(server, [], asked, how);
+  session.isProcessing = true;
+  await server.bridge.startQuery(session, "go", null, null);
+  picks.forEach(function (mode) { send(server, pages[0], "chip", mode); });
+  await settle();
+  pages.forEach(function (c) { c.inbox.length = 0; });
+  return { session: session, asked: asked, agent: agent, pages: pages };
+}
+
+function stop(server, r) {
+  server.handlers.handleSessionsMessage(r.pages[0].ws, { type: "stop" });
+}
+
+async function queryEnds(r) {
+  r.agent.go();
+  await r.session.streamPromise;
+  await settle();
+}
+
+function told(r) {
+  return r.pages.map(function (c) { return lastConfig(c) && lastConfig(c).mode; });
+}
+
+var REFUSED_LINE = "Failed to set permission mode: not this one";
+
+var RUNNING = [
+  { id: "Stop keeps it", picks: ["default"], holds: "default" },
+  { id: "of two the later holds", picks: ["default", "plan"], holds: "plan" },
+  { id: "the later one refused, the earlier holds", picks: ["default", "plan"], refused: 1, holds: "default", says: [REFUSED_LINE] },
+  { id: "the later one confirmed, the earlier unanswered does not undo it", picks: ["default", "plan"], confirmed: 1, holds: "plan" },
+  { id: "refused before the Stop", picks: ["default"], refused: 0, holds: "acceptEdits", says: [REFUSED_LINE] },
+  { id: "refused after the Stop is asked", picks: ["default"], deaf: true, refusedLate: 0, holds: "acceptEdits", says: [REFUSED_LINE] },
+].map(function (row) {
+  return { id: "chosen while a turn runs: " + row.id, run: async function (server) {
+    var r = await chosenWhileRunning(server, row.picks, { deaf: row.deaf });
+    if (row.refused !== undefined) r.asked[row.refused].reject(REFUSAL);
+    if (row.confirmed !== undefined) r.asked[row.confirmed].resolve();
+    await settle();
+    stop(server, r);
+    if (row.refusedLate !== undefined) r.asked[row.refusedLate].reject(REFUSAL);
+    await queryEnds(r);
+    holds(server, r.session, row.holds);
+    assert.deepEqual(told(r), [row.holds, row.holds]);
+    assert.deepEqual(shown(r.pages[0]), row.says || []);
+    assert.equal(await handedOver(server, r.session), row.holds, "the next turn");
+  } };
+}).concat([
+  { id: "a late answer leaves a choice made while no query runs", run: async function (server) {
+    var r = await chosenWhileRunning(server, ["default"], { deaf: true });
+    server.bridge.releaseQuery(r.session, "test");
+    holds(server, r.session, "default");
+    send(server, r.pages[0], "chip", "plan");
+    r.asked[0].resolve();
+    await queryEnds(r);
+    holds(server, r.session, "plan");
+  } },
+  { id: "a late answer leaves a choice the next query confirmed", run: async function (server) {
+    var r = await chosenWhileRunning(server, ["default"], { deaf: true });
+    server.bridge.releaseQuery(r.session, "test");
+    await queryEnds(r);
+    var asked = [];
+    holding(server, [], asked);
+    await server.bridge.startQuery(r.session, "go", null, null);
+    send(server, r.pages[0], "chip", "plan");
+    asked[0].resolve();
+    await settle();
+    r.asked[0].resolve();
+    await settle();
+    holds(server, r.session, "plan");
+    r.session.queryInstance.close();
+  } },
+  { id: "a waiting message is started in the chosen mode", run: async function (server) {
+    var over = false;
+    var r = await chosenWhileRunning(server, ["default"], { methods: { acceptsMessages: function () { return !over; }, stopPending: function () { return over; } } });
+    stop(server, r);
+    over = true;
+    server.bridge.pushMessage(r.session, "and this", null, null, "waiting-1");
+    var before = server.queryOptions.length;
+    await queryEnds(r);
+    assert.deepEqual(server.queryOptions.slice(before).map(function (o) { return o.adapterOptions.CLAUDE.permissionMode; }), ["default"]);
+    r.session.queryInstance.close();
+  } },
+  { id: "a switch that breaks off while its query goes on is not stored, and said", run: async function (server) {
+    var r = await chosenWhileRunning(server, ["default"]);
+    test.mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      r.asked[0].reject(new Error("no answer"));
+      await settle();
+      assert.deepEqual(shown(r.pages[0]), [], "not before the wait is over");
+      test.mock.timers.tick(5000);
+      await settle();
+    } finally {
+      test.mock.timers.reset();
+    }
+    assert.deepEqual(shown(r.pages[0]), ["Failed to set permission mode: no answer. A turn still running keeps its mode."]);
+    stop(server, r);
+    await queryEnds(r);
+    holds(server, r.session, "acceptEdits");
+  } },
+  { id: "a takeover forgets it", run: async function (server) {
+    var r = await chosenWhileRunning(server, ["plan"]);
+    r.session.isProcessing = false;
+    require("../lib/session-takeover").createSessionTakeover({
+      slug: "harness", sm: server.sm, sdk: server.bridge, clients: new Set(), sendTo: function () {},
+      getSessionForWs: function () { return r.session; }, canViewSession: function () { return true; },
+    }).handle({ _clagenticUser: { id: "u1" } }, { type: "take_over_session", localId: r.session.localId, scheduled: [] });
+    await queryEnds(r);
+    holds(server, r.session, "default");
+  } },
+]);
 
 var PENDING = [
   { id: "a choice not yet answered is what the record and a reloaded page say", run: async function (server, holder) {
@@ -492,20 +614,43 @@ var WORKER = [
   { id: "Claude refuses it", answer: { type: "worker_error", error: "not this one", errorClass: "control_request_failed" }, holds: "acceptEdits",
     says: ["Failed to set permission mode: not this one"] },
   { id: "the worker's query ends before the answer", answer: { type: "query_error", error: "worker died" }, holds: "default" },
-  { id: "the question breaks off and the query lives on", answer: { type: "worker_error", error: "no answer" }, holds: "default",
+  { id: "the question breaks off and the query lives on", answer: { type: "worker_error", error: "no answer" }, holds: "default", waits: true,
     says: ["Failed to set permission mode: no answer. A turn still running keeps its mode."] },
 ].map(function (row) {
   return { id: "a choice handed to a Linux account's worker: " + row.id, run: async function (server) {
     var r = await workerStarting(server, "acceptEdits", ["default"], true);
     r.worker.init();
     await settle();
+    if (row.waits) test.mock.timers.enable({ apis: ["setTimeout"] });
     r.worker.handler(Object.assign({ requestId: r.worker.switches()[0].requestId }, row.answer));
     await settle();
+    if (row.waits) {
+      test.mock.timers.tick(5000);
+      await settle();
+      test.mock.timers.reset();
+    }
     holds(server, r.session, row.holds);
     if (row.says) assert.deepEqual(shown(r.page), row.says);
     if (r.session.queryInstance) r.session.queryInstance.close();
   } };
 }));
+
+var WORKER_STOPPED = ["query_done", "query_error"].map(function (end) {
+  return { id: "a choice in a running turn of a Linux account's worker is kept at Stop: " + end, run: async function (server) {
+    var r = await workerStarting(server, "acceptEdits", []);
+    r.worker.init();
+    await settle();
+    send(server, r.page, "chip", "default");
+    await settle();
+    r.page.inbox.length = 0;
+    server.handlers.handleSessionsMessage(r.page.ws, { type: "stop" });
+    r.worker.handler({ type: end, error: "aborted" });
+    await r.session.streamPromise;
+    await settle();
+    holds(server, r.session, "default");
+    assert.deepEqual([lastConfig(r.page).mode, shown(r.page)], ["default", []]);
+  } };
+});
 
 var SHARED = [
   { id: "a mode chosen", mode: "acceptEdits", holds: "acceptEdits" },
@@ -691,6 +836,6 @@ var AS_ROOT = [
   } };
 });
 
-[].concat(UNCHOSEN, HANDED, OPENED, EARLIER, NAMED, LOOPS, TAKEN, STARTING, ENDS, PENDING, WORKER, SHARED, STREAM, AS_ROOT, BACKSTOP, STAND_DOWN).forEach(function (row) {
+[].concat(UNCHOSEN, HANDED, OPENED, EARLIER, NAMED, LOOPS, TAKEN, STARTING, ENDS, RUNNING, PENDING, WORKER, WORKER_STOPPED, SHARED, STREAM, AS_ROOT, BACKSTOP, STAND_DOWN).forEach(function (row) {
   test(row.id, function () { return withWorld(row.run); });
 });
