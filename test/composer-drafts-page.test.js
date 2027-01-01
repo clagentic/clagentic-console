@@ -127,6 +127,15 @@ function stored() {
     .map(function (k) { return k + win.localStorage.getItem(k); }).join("\n");
 }
 function page() { return doc.getElementById("messages").textContent; }
+function chips() { return [bar.querySelectorAll(".pasted-chip").length, bar.querySelectorAll(".image-preview-thumb").length]; }
+async function picture() {
+  var ev = new win.Event("paste", { bubbles: true, cancelable: true });
+  ev.clipboardData = { files: [new win.File(["x"], "shot.png", { type: "image/png" })], getData: function () { return ""; } };
+  global.FileReader = win.FileReader;
+  var before = chips()[1];
+  doc.dispatchEvent(ev);
+  for (var i = 0; i < 50 && chips()[1] === before; i++) await new Promise(function (resolve) { setTimeout(resolve, 10); });
+}
 
 var LONG = new Array(601).join("p");
 
@@ -142,6 +151,31 @@ function checkBack(id) {
   type("typed after " + id);
   assert.match(stored(), new RegExp("typed after " + id));
   assert.ok(!/only for Bo/.test(stored()));
+}
+
+// A message is sent, and the answer that holds it back comes while a direct message is open.
+async function heldBehind(id) {
+  doc.body.querySelectorAll(".overlay-toast").forEach(function (t) { t.remove(); });
+  show(id, "c" + id);
+  await picture();
+  paste(LONG);
+  type("sent first");
+  sent.length = 0;
+  m.input.sendMessage();
+  var frame = sent.filter(function (f) { return f.type === "message"; })[0];
+  m.dm.enterDmMode("dm-key", { displayName: "Bo" }, []);
+  type("only for Bo");
+  server({ type: "session_unowned", localId: id, sendId: frame.sendId, processing: false, scheduled: [] });
+}
+function assertPictureLost() {
+  assert.deepEqual([input.value, chips()], ["sent first", [1, 0]]);
+  server({ type: "history_done" });
+  assert.match(page(), /The pictures or files attached to this text were not kept\. Attach them again\./);
+  clear();
+}
+function clear() {
+  type("");
+  m.input.clearPendingImages();
 }
 
 var ROWS = [
@@ -222,11 +256,7 @@ var ROWS = [
   ["pastes come back and the page says that a picture does not, under the history", async function () {
     show(50, "c50");
     doc.getElementById("messages").textContent = "";
-    var picture = new win.Event("paste", { bubbles: true, cancelable: true });
-    picture.clipboardData = { files: [new win.File(["x"], "shot.png", { type: "image/png" })], getData: function () { return ""; } };
-    global.FileReader = win.FileReader;
-    doc.dispatchEvent(picture);
-    for (var i = 0; i < 50 && !bar.querySelector(".image-preview-thumb"); i++) await new Promise(function (resolve) { setTimeout(resolve, 10); });
+    await picture();
     paste(LONG);
     type("with attachments");
     reload(50, "c50");
@@ -558,6 +588,51 @@ var ROWS = [
     assert.equal(input.value, "unbegun behind");
     type("");
     connect("p");
+  }],
+  ["held back behind a direct message, it is in its session once, said once and outside that conversation", async function () {
+    await heldBehind(200);
+    assert.equal(input.value, "only for Bo");
+    assert.equal(doc.body.textContent.split("was not sent. Send it again").length, 2, "said once");
+    assert.ok(!/was not sent/.test(page()));
+    m.dm.exitDmMode(true);
+    show(200, "c200");
+    assert.deepEqual([input.value, chips()], ["sent first", [1, 1]]);
+    clear();
+  }],
+  ["held back behind a direct message, a page loaded anew finds text and paste and says what became of the picture", async function () {
+    await heldBehind(201);
+    m.dm.exitDmMode(true);
+    reload(201, "c201");
+    assertPictureLost();
+  }],
+  ["and so does the session shown again after another one was shown behind the direct message", async function () {
+    await heldBehind(202);
+    show(9202, "elsewhere-202");
+    m.dm.exitDmMode(true);
+    show(202, "c202");
+    assertPictureLost();
+  }],
+  ["held back behind a direct message, the session sent anew behind it brings nothing twice", async function () {
+    await heldBehind(203);
+    show(203, "c203");
+    m.dm.exitDmMode(true);
+    show(203, "c203");
+    assert.deepEqual([input.value, chips()], ["sent first", [1, 1]]);
+    clear();
+  }],
+  ["what is being asked about is there once when its session is sent anew behind a direct message", async function () {
+    var nobodys = { needsOwner: true };
+    show(204, "c204", nobodys);
+    await picture();
+    paste(LONG);
+    type("asked about");
+    m.input.sendMessage();
+    m.dm.enterDmMode("dm-key", { displayName: "Bo" }, []);
+    show(204, "c204", nobodys);
+    m.dm.exitDmMode(true);
+    show(204, "c204", nobodys);
+    assert.deepEqual([input.value, chips()], ["asked about", [1, 1]]);
+    clear();
   }],
   // Last: from here on the page is loading itself anew.
   ["another person finds nothing of it, and the first one's draft stays", function () {
