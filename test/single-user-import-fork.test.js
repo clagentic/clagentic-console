@@ -35,6 +35,47 @@ async function answerTo(client, message, types) {
   return browsers.until(function () { return answers()[before]; });
 }
 
+// The real server and the real SDK: what the console writes into a transcript.
+// Runs first, so its connection is the one that warms the project up.
+test("AC5, AC6, AC10: opening a project and a first message leave the transcript's titles as they were", async function () {
+  var cwd = fs.realpathSync(server.dirs.p);
+  var sm = browsers.contextOf(server, "p").sm;
+  var rows = [
+    { name: "a name the console has not shown", title: "first words", records: ["A name of mine"] },
+    { name: "the agent's own title", title: "Claude's title", records: [] },
+    { name: "a name in the sidecar, written over", title: "first words", records: ["Kept name", "first words"], sidecar: "Kept name" },
+    { name: "a first message of a session without a title", title: "", records: [], message: true },
+  ];
+  rows.forEach(function (row) {
+    row.id = require("crypto").randomUUID();
+    var extra = [{ type: "ai-title", aiTitle: "Claude's title", sessionId: row.id }].concat(row.records.map(function (title) {
+      return { type: "custom-title", customTitle: title, sessionId: row.id };
+    }));
+    row.file = transcripts.conversation(process.env.HOME, row.id, { cwd: cwd, words: "first words", extra: extra }).file;
+    if (row.sidecar) {
+      transcripts.write(path.join(path.dirname(row.file), row.id, "custom-title.json"), JSON.stringify({ customTitle: row.sidecar, by: "command" }));
+    }
+    row.session = sm.createSession({ activate: false });
+    row.session.cliSessionId = row.id;
+    row.session.title = row.title;
+    delete row.session.titleSettled;
+    sm.saveSessionFile(row.session);
+    row.before = fs.readFileSync(row.file, "utf8");
+  });
+  var client = await server.connect("p", "only");
+  await harness.settle(6000);
+  for (var row of rows) {
+    if (!row.message) continue;
+    await answerTo(client, { type: "switch_session", id: row.session.localId }, ["session_switched"]);
+    client.send({ type: "message", text: "first words" });
+    await browsers.until(function () { return row.session.title; });
+    await harness.settle(500);
+  }
+  await browsers.contextOf(server, "p").sdk.refreshAiTitle(rows[2].session);
+  assert.equal(rows[2].session.title, "Kept name");
+  rows.forEach(function (row) { assert.equal(fs.readFileSync(row.file, "utf8"), row.before, row.name); });
+});
+
 test("the one user imports a conversation and forks it", async function () {
   var id = require("crypto").randomUUID();
   var cwd = fs.realpathSync(server.dirs.p);

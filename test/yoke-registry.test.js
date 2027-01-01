@@ -185,7 +185,6 @@ test("every registered agent declares every ledger key, independent of the proje
   { key: "sessionArchive", claude: false, codex: true },
   { key: "sessionDelete", claude: false, codex: true },
   { key: "sessionImport", claude: true, codex: false },
-  { key: "provisionalTitleSync", claude: true, codex: false },
 ].forEach(function (row) {
   test("session management ledger: " + row.key, function () {
     assert.equal(registry.declaredCapabilities("claude")[row.key], row.claude);
@@ -228,7 +227,7 @@ test("the ledger's keys are defined once, each with a kind and a one-line reason
     assert.ok(def.kind === "flag" || def.kind === "list", key);
     assert.ok(typeof def.reason === "string" && def.reason.length > 0 && def.reason.indexOf("\n") === -1, key);
   });
-  ["effort", "permissionModes", "fork", "rewind", "rollback", "sessionList", "sessionRename", "sessionArchive", "sessionDelete", "sessionImport", "provisionalTitleSync", "mcpPanel", "backgroundTasks", "mcpRuntime", "extensibility", "contextCompacting", "steering"].forEach(function (key) {
+  ["effort", "permissionModes", "fork", "rewind", "rollback", "sessionList", "sessionRename", "sessionArchive", "sessionDelete", "sessionImport", "mcpPanel", "backgroundTasks", "mcpRuntime", "extensibility", "contextCompacting", "steering"].forEach(function (key) {
     assert.ok(iface.isCapabilityKey(key), key + " is a ledger key");
   });
   assert.equal(iface.isCapabilityKey("constructor"), false);

@@ -510,6 +510,26 @@ test("the agent's title and helper texts are read as the session's owner, whoeve
   assert.ok(startedAs.slice(before).indexOf(ONE.uid) !== -1, "the title by a process of the owner");
 });
 
+test("AC18: names in the owner's transcript and sidecar are read as the owner", async function () {
+  var rows = [
+    { name: "a /rename over the agent's title", extra: ["A person's name"], expect: "A person's name" },
+    { name: "a sidecar name written over", extra: ["a first line"], sidecar: "Kept name", expect: "Kept name" },
+  ];
+  await everyRow(rows, async function (row) {
+    var sessionId = id("names " + row.name);
+    var made = mine(sessionId, "a first line", { extra: [aiTitle("The agent's title", sessionId)].concat(row.extra.map(function (title) {
+      return { type: "custom-title", customTitle: title, sessionId: sessionId };
+    })) });
+    if (row.sidecar) {
+      transcripts.write(path.join(path.dirname(made.file), sessionId, "custom-title.json"), JSON.stringify({ customTitle: row.sidecar, by: "command" }), ONE.uid);
+    }
+    var session = sessionOf("one", sessionId);
+    delete session.titleSettled;
+    await browsers.contextOf(server, "p").sdk.refreshAiTitle(session);
+    assert.equal(session.title, row.expect);
+  });
+});
+
 test("a rename of a shared session is written in the owner's home, whoever renames", async function () {
   var sessionId = id("renamed");
   var theirs = mine(sessionId, "to be renamed");
