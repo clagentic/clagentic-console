@@ -338,6 +338,7 @@ test('registry validation: a descriptor display field of the wrong shape is refu
     { accentColor: 'rgb(a,b,c)' },
     { accentColor: '"#fff"' },
     { accentColor: 'red' },
+    { optionalFeatures: new Array(1) },
   ].forEach(function (extra) {
     assert.throws(function () { registry.register(Object.assign({}, base, extra)); }, /\[YOKE\] Vendor descriptor 'bad'/, 'refused: ' + JSON.stringify(extra));
     assert.equal(registry.isKnown('bad'), false, 'not registered: ' + JSON.stringify(extra));
