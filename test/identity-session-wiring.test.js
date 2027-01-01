@@ -39,6 +39,11 @@ function lastFakeQuery() {
 // variables the console always adds and its reference to the session (project
 // slug and session id, set whatever the provider). Written out, not computed by
 // the code under test.
+// Naming the variable keeps the agent features out of the environment (the
+// console adds nothing where somebody decided), so these rows see only what the
+// identity surface and the console's host declaration add.
+process.env.CLAUDE_CODE_ARTIFACT = "0";
+
 function plainEnv() {
   var env = {};
   Object.keys(process.env).forEach(function (k) { env[k] = process.env[k]; });

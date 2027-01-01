@@ -550,6 +550,15 @@
   color: var(--on-accent);
 }
 
+/* --- Agent features --- */
+.agent-feature + .agent-feature { margin-top: var(--space-6); }
+.agent-feature-choices { flex-wrap: wrap; max-width: 100%; }
+.agent-feature-choices .settings-btn-option:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.agent-feature-choices .settings-btn-option.active:focus-visible { outline-color: var(--on-accent); }
+
 .settings-budget-row {
   display: flex;
   align-items: center;

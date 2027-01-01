@@ -43,6 +43,22 @@ test("a skill keeps its own name, MCP tools are distinct", function () {
   assert.notEqual(key("mcp__browser__navigate", {}), key("mcp__browser__screenshot", {}));
 });
 
+test("a built-in artifact tool is granted by its action, the artifact server's tools by name", function () {
+  [
+    ["Artifact", {}, "Artifact:publish"],
+    ["Artifact", { action: "publish" }, "Artifact:publish"],
+    ["Artifact", { action: "list" }, "Artifact:list"],
+    ["Artifact", { action: "delete" }, "Artifact:delete"],
+    ["ArtifactData", { action: "set" }, "ArtifactData:set"],
+    ["ArtifactData", {}, "ArtifactData:"],
+    ["ArtifactComments", { action: "reply" }, "ArtifactComments:reply"],
+    ["mcp__claude-artifacts__publish_version", { action: "x" }, "mcp__claude-artifacts__publish_version"],
+  ].forEach(function (c) {
+    assert.equal(key(c[0], c[1]), c[2], c[0] + " " + JSON.stringify(c[1]));
+    assert.equal(grantKeys.describeGrantKey(c[2]).wholeTool, c[2].indexOf(":") === -1, c[2]);
+  });
+});
+
 test("a grant value is only ever true", function () {
   assert.equal(grantKeys.isGrantValue("Bash", true), true);
   assert.equal(grantKeys.isGrantValue("Write", true), true);
