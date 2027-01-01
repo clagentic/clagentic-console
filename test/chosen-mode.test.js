@@ -410,16 +410,17 @@ async function chosenWhileRunning(server, picks, how) {
   picks.forEach(function (mode) { send(server, pages[0], "chip", mode); });
   await settle();
   pages.forEach(function (c) { c.inbox.length = 0; });
-  return { session: session, asked: asked, agent: agent, pages: pages };
+  return { session: session, asked: asked, agent: agent, pages: pages, stream: session.streamPromise };
 }
 
 function stop(server, r) {
   server.handlers.handleSessionsMessage(r.pages[0].ws, { type: "stop" });
 }
 
+// The end of the first query's stream, also where a newer one has started.
 async function queryEnds(r) {
   r.agent.go();
-  await r.session.streamPromise;
+  await r.stream;
   await settle();
 }
 
@@ -505,13 +506,79 @@ var RUNNING = [
   } },
   { id: "a takeover forgets it", run: async function (server) {
     var r = await chosenWhileRunning(server, ["plan"]);
-    r.session.isProcessing = false;
-    require("../lib/session-takeover").createSessionTakeover({
-      slug: "harness", sm: server.sm, sdk: server.bridge, clients: new Set(), sendTo: function () {},
-      getSessionForWs: function () { return r.session; }, canViewSession: function () { return true; },
-    }).handle({ _clagenticUser: { id: "u1" } }, { type: "take_over_session", localId: r.session.localId, scheduled: [] });
+    takenOver(server, r);
     await queryEnds(r);
     holds(server, r.session, "default");
+    assert.deepEqual(shown(r.pages[0]), []);
+  } },
+]);
+
+function takenOver(server, r) {
+  r.session.isProcessing = false;
+  require("../lib/session-takeover").createSessionTakeover({
+    slug: "harness", sm: server.sm, sdk: server.bridge, clients: new Set(), sendTo: function () {},
+    getSessionForWs: function () { return r.session; }, canViewSession: function () { return true; },
+  }).handle({ _clagenticUser: { id: "u1" } }, { type: "take_over_session", localId: r.session.localId, scheduled: [] });
+}
+
+function leaves(server, r) {
+  server.bridge.releaseQuery(r.session, "test");
+}
+
+// An answer that comes when the choice's query has already left: `late` is the
+// entries refused, confirmed or broken off then, in that order.
+var LATE = [
+  { id: "refused: back to the mode from before", picks: ["default"], late: [["reject", 0, REFUSAL]], holds: "acceptEdits", says: 1 },
+  { id: "the later of two refused: the earlier holds", picks: ["default", "plan"], late: [["reject", 1, REFUSAL]], holds: "default", says: 1 },
+  { id: "the earlier of two refused: the later stays", picks: ["default", "plan"], late: [["reject", 0, REFUSAL]], holds: "plan", says: 1 },
+  { id: "both refused", picks: ["default", "plan"], late: [["reject", 0, REFUSAL], ["reject", 1, REFUSAL]], holds: "acceptEdits", says: 2 },
+  { id: "confirmed", picks: ["default"], late: [["resolve", 0]], holds: "default" },
+  { id: "broken off", picks: ["default"], late: [["reject", 0, new Error("closed")]], holds: "default" },
+  { id: "refused after a newer choice", picks: ["default"], then: function (server, r) { send(server, r.pages[0], "chip", "plan"); },
+    late: [["reject", 0, REFUSAL]], holds: "plan", says: 1 },
+  { id: "refused after a newer start", picks: ["default"], then: function (server, r) { return server.startQuery(); },
+    late: [["reject", 0, REFUSAL]], holds: "default", says: 1 },
+  { id: "refused after a takeover", picks: ["default"], then: takenOver, late: [["reject", 0, REFUSAL]], holds: "default" },
+].map(function (row) {
+  return { id: "answered after its query left: " + row.id, run: async function (server) {
+    var r = await chosenWhileRunning(server, row.picks, { deaf: true });
+    leaves(server, r);
+    if (row.then) await row.then(server, r);
+    r.pages.forEach(function (c) { c.inbox.length = 0; });
+    row.late.forEach(function (l) { r.asked[l[1]][l[0]](l[2]); });
+    await queryEnds(r);
+    holds(server, r.session, row.holds);
+    assert.equal(shown(r.pages[0]).filter(function (t) { return t === REFUSED_LINE; }).length, row.says || 0);
+    assert.equal(shown(r.pages[0]).length, row.says || 0);
+    if (r.session.queryInstance) r.session.queryInstance.close();
+  } };
+}).concat([
+  { id: "a choice handed on at the start, refused after the query left", run: async function (server) {
+    var r = await chosenWhileRunning(server, [], { deaf: true });
+    leaves(server, r);
+    await queryEnds(r);
+    var asked = [];
+    holding(server, [], asked, { deaf: true });
+    var made = server.adapter.createQuery;
+    server.adapter.createQuery = function (queryOpts) {
+      send(server, r.pages[0], "chip", "default");
+      return made(queryOpts);
+    };
+    await server.bridge.startQuery(r.session, "go", null, null);
+    await settle();
+    server.bridge.releaseQuery(r.session, "test");
+    asked[0].reject(REFUSAL);
+    await settle();
+    holds(server, r.session, "acceptEdits");
+  } },
+  { id: "unanswered at a takeover and broken off: nothing is said", run: async function (server) {
+    var r = await chosenWhileRunning(server, ["plan"], { deaf: true });
+    takenOver(server, r);
+    r.pages.forEach(function (c) { c.inbox.length = 0; });
+    r.asked[0].reject(new Error("closed"));
+    await queryEnds(r);
+    holds(server, r.session, "default");
+    assert.deepEqual(shown(r.pages[0]), []);
   } },
 ]);
 
@@ -649,6 +716,32 @@ var WORKER_STOPPED = ["query_done", "query_error"].map(function (end) {
     await settle();
     holds(server, r.session, "default");
     assert.deepEqual([lastConfig(r.page).mode, shown(r.page)], ["default", []]);
+  } };
+});
+
+// The worker's query leaves the session while its stream is still read, as at a
+// rewind, and the worker answers the switch only then.
+var WORKER_LATE = [
+  { id: "a late word of an older mode leaves a newer choice", newer: "plan", answer: { type: "permission_mode_changed", mode: "default" }, holds: "plan" },
+  { id: "a late refusal takes the kept choice back", answer: { type: "worker_error", error: "not this one", errorClass: "control_request_failed" },
+    holds: "acceptEdits", says: ["Failed to set permission mode: not this one"] },
+].map(function (row) {
+  return { id: "a Linux account's worker: " + row.id, run: async function (server) {
+    var r = await workerStarting(server, "acceptEdits", []);
+    r.worker.init();
+    await settle();
+    send(server, r.page, "chip", "default");
+    await settle();
+    server.bridge.detachQuery(r.session, "test");
+    if (row.newer) send(server, r.page, "chip", row.newer);
+    r.page.inbox.length = 0;
+    r.worker.handler(Object.assign({ requestId: r.worker.switches()[0].requestId }, row.answer));
+    await settle();
+    r.worker.handler({ type: "query_done" });
+    await r.session.streamPromise;
+    await settle();
+    holds(server, r.session, row.holds);
+    assert.deepEqual(shown(r.page), row.says || []);
   } };
 });
 
@@ -836,6 +929,6 @@ var AS_ROOT = [
   } };
 });
 
-[].concat(UNCHOSEN, HANDED, OPENED, EARLIER, NAMED, LOOPS, TAKEN, STARTING, ENDS, RUNNING, PENDING, WORKER, WORKER_STOPPED, SHARED, STREAM, AS_ROOT, BACKSTOP, STAND_DOWN).forEach(function (row) {
+[].concat(UNCHOSEN, HANDED, OPENED, EARLIER, NAMED, LOOPS, TAKEN, STARTING, ENDS, RUNNING, LATE, PENDING, WORKER, WORKER_STOPPED, WORKER_LATE, SHARED, STREAM, AS_ROOT, BACKSTOP, STAND_DOWN).forEach(function (row) {
   test(row.id, function () { return withWorld(row.run); });
 });
