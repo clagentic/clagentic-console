@@ -658,49 +658,25 @@ test("looking up an unrecorded session asks every listing agent in its own envir
   }, { info: { codex: { sessionId: "cli-unrecorded", summary: "a codex thread" } } });
 });
 
-test("the console's first-line title is sent only to an agent that takes it as its own title", async function () {
-  await withSessionAgents(async function (server, calls) {
-    var claude = sessionOf(server, "claude", "cli-prov-claude");
-    var codex = sessionOf(server, "codex", "cli-prov-codex");
-    await server.bridge.renameVendorSession(claude, "first line", { provisional: true });
-    await server.bridge.renameVendorSession(codex, "first line", { provisional: true });
-    assert.equal(callsOn(calls, "claude", "renameSession").filter(function (c) { return c.args[0] === "cli-prov-claude"; }).length, 1);
-    assert.equal(callsOn(calls, "codex", "renameSession").filter(function (c) { return c.args[0] === "cli-prov-codex"; }).length, 0);
-  });
-});
-
-test("migrating titles asks each session's own agent, and never one that cannot list and rename", async function () {
-  var registry = null;
-  try {
-    await withSessionAgents(async function (server, calls) {
-      registry = lib("yoke").registry;
-      registry.register(fakeDescriptor({ capabilities: { sessionList: true, sessionRename: false } }));
-      lib("session-capabilities").recordCapabilities(server.sm, "fake", null);
-      server.adapters.fake = Object.assign(fakeAdapter("fake"), {
-        listSessions: function () { calls.push({ vendor: "fake", method: "listSessions" }); return Promise.resolve([]); },
-        renameSession: function () { calls.push({ vendor: "fake", method: "renameSession" }); return Promise.resolve(); },
-      });
-      try {
-        sessionOf(server, "claude", "cli-mig-claude", { title: "Claude title", titleProvisional: true });
-        sessionOf(server, "codex", "cli-mig-codex-manual", { title: "Codex manual", titleManuallySet: true });
-        sessionOf(server, "codex", "cli-mig-codex-first-line", { title: "Codex first line", titleProvisional: true });
-        sessionOf(server, "fake", "cli-mig-fake", { title: "Fake title", titleManuallySet: true });
-        server.sm.migrateSessionTitles(server.bridge);
-        await settle();
-
-        assert.equal(callsOn(calls, "fake").length, 0, "an agent without sessionRename is never asked or told");
-        assert.deepEqual(callsOn(calls, "claude", "renameSession").map(function (c) { return c.args[0]; }), ["cli-mig-claude"]);
-        assert.deepEqual(callsOn(calls, "codex", "renameSession").map(function (c) { return c.args[0]; }), ["cli-mig-codex-manual"], "only the operator's own title reaches Codex");
-        assert.equal(callsOn(calls, "claude", "listSessions").length, 1);
-        assert.equal(callsOn(calls, "codex", "listSessions").length, 1);
-        assert.equal(callsOn(calls, "codex", "listSessions")[0].args[0].runtimeEnv, null, "listed in the environment no session adds to");
-      } finally {
-        delete server.adapters.fake;
-      }
+// What an agent is sent: a title a person chose, once, and nothing else.
+[
+  { ac: "AC11", row: "a rename is sent at once", fields: {}, rename: "Chosen", sends: ["Chosen"] },
+  { ac: "AC15", row: "a rename before the conversation had an id is sent after the next turn", fields: { cliSessionId: null }, rename: "Chosen", sends: ["Chosen"] },
+  { ac: "AC15", row: "a refused rename is tried once more, and not again", fields: {}, rename: "Chosen", refuse: true, sends: ["Chosen", "Chosen"] },
+  { ac: "AC6", row: "a first line and the agent's own title are never sent", fields: { title: "first line", titleProvisional: true }, sends: [] },
+].forEach(function (row) {
+  ["claude", "codex"].forEach(function (vendor) {
+    test(row.ac + ": " + vendor + ", " + row.row, async function () {
+      await withSessionAgents(async function (server, calls) {
+        var session = sessionOf(server, vendor, "cli-sent-" + vendor, Object.assign({ titleSettled: [] }, row.fields));
+        if (row.rename) await server.bridge.renameSessionTitle(session, row.rename).catch(function () {});
+        session.cliSessionId = "cli-sent-" + vendor;
+        await server.bridge.refreshAiTitle(session);
+        await server.bridge.refreshAiTitle(session);
+        assert.deepEqual(callsOn(calls, vendor, "renameSession").map(function (c) { return c.args[1]; }), row.sends);
+      }, row.refuse ? { refuse: { claude: "renameSession", codex: "renameSession" } } : undefined);
     });
-  } finally {
-    if (registry) registry.unregister("fake");
-  }
+  });
 });
 
 function archiveRequest(server, c, type, session) {
