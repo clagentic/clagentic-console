@@ -232,7 +232,8 @@ test("set_permission_mode: only the vendor's refusal is recorded; the picker is 
     var vendorRefusal = Object.assign(new Error(REFUSAL), { errorClass: "control_request_failed" });
     var rows = [
       { name: "a vendor refusal", err: vendorRefusal, recorded: { auto: REFUSAL } },
-      { name: "a transport error", err: new Error("Query closed before response received"), recorded: {} },
+      // Said only once the console has waited to see whether the query is ending.
+      { name: "a transport error", err: new Error("Query closed before response received"), recorded: {}, waits: 5000 },
       { name: "a vendor refusal, then a new query", err: vendorRefusal, recorded: { auto: REFUSAL }, recreate: true },
     ];
     for (var i = 0; i < rows.length; i++) {
@@ -242,8 +243,15 @@ test("set_permission_mode: only the vendor's refusal is recorded; the picker is 
       server.session.queryInstance.setPermissionMode = function () { return Promise.reject(row.err); };
       c.inbox.length = 0;
 
+      if (row.waits) test.mock.timers.enable({ apis: ["setTimeout"] });
       server.handlers.handleSessionsMessage(c.ws, { type: "set_permission_mode", mode: "auto" });
       await world.flush();
+      if (row.waits) {
+        assert.ok(!c.inbox.some(function (m) { return m.type === "error"; }), row.name + ": nothing is said before the wait is over");
+        test.mock.timers.tick(row.waits);
+        await world.flush();
+        test.mock.timers.reset();
+      }
       assert.equal(server.session.permissionMode, "plan", row.name + ": the previous mode is kept");
       assert.ok(c.inbox.some(function (m) { return m.type === "error" && m.text.indexOf(row.err.message) !== -1; }), row.name + ": the text is shown");
       var states = c.inbox.filter(function (m) { return m.type === "config_state"; });
