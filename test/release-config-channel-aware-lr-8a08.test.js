@@ -1,12 +1,12 @@
 // release-config-channel-aware-lr-8a08.test.js
 //
-// A beta is not "released": at a beta the release tool must neither comment on
-// nor label any pull request or issue, and a stable release must do both.
+// The release tool stays silent: at a beta and at a stable release it neither
+// comments on nor labels any pull request or issue.
 //
-// The gate is `successCommentCondition`, which @semantic-release/github renders
+// The gate is `successCommentCondition`, which @semantic-release/github reads
 // itself. So this runs the plugin's own success step with the options from
 // release.config.js and a stand-in for GitHub that records every write; a copy
-// of the rendering here could disagree with the plugin and still pass.
+// of the plugin's logic here could disagree with it and still pass.
 
 var test = require("node:test");
 var assert = require("node:assert");
@@ -73,17 +73,25 @@ function gitHubStandIn(version, writes) {
   };
 }
 
-var released = [
-  "comment #" + ISSUE + " with the version",
-  "comment #" + PULL_REQUEST + " with the version",
-  "label #" + ISSUE + " status/released",
-  "label #" + PULL_REQUEST + " status/released"
-];
+// The last row takes the gate out, to show that the stand-in does record writes
+// and that the silent rows are not silent because it is broken.
+var allowedToWrite = { successCommentCondition: undefined, releasedLabels: ["allowed"] };
 
 [
   { name: "a beta", nextRelease: { version: "1.6.0-beta.3", channel: "beta" }, writes: [] },
-  { name: "a stable release with no channel", nextRelease: { version: "1.6.0" }, writes: released },
-  { name: "a stable release with a null channel", nextRelease: { version: "1.6.0", channel: null }, writes: released }
+  { name: "a stable release with no channel", nextRelease: { version: "1.6.0" }, writes: [] },
+  { name: "a stable release with a null channel", nextRelease: { version: "1.6.0", channel: null }, writes: [] },
+  {
+    name: "a stable release with the gate taken out",
+    options: allowedToWrite,
+    nextRelease: { version: "1.6.0" },
+    writes: [
+      "comment #" + ISSUE + " with the version",
+      "comment #" + PULL_REQUEST + " with the version",
+      "label #" + ISSUE + " allowed",
+      "label #" + PULL_REQUEST + " allowed"
+    ]
+  }
 ].forEach(function (row) {
   test("success step writes for " + row.name, async function () {
     var plugin = await import("@semantic-release/github");
@@ -98,25 +106,12 @@ var released = [
       logger: { log: log, warn: log, error: log }
     };
 
-    await plugin.success(Object.assign({}, findGithubPluginConfig(config)), context, {
+    await plugin.success(Object.assign({}, findGithubPluginConfig(config), row.options), context, {
       Octokit: gitHubStandIn(row.nextRelease.version, writes)
     });
 
     assert.deepStrictEqual(writes.sort(), row.writes);
   });
-});
-
-test("releasedLabels uses the shared status/released vocabulary (not the old colon form)", function () {
-  var githubConfig = findGithubPluginConfig(config);
-  assert.deepStrictEqual(githubConfig.releasedLabels, ["status/released"]);
-});
-
-test("successComment wording does not reference the deprecated channel-suffixed phrasing", function () {
-  var githubConfig = findGithubPluginConfig(config);
-  assert.ok(
-    !/\(\$\{nextRelease\.channel/.test(githubConfig.successComment),
-    "successComment should no longer branch its wording on nextRelease.channel — the condition gate handles that now"
-  );
 });
 
 test("branches: main stays a beta prerelease channel, release stays the stable channel", function () {
