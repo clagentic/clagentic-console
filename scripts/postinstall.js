@@ -156,7 +156,7 @@ function run(deps) {
   // Skip silently on non-Linux platforms.
   if (deps.platform !== 'linux') return 'skipped-platform';
 
-  // A local install (npm ci / npm install in a checkout, a crew worktree, or an npx
+  // A local install (npm ci / npm install in a checkout, a worktree, or an npx
   // cache) is not the production install. Acting on it as root rewrote the live unit
   // and ran daemon-reload on the production host.
   if (!isGlobalInstall(env)) {

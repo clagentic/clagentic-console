@@ -1,7 +1,7 @@
 "use strict";
 //
 // test-file-completion-reporter.js — custom `node --test` reporter for
-// scripts/check-test-count.js (lr-795882, hardened after PEACHES/BOBBIE PR
+// scripts/check-test-count.js (lr-795882, hardened after PR
 // #395 review).
 //
 // WHY A CUSTOM REPORTER, NOT TAP TEXT PARSING: when `node --test` is given
