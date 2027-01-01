@@ -21,7 +21,9 @@ var config = {
       // (including nextRelease.channel), gating whether success() comments/labels at all.
       // Stable releases (the "release" branch) carry no channel, so `!nextRelease.channel`
       // is true only on stable.
-      successCommentCondition: "<%= !nextRelease.channel %>",
+      // It has to return the value, not print it: `<%= %>` renders text, and the
+      // text "false" at a beta is truthy to the plugin.
+      successCommentCondition: "<% return !nextRelease.channel; %>",
       successComment: "This issue has been resolved in version ${nextRelease.version}.\n\nTo update, run:\n```\nnpx @clagentic/console@${nextRelease.version}\n```",
       releasedLabels: ["status/released"]
     }]
