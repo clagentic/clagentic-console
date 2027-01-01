@@ -61,6 +61,8 @@ async function setup(caps) {
   var onPaste = [];
   global.document.addEventListener = function (type, fn) { if (type === "paste") onPaste.push(fn); };
   global.document.documentElement = { style: { setProperty: function () {} } };
+  // Leaving a direct message lays out the resize handles a moment later.
+  global.document.querySelectorAll = function () { return []; };
   global.document.getElementById = function (id) { return els[id] || null; };
   global.window.sessionStorage = sessionStorageStub();
   global.window.crypto = require("crypto").webcrypto;
@@ -941,7 +943,7 @@ var BOTH_BACK = "first words\n\nsecond words\n\na later draft";
 
 // `then` is what reaches the page, in order: "done" ends the turn, a number answers
 // that message by its name, "unnamed" and "unknown" answer without a name the page
-// holds. `running`: sent into a turn, so drawn as queued. `asked`: the page learns
+// holds, "open" and "close" open and leave a direct message. `running`: sent into a turn, so drawn as queued. `asked`: the page learns
 // that the session is nobody's before the draft, which is then asked about.
 var HELD_UNASKED = [
   { name: "a message", typed: ["first words"], then: ["done", 0], back: "first words\n\na later draft" },
@@ -953,6 +955,13 @@ var HELD_UNASKED = [
   { name: "an answer naming a message the page does not hold", typed: ["first words"], then: ["unknown"], back: "a later draft", names: [], said: [NOT_SENT_SAID] },
   { name: "an earlier one answered while a question is open about another", typed: ["first words"], asked: true, then: [1, 0], back: "first words\n\na later draft", said: [NOT_SENT_SAID] },
   { name: "one drawn as queued", typed: ["first words"], running: true, then: ["done", 0], back: "first words\n\na later draft" },
+  { name: "behind a direct message", typed: ["first words"], then: ["open", 0, "close"], back: "first words\n\na later draft" },
+  { name: "behind a direct message, the turn ending before the answer", typed: ["first words"], then: ["open", "done", 0, "close"], back: "first words\n\na later draft" },
+  { name: "behind a direct message, the turn ending after the answer", typed: ["first words"], then: ["open", 0, "done", "close"], back: "first words\n\na later draft" },
+  { name: "two behind a direct message", typed: TWO, then: ["open", 0, 1, "close"], back: BOTH_BACK },
+  { name: "two behind a direct message, the later answered first", typed: TWO, then: ["open", 1, 0, "close"], back: "second words\n\nfirst words\n\na later draft", names: ["second words", "first words"] },
+  { name: "one of two answered before the direct message is opened", typed: TWO, then: [0, "open", 1, "close"], back: BOTH_BACK, before: true },
+  { name: "one of two answered after the direct message is closed", typed: TWO, then: ["open", 0, "close", 1], back: BOTH_BACK },
 ];
 
 HELD_UNASKED.forEach(function (row) {
@@ -962,6 +971,9 @@ HELD_UNASKED.forEach(function (row) {
     takeover.handleTakeoverSessionShown({ needsOwner: false });
     env.store.set({ processing: !!row.running });
     env.input.clearPendingImages();
+    var behind = row.then.indexOf("open") !== -1;
+    // The session was shown, so a draft of it is on screen to be put away.
+    if (behind) env.drafts.restoreDraft(env.sid, null, "", false, true);
     var originalReader = global.FileReader;
     global.FileReader = function () {
       var reader = this;
@@ -979,13 +991,25 @@ HELD_UNASKED.forEach(function (row) {
       env.input.sendMessage();
     }
     var frames = chat(env);
+    var dm = behind && await import(dom.moduleUrl("app-dm.js"));
+    els.input = env.ctx.inputEl;
     row.then.forEach(function (step) {
       if (step === "done") return takeover.handleTakeoverTurnEnded();
+      if (step === "close") return dm.exitDmMode(true);
+      if (step === "open") {
+        dm.enterDmMode("dm-key", { displayName: "Bo" }, []);
+        env.ctx.inputEl.value = "for Bo";
+        return;
+      }
       var sendId = step === "unnamed" ? undefined : step === "unknown" ? "not-held" : frames[step].sendId;
       takeover.handleSessionUnowned({ localId: env.sid, sendId: sendId, processing: false, scheduled: [] });
+      if (env.store.get("dmMode")) assert.equal(env.ctx.inputEl.value, "for Bo", "never in the direct message's field");
     });
     assert.equal(env.ctx.inputEl.value, row.back);
-    assert.deepEqual(env.notes, row.said || [SEND_AGAIN_SAID], "said once");
+    // Behind a direct message it is said by a toast, not in that conversation.
+    var toasted = global.document.body.textContent.split(SEND_AGAIN_SAID).length - 1;
+    var inSession = !behind || row.before;
+    assert.deepEqual([env.notes, toasted], [inSession ? row.said || [SEND_AGAIN_SAID] : [], inSession ? 0 : 1], "said once");
     assert.deepEqual(queuedTexts(), [], "nothing still drawn as queued");
     // What is attached shows in what the composer sends next, after a yes where asked.
     if (row.asked) {
