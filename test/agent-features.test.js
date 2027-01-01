@@ -18,6 +18,8 @@ nodeModule.register(pathToFileURL(path.join(__dirname, "fixtures", "fake-agent-s
 var world = require("./prompt-harness-world");
 var { startWorkerProcess } = require("./helpers/worker-process");
 var { bootDaemon, signalPid, waitForExit } = require("./fixtures/daemon-harness");
+var WebSocket = require("ws");
+var { execFileSync } = require("child_process");
 
 var ON = "CLAUDE_CODE_ARTIFACT";
 var OFF = "CLAUDE_CODE_DISABLE_ARTIFACT";
@@ -149,6 +151,16 @@ test("Allow for session on a built-in artifact tool holds for its one action", a
     }
     assert.match(grantKeys.describeGrantKey("Artifact:list").text, /action list, not its other actions/);
 
+    // A data or comment call that names no action can read or write.
+    ["ArtifactData", "ArtifactComments"].forEach(function (tool) {
+      server.session.allowedTools = Object.create(null);
+      require("../lib/prompt-registry").promptsFor(server.sm).grant(server.session, tool, {});
+      var unnamed = server.ask(tool, {});
+      assert.notEqual(unnamed.id, null, tool + " asks despite an earlier grant");
+      var card = prompts.pendingMessages(server.session).filter(function (m) { return m.requestId === unnamed.id; })[0];
+      assert.equal(card.noSessionGrant, true, tool + " offers no Allow for session");
+    });
+
     // The agent's sentence rides with the ask, whichever way Claude runs.
     var relay = require("../lib/yoke/adapters/permission-relay");
     var wire = JSON.parse(JSON.stringify(relay.toRequestMessage("r", "Artifact", {}, { toolUseID: "t", description: "Publish report.html" })));
@@ -245,6 +257,54 @@ test("the daemon stores only choices somebody made, refuses the unknown, and kee
   assert.deepEqual(read().agentFeatures, kept);
 });
 
+test("a worktree has its project's choice, and a change there is the project's", async function (t) {
+  var repo = fs.mkdtempSync(path.join(os.tmpdir(), "clagentic-features-repo-"));
+  [["init", "-q", "-b", "main"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "init"]]
+    .forEach(function (args) { execFileSync("git", args, { cwd: repo }); });
+  var daemon = await bootDaemon({ config: { projects: [{ path: repo, slug: "entry-project", addedAt: 1, visibility: "public" }] } });
+  var sockets = [];
+  t.after(function () {
+    sockets.forEach(function (s) { s.ws.close(); });
+    return daemon.cleanup().finally(function () { fs.rmSync(repo, { recursive: true, force: true }); });
+  });
+  var cookie = await daemon.adminCookie();
+  function open(slug) {
+    var socket = { ws: new WebSocket("ws://127.0.0.1:" + daemon.port + "/p/" + slug + "/ws", { headers: { Cookie: cookie } }), messages: [] };
+    socket.ws.on("message", function (raw) { socket.messages.push(JSON.parse(raw.toString())); });
+    socket.send = function (msg) { socket.ws.send(JSON.stringify(msg)); };
+    sockets.push(socket);
+    return new Promise(function (resolve, reject) {
+      socket.ws.once("open", function () { resolve(socket); });
+      socket.ws.once("error", reject);
+    });
+  }
+  function choice(socket) {
+    var saved = socket.messages.filter(function (m) { return m.type === "saved_defaults"; }).pop();
+    return saved && saved.project.agentFeatures && saved.project.agentFeatures.claude.artifacts;
+  }
+  function change(socket, value) {
+    socket.send({ type: "set_project_default_agent_feature", agent: "claude", feature: "artifacts", value: value });
+  }
+  var project = await open("entry-project");
+  change(project, false);
+  project.send({ type: "create_worktree", branch: "side", dirName: "side" });
+  var made = await until("the worktree", function () {
+    return project.messages.filter(function (m) { return m.type === "create_worktree_result"; })[0];
+  });
+  assert.equal(made.ok, true, made.error);
+  var worktree = await open(made.slug);
+  await until("the worktree's page to show the project's off", function () { return choice(worktree) === false; });
+
+  change(worktree, true);
+  await until("both pages to show on", function () { return choice(worktree) === true && choice(project) === true; });
+  await until("the project to hold it", function () {
+    var stored = JSON.parse(fs.readFileSync(path.join(daemon.consoleDir, "daemon.json"), "utf8"));
+    return stored.projects.length === 1 && stored.projects[0].agentFeatures.claude.artifacts === true;
+  });
+  change(project, false);
+  await until("the worktree's open page to follow", function () { return choice(worktree) === false; });
+});
+
 test("who may switch a feature is who may change the default mode", async function () {
   var server = await world.createServer();
   try {
@@ -280,6 +340,27 @@ test("who may switch a feature is who may change the default mode", async functi
         assert.deepEqual(stored, row.ok[level] ? [level] : [], what);
         assert.equal(c.inbox.filter(function (m) { return m.type === "error"; }).length, row.ok[level] ? 0 : 1, what);
       });
+    });
+
+    // A change that cannot be stored, and a worktree whose project has changed
+    // hands since the worktree was made.
+    var failing = require("../lib/project-sessions").attachSessions(Object.assign({}, server.handlerContext, {
+      getProjectOwnerId: function () { return "owner-1"; },
+      getAccessOwnerId: function () { return "owner-2"; },
+      opts: { onSetProjectAgentFeature: function () { return { ok: false, error: "Project not found" }; } },
+    }));
+    [
+      { who: { id: "a1", role: "admin" }, says: /was not saved: Project not found/, told: 1 },
+      { who: { id: "owner-1", role: "user" }, says: /access is not permitted/, told: 0 },
+    ].forEach(function (row) {
+      var c = world.client();
+      c.ws._clagenticUser = row.who;
+      c.ws._clagenticAuthenticated = true;
+      server.connect(c.ws);
+      c.inbox.length = 0;
+      failing.handleSessionsMessage(c.ws, { type: "set_project_default_agent_feature", agent: "claude", feature: "artifacts", value: false });
+      assert.match(c.inbox.filter(function (m) { return m.type === "error"; })[0].text, row.says);
+      assert.equal(c.inbox.filter(function (m) { return m.type === "saved_defaults"; }).length, row.told, "the page is told what holds");
     });
   } finally {
     server.shutdown();

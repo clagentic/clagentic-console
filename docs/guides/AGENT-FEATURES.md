@@ -31,6 +31,8 @@ Only an administrator can change the server's choice; the project's also the pro
 
 Choosing On only stops the console from holding the feature back. What your own Claude settings or your organization turn off stays off. The console adds no approval rule: a feature's tools ask for permission like any other tool.
 
+A worktree has no choice of its own: it takes its project's, and a change made in the worktree's settings is the project's.
+
 With a Linux account for each person, the account's own environment and Claude settings file decide. The daemon hands over only on or off, and nothing of its own login.
 
 ## Where a feature is not turned on
@@ -55,7 +57,7 @@ Claude can read, publish and change pages on claude.ai with your Claude login. A
 
 **Cost.** About 8,000 tokens in each session, as on the command line. That holds when the artifact server has connected before the first request. If the first request leaves before that, the session carries up to about 22,000 tokens from the second request on. Setting `MCP_CONNECTION_NONBLOCKING=0` makes Claude wait for the server; the console does not set it.
 
-**Approval.** "Allow for session" on the built-in tools `Artifact`, `ArtifactComments` and `ArtifactData` holds for one action, see [PERMISSION-SETTINGS.md](PERMISSION-SETTINGS.md#what-an-allow-for-session-answer-covers). The tools `mcp__claude-artifacts__*` are granted each by its name.
+**Approval.** "Allow for session" on the built-in tools `Artifact`, `ArtifactComments` and `ArtifactData` holds for one action. An `ArtifactComments` or `ArtifactData` call that names no action is asked about each time. See [PERMISSION-SETTINGS.md](PERMISSION-SETTINGS.md#what-an-allow-for-session-answer-covers). The tools `mcp__claude-artifacts__*` are granted each by its name.
 
 ## Adding a feature
 

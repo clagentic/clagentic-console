@@ -130,7 +130,7 @@ The picker offers Don't ask and Auto only when the project's default agent decla
 
 "Allow for session" on a permission prompt stores a grant for the whole tool, not for the one call. A grant on `Bash` covers every later `Bash` call in that session, whatever the command. The grant is kept across a daemon restart and a resume.
 
-Two kinds of tool are one name over many things, and their grants are narrower. A grant on `Skill` covers one skill. A grant on Claude's built-in artifact tools (`Artifact`, `ArtifactComments`, `ArtifactData`) covers one action: a yes to `list` is not a yes to `publish` or `delete`. An `Artifact` call that names no action publishes, and counts as `publish`. The card says what the choice covers. See [Agent features](AGENT-FEATURES.md).
+Two kinds of tool are one name over many things, and their grants are narrower. A grant on `Skill` covers one skill. A grant on Claude's built-in artifact tools (`Artifact`, `ArtifactComments`, `ArtifactData`) covers one action: a yes to `list` is not a yes to `publish` or `delete`. An `Artifact` call that names no action publishes, and counts as `publish`. An `ArtifactComments` or `ArtifactData` call that names none can read or write, so it offers no "Allow for session" and no earlier grant answers it. The card says what the choice covers. See [Agent features](AGENT-FEATURES.md).
 
 Where the agent sends a sentence of what a call does, the card shows it as the agent's description. It is the agent's or its tool server's text, not the console's; the whole input is under Details.
 
