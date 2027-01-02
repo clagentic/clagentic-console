@@ -10,8 +10,9 @@ on:
         options:
           - beta
           - release
+          - finish
       beta_ref:
-        description: 'Beta version or tag to promote to stable (release type only, e.g. 1.6.0-beta.2 or v1.6.0-beta.2). Optional — leave empty to default to the latest promotable beta above the current @latest.'
+        description: 'release: the beta to promote to stable (e.g. 1.6.0-beta.2 or v1.6.0-beta.2). Optional — leave empty to default to the latest promotable beta above the current @latest. finish: the tag of the release to finish (e.g. v1.6.0 or v1.6.0-beta.2), required.'
         required: false
         type: string
 
@@ -80,7 +81,7 @@ jobs:
               # Restore main's own version files regardless of how the merge landed —
               # main's -beta version basis must never be replaced by release's stable one.
               git checkout "${PRE_MERGE_HEAD}" -- CHANGELOG.md package.json package-lock.json 2>/dev/null || true
-              git diff --quiet || git commit -am "chore: resolve merge conflicts from release (keep main's version basis)"
+              git diff --cached --quiet || git commit -am "chore: resolve merge conflicts from release (keep main's version basis)"
               git push "https://x-access-token:${APP_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" main
             fi
           fi
@@ -339,6 +340,7 @@ jobs:
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
           BETA_SHA: ${{ steps.resolve-beta.outputs.sha }}
 
+      # The stable release is built with the release.config.js and release.yml of the chosen beta: a change of the release tool has to be in that beta.
       - name: Land the selected beta commit on release
         run: |
           git config user.name "clagentic-release-bot[bot]"
@@ -415,22 +417,85 @@ jobs:
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
           NPM_CONFIG_PROVENANCE: true
 
-      - name: Sync stable version files back to main
+  # What a release still owes once its tag and package are out. After a stable
+  # run, whatever its result, it brings the version files to main. By hand (type
+  # finish) it also makes a missing release page. It makes no page after a failed
+  # run by itself: npm may have refused the package.
+  finish:
+    needs: stable
+    if: >-
+      always() && github.event_name == 'workflow_dispatch' &&
+      ((github.ref == 'refs/heads/release' && github.event.inputs.type == 'release') ||
+      (github.ref == 'refs/heads/main' && github.event.inputs.type == 'finish'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Generate app token
+        id: app-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Make the missing release page
+        id: page
+        if: github.event.inputs.type == 'finish'
+        run: node .github/scripts/finish-release.js
+        env:
+          FINISH_TAG: ${{ github.event.inputs.beta_ref }}
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+
+      - name: Bring the stable version files to main
+        # By hand only for a tag the page step accepted.
+        if: always() && (github.event.inputs.type == 'release' || steps.page.outputs.tag != '')
         run: |
           git config user.name "clagentic-release-bot[bot]"
           git config user.email "clagentic-release-bot[bot]@users.noreply.github.com"
-          git fetch origin main release
+          git fetch origin --tags
+          TAG="$FINISH_TAG"
+          if [ -z "$TAG" ]; then
+            TAG=$(git tag --points-at origin/release | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1)
+          fi
+          case "$TAG" in
+            "") echo "No stable tag on the head of release: this run made no release. main is not touched."; exit 0 ;;
+            *-*) echo "${TAG} is a beta: its version files do not go to main."; exit 0 ;;
+          esac
           git checkout -B main origin/main
-          # Only the version bookkeeping files (plus the regenerated model
-          # catalog, lr-f22787) need to advance on main — take release's
-          # copy outright (semantic-release just wrote the authoritative
-          # clean X.Y.Z into them on the release branch, and the catalog
-          # step above already regenerated the model list on release). This
-          # is a deliberate ours-side file copy, not a branch merge, so it
-          # cannot produce a merge conflict regardless of what has landed on
-          # main since the promoted beta commit.
-          git checkout origin/release -- CHANGELOG.md package.json package-lock.json lib/generated/claude-model-catalog.json
-          git diff --quiet || git commit -am "chore: sync version files from release [skip ci]"
+          MAIN_VERSION=$(node -p 'require("./package.json").version')
+          LOWER=$(node -p 'require("semver").lt(process.argv[1], process.argv[2].slice(1))' "$MAIN_VERSION" "$TAG")
+          if [ "$LOWER" != "true" ]; then
+            echo "main is at ${MAIN_VERSION}, not below ${TAG}: main is left as it is."
+            exit 0
+          fi
+          # Only what the release itself changed since the promoted beta is brought
+          # over: whatever main has merged since, such as a dependency, stays.
+          BETA_SHA=$(git merge-base origin/main "$TAG")
+          if [ "$BETA_SHA" = "$(git rev-parse "${TAG}^{commit}")" ]; then
+            echo "::error::main already holds the commits of ${TAG} but not its version: main is left as it is. Bring the version files over in a pull request."
+            exit 1
+          fi
+          if ! git cherry-pick --no-commit "${BETA_SHA}..${TAG}"; then
+            echo "::error::The changes of ${TAG} do not apply cleanly to main: main is left as it is. Bring the version files over in a pull request."
+            exit 1
+          fi
+          git diff --cached --quiet || git commit -m "chore: sync version files from release [skip ci]"
           git push "https://x-access-token:${APP_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" main
         env:
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
+          FINISH_TAG: ${{ steps.page.outputs.tag }}
