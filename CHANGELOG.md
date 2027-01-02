@@ -1,3 +1,24 @@
+# [1.13.0-beta.4](https://github.com/clagentic/clagentic-console/compare/v1.13.0-beta.3...v1.13.0-beta.4) (2027-01-02)
+
+
+### Bug Fixes
+
+* **permissions:** grant a built-in artifact tool by its action ([beffe0d](https://github.com/clagentic/clagentic-console/commit/beffe0d731068c6d455f0e1eec1ae707faba436c))
+* **sessions:** keep a handed-back message with its session behind a direct message ([65090d9](https://github.com/clagentic/clagentic-console/commit/65090d987a2a1f555a4af3ac3f825baa64e9c0fb))
+* **sessions:** keep a handed-back message with its session behind a direct message ([b3027f1](https://github.com/clagentic/clagentic-console/commit/b3027f1fd1c30f7635be64dc3a8a9d021fbe32fa))
+* **sessions:** keep a permission mode chosen before a running query ends ([d3eeb0f](https://github.com/clagentic/clagentic-console/commit/d3eeb0f2944d97b439a99b5ebedd86ea36f66234))
+* **sessions:** keep a permission mode chosen before a running query ends ([df2d28d](https://github.com/clagentic/clagentic-console/commit/df2d28d83a0336aec0edf3d19dd3590e08541e45))
+* **sessions:** take a kept permission mode back when its refusal comes late ([e75e9bd](https://github.com/clagentic/clagentic-console/commit/e75e9bdd742bf6aa6047c7efccb7891588d3779b))
+* **settings:** a worktree takes its project's agent features; tell a failed save ([cd4d228](https://github.com/clagentic/clagentic-console/commit/cd4d2280bbc729562b9af3e4b80b94491370b85c))
+* **yoke:** refuse a feature list with holes and document unnamed-action asks ([084b3c4](https://github.com/clagentic/clagentic-console/commit/084b3c41c74e00a21d132d9ef9881c325945e35b))
+
+
+### Features
+
+* **permissions:** show the agent's sentence of a call on the approval card ([a60c9be](https://github.com/clagentic/clagentic-console/commit/a60c9be11a1549092a296e0951aa638ea85bf841))
+* **settings:** give Claude sessions the claude.ai artifact tools, switchable in Settings ([2e116ed](https://github.com/clagentic/clagentic-console/commit/2e116ed9c92b4bcc1c51bdac7c4ca1bee072b025))
+* **settings:** optional agent features, with claude.ai artifacts on by default ([3788ec5](https://github.com/clagentic/clagentic-console/commit/3788ec5ecd63cfba33ff18d17b1c1579fde30b3b))
+
 # [1.13.0-beta.3](https://github.com/clagentic/clagentic-console/compare/v1.13.0-beta.2...v1.13.0-beta.3) (2027-01-01)
 
 
