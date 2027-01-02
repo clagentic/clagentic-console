@@ -23,7 +23,8 @@ to how releases are made must be in the beta that becomes stable, not only on
 ## The release page
 
 It holds the install command and a link to `CHANGELOG.md` at the tag, not the
-list of changes.
+list of changes. A release that needs more than a list of changes gets a
+document in `docs/releases/`.
 
 ## When a run is red
 
