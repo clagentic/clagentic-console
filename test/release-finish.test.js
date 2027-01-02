@@ -186,6 +186,8 @@ function releasedRepo(row) {
   if (row.mainVersion || row.mainDependency) {
     commitVersion(work, row.mainVersion || "1.2.3-beta.4", row.mainDependency, row.mainFiles);
   }
+  // Main holds the release's commits, as after a merge that kept its own files.
+  if (row.merged) git(work, ["merge", "-q", "-s", "ours", "-m", "merge release", "release"]);
   git(work, ["push", "-q", "origin", "main"]);
   // The beta job runs on main; the stable run's checkout is of release.
   git(work, ["checkout", "-q", row.step === BETA_STEP ? "main" : "release"]);
@@ -202,6 +204,7 @@ function releasedRepo(row) {
   { name: "by hand with a beta tag", stableTag: "v1.2.3", tag: "v1.2.3-beta.4", main: "1.2.3-beta.4", said: /is a beta/ },
   { name: "a dependency changed on main since the beta", stableTag: "v1.2.3", mainDependency: "2", mainFiles: ["package.json", "package-lock.json"], main: "1.2.3", dependency: "2" },
   { name: "main changed where the release did", stableTag: "v1.2.3", mainVersion: "1.2.3-beta.5", main: "1.2.3-beta.5", red: true, said: /do not apply cleanly/ },
+  { name: "main holds the release's commits but not its version", stableTag: "v1.2.3", merged: true, main: "1.2.3-beta.4", red: true, said: /already holds the commits/ },
   { name: "a beta started with release ahead of main", step: BETA_STEP, stableTag: "v1.2.3", main: "1.2.3-beta.4" }
 ].forEach(function (row) {
   test("version files: " + row.name, function () {

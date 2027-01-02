@@ -11,6 +11,8 @@
 
 var test = require("node:test");
 var assert = require("node:assert");
+var fs = require("fs");
+var os = require("os");
 var path = require("path");
 
 var config = require(path.join("..", "release.config.js"));
@@ -120,13 +122,35 @@ var BODY_LIMIT = 125000;
 
 var LONG_NOTES = "* a change in the list\n".repeat(10000);
 
+// Signs a template could take for its own.
+var OWN_TEXT = "# Notes\n\n<%= x %> <% y() %> <%- z %> ${y} `back` \"double\" 'single' %> __p += '' + \\n\n";
+
+// release.config.js as it loads in a tree that has this text for 1.6.0, or none.
+function configWith(text) {
+  var tree = fs.mkdtempSync(path.join(os.tmpdir(), "release-config-"));
+  fs.copyFileSync(path.join(__dirname, "..", "release.config.js"), path.join(tree, "release.config.js"));
+  if (text) {
+    fs.mkdirSync(path.join(tree, "docs", "releases"), { recursive: true });
+    fs.writeFileSync(path.join(tree, "docs", "releases", "1.6.0.md"), text);
+  }
+  return require(path.join(tree, "release.config.js"));
+}
+
 [
   {
     name: "a beta",
     branch: { name: "main", type: "prerelease", prerelease: "beta", channel: "beta" },
     version: "1.6.0-beta.3",
     channel: "beta",
-    install: "@beta"
+    install: "@beta",
+    text: OWN_TEXT
+  },
+  {
+    name: "a stable release with a text of its own",
+    branch: { name: "release", type: "release", main: true },
+    version: "1.6.0",
+    channel: null,
+    text: OWN_TEXT
   },
   {
     name: "a stable release",
@@ -155,7 +179,7 @@ var LONG_NOTES = "* a change in the list\n".repeat(10000);
     };
     assert.ok(LONG_NOTES.length > 200000);
 
-    await plugin.publish(Object.assign({}, findGithubPluginConfig(config)), {
+    await plugin.publish(Object.assign({}, findGithubPluginConfig(configWith(row.text))), {
       env: { GITHUB_TOKEN: "stand-in" },
       options: { repositoryUrl: "https://github.com/owner/repo.git" },
       branch: row.branch,
@@ -165,12 +189,29 @@ var LONG_NOTES = "* a change in the list\n".repeat(10000);
 
     assert.strictEqual(pages.length, 1);
     var body = pages[0].body;
+    var link = "https://github.com/clagentic/clagentic-console/blob/v" + row.version + "/CHANGELOG.md";
+    if (!row.install) {
+      assert.strictEqual(body, row.text + "\n\n[List of changes](" + link + ")");
+      return;
+    }
     assert.ok(body.length < 1000, "page text is " + body.length + " characters");
     assert.ok(body.includes("Clagentic: Console " + row.version + "."), body);
     assert.ok(body.includes("npm install -g @clagentic/console" + row.install + "\n"), body);
     assert.ok(body.includes("clagentic-console --restart"), body);
-    assert.ok(body.includes("https://github.com/clagentic/clagentic-console/blob/v" + row.version + "/CHANGELOG.md"), body);
+    assert.ok(body.includes(link), body);
     assert.ok(!body.includes("a change in the list"), body);
+  });
+});
+
+// A text GitHub would refuse, or one no release would pick up, has to show long
+// before a tag.
+test("docs/releases holds only texts a release page can take", function () {
+  var dir = path.join(__dirname, "..", "docs", "releases");
+  var names = fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true }) : [];
+  names.forEach(function (name) {
+    assert.match(name, /^\d+\.\d+\.\d+\.md$/);
+    var length = fs.readFileSync(path.join(dir, name), "utf8").length;
+    assert.ok(length <= 60000, name + " has " + length + " characters");
   });
 });
 
