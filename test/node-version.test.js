@@ -59,3 +59,27 @@ test("both entry points end an unsupported Node with one message and code 78", f
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// package.json "engines" is the one source: with other numbers there, the start
+// check, the install step and the sentence follow them.
+test("other engines numbers are followed; an unread form refuses nothing", function () {
+  var pkg = require("../package.json");
+  var check = require("../lib/node-version");
+  var shipped = pkg.engines.node;
+  try {
+    pkg.engines.node = "^30.5.0 || >=32.1.2";
+    [["30.4.0", false], ["30.5.0", true], ["31.0.0", false], ["32.1.1", false], ["32.1.2", true]].forEach(function (row) {
+      assert.equal(check.isSupported(row[0]), row[1], row[0]);
+    });
+    assert.equal(check.refusal("22.12.0"), "Clagentic: Console " + pkg.version +
+      " needs Node.js 30.5 or later of the 30 line, or 32.1.2 or later (current: v22.12.0). " +
+      "Upgrade Node: https://nodejs.org/en/download or nvm install 32 && nvm use 32. A version installed before stays as it was.");
+    assert.equal(check.refusal("32.1.2"), null);
+    [">=20", "~20.19.0", "20.x", "*", undefined].forEach(function (range) {
+      assert.equal(check.satisfies("18.0.0", range), "unknown", String(range));
+      assert.equal(check.refusal("18.0.0", { version: "9.9.9", range: range }), null, String(range));
+    });
+  } finally {
+    pkg.engines.node = shipped;
+  }
+});
