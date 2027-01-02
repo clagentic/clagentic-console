@@ -17,7 +17,9 @@ var PKG_DIR = "/usr/lib/node_modules/@clagentic/console";
 // In-memory filesystem + recorder for the calls postinstall makes.
 function makeDeps(over) {
   over = over || {};
-  var files = Object.assign({}, over.files || {});
+  // A host where systemd runs, unless a row says otherwise.
+  var serviceFiles = over.serviceFiles || { "/run/systemd/system": "", "/usr/bin/systemctl": "" };
+  var files = Object.assign({}, serviceFiles, over.files || {});
   var calls = { writes: [], unlinks: [], cmds: [], dropIns: [], logs: [] };
   var deps = {
     fs: {
@@ -30,7 +32,9 @@ function makeDeps(over) {
       unlinkSync: function (p) { calls.unlinks.push(p); delete files[p]; },
       existsSync: function (p) { return Object.prototype.hasOwnProperty.call(files, p); },
     },
-    env: over.env || { npm_config_global: "true", npm_config_prefix: "/usr" },
+    env: Object.assign({ PATH: "/usr/bin" }, over.env || { npm_config_global: "true", npm_config_prefix: "/usr" }),
+    nodeVersion: over.nodeVersion || "22.12.0",
+    error: function (m) { calls.logs.push(m); },
     platform: over.platform || "linux",
     getuid: function () { return over.uid === undefined ? 0 : over.uid; },
     systemdDir: "/etc/systemd/system",
@@ -81,6 +85,24 @@ test("non-linux and non-root are still skipped", function () {
   var user = makeDeps({ uid: 1000 });
   assert.strictEqual(postinstall.run(user.deps), "skipped-not-root");
   assertNoHostEffects(user.calls);
+});
+
+// [what the host has, result, the one line the person reads]
+var NOTHING_INSTALLED = [
+  [{ nodeVersion: "20.18.3" }, "error-node", /^Clagentic: Console .* needs Node\.js 20\.19 .*\(current: v20\.18\.3\).*nvm install 22.*stays as it was\.$/],
+  [{ nodeVersion: "21.7.3", platform: "darwin", env: {} }, "error-node", /current: v21\.7\.3/],
+  [{ serviceFiles: { "/run/systemd/system": "" } }, "skipped-no-service-manager", /no service set up .*start the console with: clagentic-console$/],
+  [{ serviceFiles: { "/usr/bin/systemctl": "" } }, "skipped-no-service-manager", /no service set up/],
+];
+
+test("an old Node refuses the install and a host without a service manager gets no unit", function () {
+  NOTHING_INSTALLED.forEach(function (row) {
+    var h = makeDeps(row[0]);
+    assert.strictEqual(postinstall.run(h.deps), row[1], row[1]);
+    assertNoHostEffects(h.calls);
+    assert.strictEqual(h.calls.logs.length, 1, h.calls.logs.join("\n"));
+    assert.match(h.calls.logs[0], row[2]);
+  });
 });
 
 test("global install as root writes the rendered unit and reloads systemd", function () {

@@ -154,6 +154,9 @@ var ORIGINAL_CASE_LABELS = [
   // A setting of the person changed, told to that person's pages.
   "person_setting",
   "session_identity",
+  // Why an update asked for on the page did not take place; the server sent it
+  // before any page handled it.
+  "update_failed",
 ];
 
 var REGISTRY_FILES = [

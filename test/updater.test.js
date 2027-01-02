@@ -1,6 +1,9 @@
 var test = require("node:test");
 var assert = require("node:assert");
 
+var EventEmitter = require("events");
+var https = require("https");
+var atomic = require("../lib/atomic-install");
 var updater = require("../lib/updater");
 var isNewer = updater.isNewer;
 
@@ -83,4 +86,44 @@ test("resolve+guard: stable channel upgrades to newer latest", function () {
 
 test("resolve+guard: stable channel no-ops when on the newest", function () {
   assert.strictEqual(pickTarget("1.4.0", ["1.4.0"]), null);
+});
+
+// The command line's update at its start, through checkAndUpdate: the registry
+// and the install step are stubbed, so nothing is downloaded or installed.
+var EACCES = "cannot write to the install prefix /x (EACCES)";
+// [registry document (null: no answer), install asked for, what is said]
+var UPDATES = [
+  [{ version: "9.9.9", engines: { node: ">=99.0.0" } }, false, /Console 9\.9\.9 needs Node\.js 99\.0 or later .*stays as it was/],
+  [{ version: "9.9.9", engines: { node: ">=18.0.0" } }, true, /Update failed/],
+  [{ version: "9.9.9", engines: { node: ">=99" } }, true, /Update failed/],
+  [{ version: "9.9.9" }, true, /cannot write to the install prefix \/x \(EACCES\)/],
+  [null, false, null],
+];
+
+test("an update asks the new version's Node range first and says why it failed", async function (t) {
+  var doc, installs, said;
+  t.mock.method(https, "get", function (url, onResponse) {
+    var req = new EventEmitter();
+    req.setTimeout = function () {};
+    process.nextTick(function () {
+      if (!doc) return req.emit("error", new Error("offline"));
+      var res = new EventEmitter();
+      onResponse(res);
+      res.emit("data", JSON.stringify(doc));
+      res.emit("end");
+    });
+    return req;
+  });
+  t.mock.method(atomic, "installGlobalAtomically", async function () { installs++; throw new Error(EACCES); });
+  t.mock.method(console, "log", function (line) { said.push(line); });
+  for (var i = 0; i < UPDATES.length; i++) {
+    doc = UPDATES[i][0];
+    installs = 0;
+    said = [];
+    assert.strictEqual(await updater.checkAndUpdate("1.0.0", false, "stable"), false);
+    assert.strictEqual(installs > 0, UPDATES[i][1], "install asked for, row " + i);
+    if (UPDATES[i][2]) assert.match(said.join("\n"), UPDATES[i][2]);
+    else assert.deepStrictEqual(said, []);
+    assert.doesNotMatch(said.join("\n"), /permission denied\?/);
+  }
 });

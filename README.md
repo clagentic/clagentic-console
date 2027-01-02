@@ -47,9 +47,11 @@ Or try without installing:
 npx @clagentic/console
 ```
 
-**Requirements:** Node.js 20.19 or later of the 20 line, or 22.12 or later. Authenticated Claude Code CLI, Codex CLI, or both. Codex is not bundled: install it yourself (`npm install -g @openai/codex`, version 0.148.0 or newer). The console runs the one it finds from `CLAGENTIC_CONSOLE_CODEX_PATH` (an absolute path), then `codex` on `PATH`, then the usual install locations, and shows the path and version in the agent picker.
+**Requirements:** Node.js 20.19 or later of the 20 line, or 22.12 or later, which the install checks, keeping the version installed before on an older one. Authenticated Claude Code CLI, Codex CLI, or both. Codex is not bundled: install it yourself (`npm install -g @openai/codex`, version 0.148.0 or newer). The console runs the one it finds from `CLAGENTIC_CONSOLE_CODEX_PATH` (an absolute path), then `codex` on `PATH`, then the usual install locations, and shows the path and version in the agent picker.
 
 ### Postinstall / systemd
+
+Where no systemd is running (a plain container, for one), the install succeeds without a service unit and says so; start the console with `clagentic-console`.
 
 On Linux, a global npm install runs a postinstall script that registers and enables a `clagentic-console.service` systemd unit. The script never restarts an already-running daemon — active sessions are not interrupted. Self-updates triggered from inside the app skip the restart entirely and let systemd's `Restart=always` handle the handoff after graceful shutdown.
 
@@ -75,6 +77,16 @@ Turn it on with either setting:
 Turn it off by removing the setting. The link stays until you delete it (`rm ~/.claude/skills/restart-clagentic-console/SKILL.md`); a later install no longer touches it.
 
 ### Updating while commands are running
+
+Whoever runs 1.12.0 updates in the terminal and not with its Update button, which on a slow machine can stop halfway and leave neither version. If that has happened, these lines bring the console back. Your sessions and settings lie elsewhere and are not touched.
+
+```
+rm -rf "$(npm root -g)/@clagentic/".console-????????
+npm install -g @clagentic/console@latest
+clagentic-console --restart
+```
+
+If the last line says that no daemon is running, start the console as you always do.
 
 The in-app update and the startup update install the new build beside the current one and swap it in, so `clagentic-console` stays on `PATH` the whole time and a command run during the update keeps working. A plain `npm install -g @clagentic/console` run by hand is npm's own install: npm removes the old command before it links the new one, so a `clagentic-console` call made in those few seconds can exit 127 (command not found). If a script or hook calls `clagentic-console`, retry on exit 127, or update from inside the app.
 

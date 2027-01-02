@@ -32,7 +32,7 @@ var SHA_ONE = "1".repeat(40);
 var SHA_TWO = "2".repeat(40);
 var POLLERS = 4;
 
-function copyPackage(dest) {
+function copyPackage(dest, scripts) {
   var pkg = JSON.parse(fs.readFileSync(path.join(REPO, "package.json"), "utf8"));
   (pkg.files || []).forEach(function (entry) {
     var from = path.join(REPO, entry);
@@ -41,6 +41,7 @@ function copyPackage(dest) {
   delete pkg.dependencies;
   delete pkg.devDependencies;
   delete pkg.scripts;
+  if (scripts) pkg.scripts = scripts;
   fs.writeFileSync(path.join(dest, "package.json"), JSON.stringify(pkg, null, 2));
 }
 
@@ -134,6 +135,49 @@ test("installing a second build over the first never leaves clagentic-console un
     assert.equal(installedSha(prefix), SHA_TWO, "the final installed build is the second one");
     assert.equal(await probe(probeEnv), 0, "the final build answers the probe");
     assert.deepEqual(fs.readdirSync(home), [], "the probe wrote no state under HOME");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// The real install step of this package, run by the helper that every version
+// since 1.13.0 updates itself with. The preload gives that one step an old Node;
+// it also says "not linux, not root", so a step that did not refuse would still
+// touch nothing on this host.
+test("a Node the new build refuses keeps the installed build and says why", { timeout: 240000 }, async function () {
+  var root = fs.mkdtempSync(path.join(os.tmpdir(), "atomic-install-node-"));
+  try {
+    var src = path.join(root, "src");
+    var prefix = path.join(root, "prefix");
+    fs.mkdirSync(src);
+    var npmEnv = Object.assign({}, process.env, {
+      HOME: path.join(root, "npm-home"),
+      npm_config_cache: path.join(root, "npm-cache"),
+      npm_config_update_notifier: "false",
+    });
+    delete npmEnv.npm_config_global;
+    delete npmEnv.npm_config_location;
+    fs.mkdirSync(npmEnv.HOME);
+    var preload = path.join(root, "old-node.js");
+    fs.writeFileSync(preload, "Object.defineProperty(process.versions, 'node', { value: '20.18.3' });\n" +
+      "Object.defineProperty(process, 'platform', { value: 'darwin' });\nprocess.getuid = () => 1000;\n");
+
+    copyPackage(src);
+    var tarballOne = await pack(src, SHA_ONE, path.join(root, "pack-one"), npmEnv);
+    copyPackage(src, { postinstall: "node scripts/postinstall.js" });
+    var tarballTwo = await pack(src, SHA_TWO, path.join(root, "pack-two"), npmEnv);
+    await installGlobalAtomically({ spec: tarballOne, prefix: prefix, env: npmEnv });
+
+    await assert.rejects(installGlobalAtomically({
+      spec: tarballTwo,
+      prefix: prefix,
+      env: npmEnv,
+      runScript: function (command, o) {
+        var env = Object.assign({}, o.env, { NODE_OPTIONS: "--require " + preload });
+        return runProcess("sh", ["-c", command], Object.assign({}, o, { env: env }));
+      },
+    }), /the previous build was kept.*needs Node\.js 20\.19 .*current: v20\.18\.3/s);
+    assert.equal(installedSha(prefix), SHA_ONE);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
