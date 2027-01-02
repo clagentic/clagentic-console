@@ -16,7 +16,19 @@ var config = {
     ["@semantic-release/github", {
       // No comment and no released label at any release: another tool tells reporters,
       // and they should hear it once.
-      successCommentCondition: false
+      successCommentCondition: false,
+      // The page never carries the list of changes, not a cut one either: GitHub
+      // refuses a long body, and it does so after the tag and the package are out.
+      releaseBodyTemplate: [
+        "Clagentic: Console <%= nextRelease.version %>.",
+        "",
+        "```",
+        "npm install -g @clagentic/console@<%= nextRelease.channel || 'latest' %>",
+        "clagentic-console --restart",
+        "```",
+        "",
+        "[List of changes](https://github.com/clagentic/clagentic-console/blob/<%= nextRelease.gitTag %>/CHANGELOG.md)"
+      ].join("\n")
     }]
   ]
 }

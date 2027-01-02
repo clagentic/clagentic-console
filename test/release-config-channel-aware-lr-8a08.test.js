@@ -1,7 +1,8 @@
 // release-config-channel-aware-lr-8a08.test.js
 //
 // The release tool stays silent: at a beta and at a stable release it neither
-// comments on nor labels any pull request or issue.
+// comments on nor labels any pull request or issue. And its release page is
+// short at any length of the list of changes.
 //
 // The gate is `successCommentCondition`, which @semantic-release/github reads
 // itself. So this runs the plugin's own success step with the options from
@@ -111,6 +112,65 @@ var allowedToWrite = { successCommentCondition: undefined, releasedLabels: ["all
     });
 
     assert.deepStrictEqual(writes.sort(), row.writes);
+  });
+});
+
+// GitHub's own limit on the text of a release.
+var BODY_LIMIT = 125000;
+
+var LONG_NOTES = "* a change in the list\n".repeat(10000);
+
+[
+  {
+    name: "a beta",
+    branch: { name: "main", type: "prerelease", prerelease: "beta", channel: "beta" },
+    version: "1.6.0-beta.3",
+    channel: "beta",
+    install: "@beta"
+  },
+  {
+    name: "a stable release",
+    branch: { name: "release", type: "release", main: true },
+    version: "1.6.0",
+    channel: null,
+    install: "@latest"
+  }
+].forEach(function (row) {
+  test("publish step makes a short page for " + row.name + " with a very long list of changes", async function () {
+    var plugin = await import("@semantic-release/github");
+    var pages = [];
+    var log = function () {};
+    var Octokit = class {
+      async request(route, params) {
+        if (route === "GET /repos/{owner}/{repo}") {
+          return { data: { clone_url: "https://github.com/owner/repo.git", permissions: { push: true } } };
+        }
+        assert.strictEqual(route, "POST /repos/{owner}/{repo}/releases");
+        if (params.body.length > BODY_LIMIT) {
+          throw new Error("body is too long (maximum is 125000 characters)");
+        }
+        pages.push(params);
+        return { data: { html_url: "", id: 1 } };
+      }
+    };
+    assert.ok(LONG_NOTES.length > 200000);
+
+    await plugin.publish(Object.assign({}, findGithubPluginConfig(config)), {
+      env: { GITHUB_TOKEN: "stand-in" },
+      options: { repositoryUrl: "https://github.com/owner/repo.git" },
+      branch: row.branch,
+      nextRelease: { version: row.version, channel: row.channel, gitTag: "v" + row.version, name: "v" + row.version, notes: LONG_NOTES },
+      logger: { log: log, warn: log, error: log }
+    }, { Octokit: Octokit });
+
+    assert.strictEqual(pages.length, 1);
+    var body = pages[0].body;
+    assert.ok(body.length < 1000, "page text is " + body.length + " characters");
+    assert.ok(body.includes("Clagentic: Console " + row.version + "."), body);
+    assert.ok(body.includes("npm install -g @clagentic/console" + row.install + "\n"), body);
+    assert.ok(body.includes("clagentic-console --restart"), body);
+    assert.ok(body.includes("https://github.com/clagentic/clagentic-console/blob/v" + row.version + "/CHANGELOG.md"), body);
+    assert.ok(!body.includes("a change in the list"), body);
   });
 });
 
