@@ -49,7 +49,11 @@ npx @clagentic/console
 
 **Requirements:** Node.js 20.19 or later of the 20 line, or 22.12 or later. Authenticated Claude Code CLI, Codex CLI, or both. Codex is not bundled: install it yourself (`npm install -g @openai/codex`, version 0.148.0 or newer). The console runs the one it finds from `CLAGENTIC_CONSOLE_CODEX_PATH` (an absolute path), then `codex` on `PATH`, then the usual install locations, and shows the path and version in the agent picker.
 
+On a Node.js version outside that range, an install or update does not take place: npm ends with an error that names the Node.js there, the versions needed and how to upgrade, and the version installed before stays. The in-app and command-line updates say the same before they download anything. The console never changes your Node.js. With `--ignore-scripts` (the default of some package managers) the install step does not run, and only the start reports it.
+
 ### Postinstall / systemd
+
+Where no systemd is running (a plain container, for one), the install succeeds without a service unit and says so; start the console with `clagentic-console`.
 
 On Linux, a global npm install runs a postinstall script that registers and enables a `clagentic-console.service` systemd unit. The script never restarts an already-running daemon — active sessions are not interrupted. Self-updates triggered from inside the app skip the restart entirely and let systemd's `Restart=always` handle the handoff after graceful shutdown.
 

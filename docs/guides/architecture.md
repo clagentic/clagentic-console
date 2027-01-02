@@ -81,7 +81,11 @@ The switch is a restart: the new process copies the package installed then. An u
 
 The link-trap check and `CLAGENTIC_CONSOLE_HOME` resolution run in `bin/cli.js` against the installed package, before the copy. The daemon learns the installed package from `CLAGENTIC_CONSOLE_INSTALLED_ROOT` (set by the CLI, cleared when it starts from the package directly): it reads its loaded build from its own copy and the installed build from there, so `get_build_status` reports loaded and installed truthfully (`stale` while they differ, `adopted` after a restart). Because the process no longer maps files an install unlinks, `staleInodes` stays false across installs when running from a release directory; it remains in the response for the direct-start case.
 
-`scripts/postinstall.js` installs the unit only for a global install (`npm_config_global` / `npm_config_location=global`); a local `npm ci` or `npm install` in a checkout does nothing to the host. It fills the shipped template `deploy/clagentic-console.service` with the absolute path of the global bin (`ExecStart=<prefix>/bin/clagentic-console daemon`) and removes the old hand-placed `/usr/local/bin/clagentic-daemon.sh` only if it is byte-for-byte the known legacy wrapper.
+`scripts/postinstall.js` installs the unit only for a global install (`npm_config_global` / `npm_config_location=global`); a local `npm ci` or `npm install` in a checkout does nothing to the host. It fills the shipped template `deploy/clagentic-console.service` with the absolute path of the global bin (`ExecStart=<prefix>/bin/clagentic-console daemon`) and removes the old hand-placed `/usr/local/bin/clagentic-daemon.sh` only if it is byte-for-byte the known legacy wrapper. Where no service manager runs (`systemctl` not on `PATH`, or no `/run/systemd/system`) it writes no unit and no drop-in, says so and succeeds; where one runs, a failed `daemon-reload` fails the install.
+
+#### Node versions: `engines` is the one source
+
+`lib/node-version.js` reads `engines.node` from `package.json` and answers the start check, the install step and the update. npm only warns about `engines`, so the install step refuses first of all: it exits 1 and npm (or `installGlobalAtomically`) puts the installed version back. An update asks the same of the registry document it already fetches for the version, before any download. Only a clear no refuses; a range form the check does not read (anything but `^x.y.z`, `>=x.y.z` and `||`) goes on.
 
 ### Host identifiers
 
