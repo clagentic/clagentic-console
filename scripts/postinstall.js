@@ -24,7 +24,9 @@ const {
   isGlobalInstall,
   resolveCliBin,
   renderUnit,
+  hasServiceManager,
 } = require('../lib/service-install');
+const nodeVersion = require('../lib/node-version');
 
 const PREFIX = '[clagentic-console postinstall]';
 
@@ -44,6 +46,8 @@ function realDeps() {
   return {
     fs,
     env: process.env,
+    nodeVersion: process.versions.node,
+    error: (msg) => console.error(msg),
     platform: process.platform,
     getuid: () => process.getuid(),
     systemdDir: SYSTEMD_DIR,
@@ -153,6 +157,14 @@ function installClaudeSkill(deps) {
 function run(deps) {
   const { fs: fsx, env, log, runCmd } = deps;
 
+  // Before anything else: npm puts the installed version back when this step
+  // fails, and only warns about "engines" itself.
+  const refused = nodeVersion.refusal(deps.nodeVersion);
+  if (refused) {
+    deps.error(refused);
+    return 'error-node';
+  }
+
   // Skip silently on non-Linux platforms.
   if (deps.platform !== 'linux') return 'skipped-platform';
 
@@ -171,6 +183,13 @@ function run(deps) {
   if (deps.getuid() !== 0) {
     log('skipping (not root)');
     return 'skipped-not-root';
+  }
+
+  // A plain container has no service manager: there is nothing to install a
+  // unit into, and daemon-reload would fail the whole install.
+  if (!hasServiceManager(fsx, env)) {
+    log('no service set up (no running systemd found); start the console with: clagentic-console');
+    return 'skipped-no-service-manager';
   }
 
   // When the daemon triggers its own in-app update it passes CLAGENTIC_CONSOLE_SELF_UPDATE=1.
@@ -302,5 +321,5 @@ function run(deps) {
 module.exports = { run, realDeps, removeLegacyWrapper };
 
 if (require.main === module) {
-  if (run(realDeps()) === 'error-reload') process.exitCode = 1;
+  if (['error-node', 'error-reload'].includes(run(realDeps()))) process.exitCode = 1;
 }
