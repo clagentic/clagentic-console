@@ -26,6 +26,14 @@ function checkRelease(input, env, cwd) {
   } catch (error) {
     throw new Error("There is no tag " + tag + ". Check the name; finish only completes a release whose tag is pushed.");
   }
+  // An older stable page would be made as the latest one.
+  if (!match[2]) {
+    var tags = execFileSync("git", ["tag", "--list", "v*", "--sort=-v:refname"], { cwd: cwd, env: env, encoding: "utf8" });
+    var newest = tags.split("\n").find(function (name) { return /^v\d+\.\d+\.\d+$/.test(name); });
+    if (newest !== tag) {
+      throw new Error("Finish only finishes the newest stable release, which is " + newest + ". Make the page of " + tag + " by hand.");
+    }
+  }
   var shown = "";
   var said = "";
   try {

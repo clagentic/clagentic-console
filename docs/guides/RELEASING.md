@@ -32,8 +32,7 @@ Read which step failed. Never start the same release again.
 - No tag was pushed: nothing is out. Fix the cause and release as usual.
 - Tag and package are out: run the workflow on `main` with type `finish` and the
   tag (`v1.2.3` or `v1.2.3-beta.4`) in the second field. It makes the missing
-  page and, for a stable tag, brings the version files to `main`. It tags nothing
-  and publishes nothing to npm. npm can take a quarter of an hour to show a new
-  version.
-- Tag is out but npm never shows the version: `finish` refuses. Release a new
-  version.
+  page and, for the newest stable tag, brings what the release changed to
+  `main`. It tags nothing and publishes nothing to npm. npm can take a quarter
+  of an hour to show a new version.
+- Tag is out but npm never shows the version: `finish` refuses. Release again.

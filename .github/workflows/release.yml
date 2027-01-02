@@ -81,7 +81,7 @@ jobs:
               # Restore main's own version files regardless of how the merge landed —
               # main's -beta version basis must never be replaced by release's stable one.
               git checkout "${PRE_MERGE_HEAD}" -- CHANGELOG.md package.json package-lock.json 2>/dev/null || true
-              git diff --quiet || git commit -am "chore: resolve merge conflicts from release (keep main's version basis)"
+              git diff --cached --quiet || git commit -am "chore: resolve merge conflicts from release (keep main's version basis)"
               git push "https://x-access-token:${APP_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" main
             fi
           fi
@@ -483,8 +483,17 @@ jobs:
             echo "main is at ${MAIN_VERSION}, not below ${TAG}: main is left as it is."
             exit 0
           fi
-          # A checkout from a tag stages what it takes, so the index is what to compare.
-          git checkout "$TAG" -- CHANGELOG.md package.json package-lock.json lib/generated/claude-model-catalog.json
+          # Only what the release itself changed since the promoted beta is brought
+          # over: whatever main has merged since, such as a dependency, stays.
+          BETA_SHA=$(git merge-base origin/main "$TAG")
+          if [ "$BETA_SHA" = "$(git rev-parse "${TAG}^{commit}")" ]; then
+            echo "::error::main already holds the commits of ${TAG} but not its version: main is left as it is. Bring the version files over in a pull request."
+            exit 1
+          fi
+          if ! git cherry-pick --no-commit "${BETA_SHA}..${TAG}"; then
+            echo "::error::The changes of ${TAG} do not apply cleanly to main: main is left as it is. Bring the version files over in a pull request."
+            exit 1
+          fi
           git diff --cached --quiet || git commit -m "chore: sync version files from release [skip ci]"
           git push "https://x-access-token:${APP_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" main
         env:
